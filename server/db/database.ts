@@ -33,6 +33,44 @@ function runMigrations(db: DatabaseSync): void {
   if (!colNames.has('is_active')) {
     db.exec('ALTER TABLE businesses ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
   }
+
+  // Global audit events (such as sign-in and user-management events) do not
+  // belong to a specific business. Earlier database versions made this
+  // column NOT NULL, so rebuild that table for existing installations.
+  const auditCols = db.prepare('PRAGMA table_info(audit_logs)').all() as Array<{
+    name: string;
+    notnull: number;
+  }>;
+  if (auditCols.find((column) => column.name === 'business_id')?.notnull === 1) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE audit_logs_nullable_migration (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        business_id INTEGER,
+        entity_type TEXT NOT NULL,
+        entity_id INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        changed_by TEXT NOT NULL DEFAULT 'system',
+        reason TEXT,
+        old_values_json TEXT,
+        new_values_json TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+      );
+      INSERT INTO audit_logs_nullable_migration (
+        id, business_id, entity_type, entity_id, action, changed_by, reason,
+        old_values_json, new_values_json, created_at
+      )
+      SELECT id, business_id, entity_type, entity_id, action, changed_by, reason,
+             old_values_json, new_values_json, created_at
+      FROM audit_logs;
+      DROP TABLE audit_logs;
+      ALTER TABLE audit_logs_nullable_migration RENAME TO audit_logs;
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_business_entity
+        ON audit_logs(business_id, entity_type, entity_id, created_at);
+      COMMIT;
+    `);
+  }
 }
 
 export function ensureSystemDefaults(db: DatabaseSync, paths: DataPathsDTO): void {
