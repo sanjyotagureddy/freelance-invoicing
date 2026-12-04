@@ -4,19 +4,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
-import { openDatabase } from './db/database.js';
+import { getDataPaths, openDatabase } from './db/database.js';
 import { seedDemoDataIfEmpty } from './db/seedDemo.js';
 import { createApiRouter } from './routes/api.js';
+import type { DbContext } from './services/backupService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export function createApp(db: DatabaseSync, customDistDir?: string): express.Express {
+export function createApp(
+  dbOrCtx: DatabaseSync | DbContext,
+  customDistDir?: string
+): express.Express {
+  const ctx: DbContext =
+    'db' in dbOrCtx ? dbOrCtx : { db: dbOrCtx, paths: getDataPaths() };
+
   const app = express();
   app.use(cors());
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
-  app.use('/api', createApiRouter(db));
+  app.use('/api', createApiRouter(ctx));
 
   const candidateDirs = [
     customDistDir,
@@ -39,11 +46,12 @@ const isEntryPoint =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 
 if (isEntryPoint) {
-  const db = openDatabase();
+  const paths = getDataPaths();
+  const db = openDatabase(paths.databasePath);
   seedDemoDataIfEmpty(db);
-  const app = createApp(db);
+  const app = createApp({ db, paths });
   const port = Number(process.env.PORT || 3001);
   app.listen(port, () => {
-    console.log(`Freelance Invoicing API listening on http://localhost:${port}`);
+    console.log(`BharatLedger API listening on http://localhost:${port}`);
   });
 }

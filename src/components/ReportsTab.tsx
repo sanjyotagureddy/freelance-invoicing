@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Download, FileText } from 'lucide-react';
 import type { Client } from '../../shared/types';
-import { apiRequest } from '../api';
+import { apiRequest, downloadAuthenticatedFile } from '../api';
 
 interface ReportColumn {
   key: string;
@@ -70,41 +70,69 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
 
   const loadReport = async () => {
     setError(null);
+    const [rRes, aRes] = await Promise.allSettled([
+      apiRequest<{ report: ReportResult }>(
+        `/businesses/${businessId}/reports/${reportType}${buildQuery()}`
+      ),
+      apiRequest<{ logs: AuditLog[] }>(`/businesses/${businessId}/audit-logs`),
+    ]);
+    const failures: string[] = [];
+    if (rRes.status === 'fulfilled') {
+      setReport(rRes.value.report);
+    } else {
+      failures.push(`Report (${rRes.reason?.message || 'failed'})`);
+    }
+    if (aRes.status === 'fulfilled') {
+      setAuditLogs(aRes.value.logs);
+    } else {
+      failures.push(`Audit Logs (${aRes.reason?.message || 'failed'})`);
+    }
+    if (failures.length > 0) {
+      setError(`Some data failed to load: ${failures.join('; ')}`);
+    }
+  };
+
+  useEffect(() => {
+    void loadReport();
+  }, [businessId, reportType, financialYear, fromDate, toDate, clientId]);
+
+  const handleExport = async (fmt: 'csv' | 'pdf') => {
+    setError(null);
     try {
-      const [rRes, aRes] = await Promise.all([
-        apiRequest<{ report: ReportResult }>(
-          `/businesses/${businessId}/reports/${reportType}${buildQuery()}`
-        ),
-        apiRequest<{ logs: AuditLog[] }>(`/businesses/${businessId}/audit-logs`),
-      ]);
-      setReport(rRes.report);
-      setAuditLogs(aRes.logs);
+      await downloadAuthenticatedFile(
+        `/businesses/${businessId}/reports/${reportType}${buildQuery({ format: fmt })}`,
+        `${reportType}.${fmt}`
+      );
     } catch (err: any) {
       setError(err.message);
     }
   };
 
-  useEffect(() => {
-    loadReport();
-  }, [businessId, reportType, financialYear, fromDate, toDate, clientId]);
-
-  const exportUrl = (fmt: 'csv' | 'pdf') =>
-    `/api/businesses/${businessId}/reports/${reportType}${buildQuery({ format: fmt })}`;
-
   return (
     <div>
-      {error && <div className="alert alert-error">{error}</div>}
+      {error && (
+        <div className="alert alert-error flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void loadReport()}>
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">Tax, TDS &amp; Banking Reports</h2>
           <div style={{ display: 'flex', gap: 8 }}>
-            <a className="btn btn-sm" href={exportUrl('csv')} download>
+            <button type="button" className="btn btn-sm" onClick={() => void handleExport('csv')}>
               <Download size={14} /> Export CSV
-            </a>
-            <a className="btn btn-sm btn-primary" href={exportUrl('pdf')} download>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => void handleExport('pdf')}
+            >
               <FileText size={14} /> Export PDF
-            </a>
+            </button>
           </div>
         </div>
 

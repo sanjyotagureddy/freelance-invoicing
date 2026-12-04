@@ -4,6 +4,15 @@ import path from 'node:path';
 
 let cachedKey: Buffer | null = null;
 
+export function resetMasterKeyCache(): void {
+  cachedKey = null;
+}
+
+export function getMasterKeyPath(): string {
+  const dataDir = process.env.DATA_DIR || path.resolve(process.cwd(), '.data');
+  return process.env.BANK_KEY_PATH || path.resolve(dataDir, 'master.key');
+}
+
 function getMasterKey(): Buffer {
   if (cachedKey) return cachedKey;
 
@@ -18,8 +27,7 @@ function getMasterKey(): Buffer {
     return cachedKey;
   }
 
-  const dataDir = process.env.DATA_DIR || path.resolve(process.cwd(), '.data');
-  const keyPath = process.env.BANK_KEY_PATH || path.resolve(dataDir, 'master.key');
+  const keyPath = getMasterKeyPath();
   fs.mkdirSync(path.dirname(keyPath), { recursive: true });
   if (fs.existsSync(keyPath)) {
     const hex = fs.readFileSync(keyPath, 'utf8').trim();
@@ -77,4 +85,23 @@ export function maskAccountNumber(accountNumber: string): string {
 export function getAccountLast4(accountNumber: string): string {
   const clean = accountNumber.replace(/\s+/g, '');
   return clean.slice(-4);
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const [salt, hex] = storedHash.split(':');
+  if (!salt || !hex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(hex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+export function generateSessionToken(): string {
+  return crypto.randomBytes(32).toString('hex');
 }

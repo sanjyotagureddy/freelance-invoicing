@@ -13,7 +13,53 @@ CREATE TABLE IF NOT EXISTS businesses (
   email TEXT,
   phone TEXT,
   base_currency TEXT NOT NULL DEFAULT 'INR',
+  invoice_prefix TEXT NOT NULL DEFAULT 'INV',
+  next_invoice_seq INTEGER NOT NULL DEFAULT 1,
+  seq_padding INTEGER NOT NULL DEFAULT 4,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE,
+  full_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'accountant' CHECK (role IN ('admin', 'accountant', 'viewer')),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_business_access (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  business_id INTEGER NOT NULL,
+  role TEXT NOT NULL DEFAULT 'accountant' CHECK (role IN ('admin', 'accountant', 'viewer')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  UNIQUE (user_id, business_id)
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  backup_directory TEXT NOT NULL,
+  backup_folder_configured INTEGER NOT NULL DEFAULT 0 CHECK (backup_folder_configured IN (0, 1)),
+  auto_backup_enabled INTEGER NOT NULL DEFAULT 1 CHECK (auto_backup_enabled IN (0, 1)),
+  auto_backup_frequency TEXT NOT NULL DEFAULT 'daily' CHECK (auto_backup_frequency IN ('daily', 'weekly', 'on_close')),
+  max_backups_to_keep INTEGER NOT NULL DEFAULT 10,
+  include_key_in_backup INTEGER NOT NULL DEFAULT 1 CHECK (include_key_in_backup IN (0, 1)),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -367,7 +413,7 @@ CREATE TABLE IF NOT EXISTS payments (
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  business_id INTEGER NOT NULL,
+  business_id INTEGER,
   entity_type TEXT NOT NULL,
   entity_id INTEGER NOT NULL,
   action TEXT NOT NULL,
@@ -378,6 +424,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, expires_at);
+CREATE INDEX IF NOT EXISTS idx_user_biz_access ON user_business_access(user_id, business_id);
 
 -- Indexes for business scoping, date ranges, and reporting
 CREATE INDEX IF NOT EXISTS idx_gst_rates_business ON gst_rates(business_id, is_active, effective_from, effective_to);

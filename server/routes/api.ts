@@ -1,10 +1,21 @@
-import express, { type Request, type Response } from 'express';
+import express, { type Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { INDIAN_STATES, findStateByCode } from '../../shared/indianStates.js';
-import { STATUTORY_DISCLAIMER, type BankAccountPublic } from '../../shared/types.js';
-import { logAudit, seedBusinessDefaults, withTransaction } from '../db/database.js';
+import { STATUTORY_DISCLAIMER, type BankAccountPublic, type DashboardStatsDTO } from '../../shared/types.js';
+import {
+  getDataPaths,
+  logAudit,
+  seedBusinessDefaults,
+  withTransaction,
+} from '../db/database.js';
 import { calculateInvoiceFinancials } from '../engine/calculator.js';
+import {
+  listBusinessAccess,
+  setBusinessAccess,
+  userCanAccessBusiness,
+} from '../services/authService.js';
+import type { DbContext } from '../services/backupService.js';
 import { generateInvoicePdfBuffer } from '../services/invoicePdf.js';
 import {
   generateReportData,
@@ -18,6 +29,14 @@ import {
   getAccountLast4,
   maskAccountNumber,
 } from '../utils/crypto.js';
+import {
+  attachAuth,
+  requireAdmin,
+  requireAuth,
+  requireBusinessAccess,
+  requireWriteRole,
+} from './middleware.js';
+import { createPlatformRouter } from './platformRoutes.js';
 
 function toPublicBankAccount(row: Record<string, any>): BankAccountPublic {
   return {
@@ -41,8 +60,9 @@ function toPublicBankAccount(row: Record<string, any>): BankAccountPublic {
   };
 }
 
-function parseId(raw: string): number {
-  const n = Number(raw);
+function parseId(raw: string | string[]): number {
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  const n = Number(val);
   if (!Number.isInteger(n) || n <= 0) {
     throw new Error('Invalid numeric ID');
   }
@@ -58,8 +78,46 @@ function getBusinessOr404(db: DatabaseSync, businessId: number, res: Response): 
   return true;
 }
 
-export function createApiRouter(db: DatabaseSync): express.Router {
+function enrichBusinessWithStats(db: DatabaseSync, row: Record<string, any>) {
+  const clientCount = (
+    db.prepare('SELECT COUNT(*) AS cnt FROM clients WHERE business_id = ?').get(row.id) as {
+      cnt: number;
+    }
+  ).cnt;
+  const bankCount = (
+    db
+      .prepare('SELECT COUNT(*) AS cnt FROM bank_accounts WHERE business_id = ? AND is_active = 1')
+      .get(row.id) as { cnt: number }
+  ).cnt;
+  const invStats = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN gross_invoice_amount_paise ELSE 0 END), 0) AS gross,
+              COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN remaining_balance_paise ELSE 0 END), 0) AS pending
+       FROM invoices WHERE business_id = ?`
+    )
+    .get(row.id) as { cnt: number; gross: number; pending: number };
+
+  return {
+    ...row,
+    stats: {
+      clientCount,
+      invoiceCount: invStats.cnt,
+      bankCount,
+      grossInvoicedPaise: invStats.gross,
+      pendingBalancePaise: invStats.pending,
+    },
+  };
+}
+
+export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Router {
+  const ctx: DbContext =
+    'db' in dbOrCtx ? dbOrCtx : { db: dbOrCtx, paths: getDataPaths() };
+
   const router = express.Router();
+
+  // Attach authenticated user if Bearer/query token present
+  router.use(attachAuth(ctx));
 
   router.get('/health', (_req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
@@ -69,12 +127,29 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     res.json({ states: INDIAN_STATES, disclaimer: STATUTORY_DISCLAIMER });
   });
 
+  // Auth, users, settings, backup/restore routes
+  router.use(createPlatformRouter(ctx));
+
+  // Enforce authentication and per-tenant authorization for all business routes
+  router.use('/businesses', requireAuth);
+  router.use('/businesses/:businessId', requireBusinessAccess(ctx));
+  router.use('/businesses/:businessId/*splat', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return requireWriteRole(req, res, next);
+    }
+    next();
+  });
+
   // =========================================================================
-  // BUSINESSES
+  // BUSINESSES / TENANTS
   // =========================================================================
-  router.get('/businesses', (_req, res) => {
-    const businesses = db.prepare('SELECT * FROM businesses ORDER BY id ASC').all();
-    res.json({ businesses });
+  router.get('/businesses', (req, res) => {
+    const db = ctx.db;
+    const all = db
+      .prepare('SELECT * FROM businesses ORDER BY is_default DESC, id ASC')
+      .all() as Record<string, any>[];
+    const allowed = all.filter((b) => userCanAccessBusiness(db, req.authUser!, b.id).allowed);
+    res.json({ businesses: allowed.map((b) => enrichBusinessWithStats(db, b)) });
   });
 
   const businessSchema = z.object({
@@ -86,6 +161,11 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     email: z.string().nullable().optional(),
     phone: z.string().nullable().optional(),
     base_currency: z.string().default('INR'),
+    invoice_prefix: z.string().min(1).max(12).default('INV'),
+    next_invoice_seq: z.number().int().min(1).default(1),
+    seq_padding: z.number().int().min(2).max(8).default(4),
+    is_default: z.boolean().optional(),
+    is_active: z.boolean().optional(),
     gst_enabled: z.boolean().optional(),
     gstin: z.string().nullable().optional(),
     registration_type: z
@@ -94,17 +174,24 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     tan_number: z.string().nullable().optional(),
   });
 
-  router.post('/businesses', (req, res) => {
+  router.post('/businesses', requireAdmin, (req, res) => {
+    const db = ctx.db;
     try {
       const data = businessSchema.parse(req.body);
       const stateCode = data.state_code.padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || 'Unknown';
+      const prefix = data.invoice_prefix.trim().toUpperCase();
 
       const created = withTransaction(db, () => {
+        if (data.is_default) {
+          db.prepare('UPDATE businesses SET is_default = 0').run();
+        }
         const info = db
           .prepare(
-            `INSERT INTO businesses (name, legal_name, state_code, state_name, address, pan, email, phone, base_currency)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO businesses (
+              name, legal_name, state_code, state_name, address, pan, email, phone,
+              base_currency, invoice_prefix, next_invoice_seq, seq_padding, is_default, is_active
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             data.name,
@@ -115,7 +202,12 @@ export function createApiRouter(db: DatabaseSync): express.Router {
             data.pan ?? null,
             data.email ?? null,
             data.phone ?? null,
-            data.base_currency
+            data.base_currency,
+            prefix,
+            data.next_invoice_seq,
+            data.seq_padding,
+            data.is_default ? 1 : 0,
+            data.is_active === false ? 0 : 1
           );
         const bizId = Number(info.lastInsertRowid);
         seedBusinessDefaults(db, bizId, {
@@ -132,9 +224,14 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'business',
           entityId: bizId,
           action: 'CREATE',
+          changedBy: req.authUser!.username,
           newValues: data,
         });
-        return db.prepare('SELECT * FROM businesses WHERE id = ?').get(bizId);
+        const row = db.prepare('SELECT * FROM businesses WHERE id = ?').get(bizId) as Record<
+          string,
+          any
+        >;
+        return enrichBusinessWithStats(db, row);
       });
 
       res.status(201).json({ business: created });
@@ -143,7 +240,8 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     }
   });
 
-  router.put('/businesses/:businessId', (req, res) => {
+  router.put('/businesses/:businessId', requireAdmin, (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -152,13 +250,28 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         string,
         any
       >;
+
+      if (data.is_active === false) {
+        const otherActive = db
+          .prepare('SELECT id FROM businesses WHERE is_active = 1 AND id != ?')
+          .all(businessId);
+        if (otherActive.length === 0) {
+          return res.status(400).json({ error: 'Cannot deactivate the last active business entity.' });
+        }
+      }
+
       const stateCode = (data.state_code || oldBiz.state_code).padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || oldBiz.state_name;
 
       withTransaction(db, () => {
+        if (data.is_default) {
+          db.prepare('UPDATE businesses SET is_default = 0').run();
+        }
         db.prepare(
           `UPDATE businesses SET name = ?, legal_name = ?, state_code = ?, state_name = ?,
-           address = ?, pan = ?, email = ?, phone = ?, base_currency = ?, updated_at = datetime('now')
+           address = ?, pan = ?, email = ?, phone = ?, base_currency = ?,
+           invoice_prefix = ?, next_invoice_seq = ?, seq_padding = ?,
+           is_default = ?, is_active = ?, updated_at = datetime('now')
            WHERE id = ?`
         ).run(
           data.name ?? oldBiz.name,
@@ -170,6 +283,13 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           data.email !== undefined ? data.email : oldBiz.email,
           data.phone !== undefined ? data.phone : oldBiz.phone,
           data.base_currency ?? oldBiz.base_currency,
+          data.invoice_prefix
+            ? data.invoice_prefix.trim().toUpperCase()
+            : oldBiz.invoice_prefix,
+          data.next_invoice_seq ?? oldBiz.next_invoice_seq,
+          data.seq_padding ?? oldBiz.seq_padding,
+          data.is_default !== undefined ? (data.is_default ? 1 : 0) : oldBiz.is_default,
+          data.is_active !== undefined ? (data.is_active ? 1 : 0) : oldBiz.is_active,
           businessId
         );
         logAudit(db, {
@@ -177,13 +297,162 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'business',
           entityId: businessId,
           action: 'UPDATE',
+          changedBy: req.authUser!.username,
           oldValues: oldBiz,
           newValues: data,
         });
       });
 
-      const updated = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId);
-      res.json({ business: updated });
+      const updated = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as Record<
+        string,
+        any
+      >;
+      res.json({ business: enrichBusinessWithStats(db, updated) });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/businesses/:businessId/activate', requireWriteRole, (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const biz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as
+        | Record<string, any>
+        | undefined;
+      if (!biz) return res.status(404).json({ error: 'Business not found' });
+      if (biz.is_active !== 1) {
+        return res.status(400).json({ error: 'Cannot switch to an inactive business.' });
+      }
+      withTransaction(db, () => {
+        db.prepare('UPDATE businesses SET is_default = 0').run();
+        db.prepare("UPDATE businesses SET is_default = 1, updated_at = datetime('now') WHERE id = ?").run(
+          businessId
+        );
+        logAudit(db, {
+          businessId,
+          entityType: 'business',
+          entityId: businessId,
+          action: 'TENANT_ACTIVATED',
+          changedBy: req.authUser!.username,
+          newValues: { name: biz.name },
+        });
+      });
+      const updated = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as Record<
+        string,
+        any
+      >;
+      res.json({ business: enrichBusinessWithStats(db, updated) });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/businesses/:businessId/access', requireAdmin, (req, res) => {
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(ctx.db, businessId, res)) return;
+      res.json({ access: listBusinessAccess(ctx.db, businessId) });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.put('/businesses/:businessId/access', requireAdmin, (req, res) => {
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(ctx.db, businessId, res)) return;
+      const assignments = z
+        .array(
+          z.object({
+            userId: z.number().int().positive(),
+            role: z.enum(['admin', 'accountant', 'viewer']),
+          })
+        )
+        .parse(req.body?.assignments || []);
+      const access = setBusinessAccess(
+        ctx.db,
+        businessId,
+        assignments,
+        req.authUser!.username
+      );
+      res.json({ access });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/businesses/:businessId/dashboard', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+
+      const clientCount = (
+        db.prepare('SELECT COUNT(*) AS cnt FROM clients WHERE business_id = ?').get(businessId) as {
+          cnt: number;
+        }
+      ).cnt;
+      const serviceCount = (
+        db.prepare('SELECT COUNT(*) AS cnt FROM services WHERE business_id = ?').get(businessId) as {
+          cnt: number;
+        }
+      ).cnt;
+      const bankAccountCount = (
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM bank_accounts WHERE business_id = ? AND is_active = 1')
+          .get(businessId) as { cnt: number }
+      ).cnt;
+      const agg = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt,
+                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN gross_invoice_amount_paise ELSE 0 END), 0) AS gross,
+                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN gst_amount_paise ELSE 0 END), 0) AS gst,
+                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN tds_credit_receivable_paise ELSE 0 END), 0) AS tds,
+                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN actual_cash_received_paise ELSE 0 END), 0) AS cash,
+                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN remaining_balance_paise ELSE 0 END), 0) AS rem
+           FROM invoices WHERE business_id = ?`
+        )
+        .get(businessId) as Record<string, number>;
+
+      const tdsPendingCount = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM tds_transactions t
+             JOIN invoices i ON i.id = t.invoice_id
+             WHERE t.business_id = ? AND i.status != 'CANCELLED' AND t.reconciliation_status != 'RECONCILED'`
+          )
+          .get(businessId) as { cnt: number }
+      ).cnt;
+
+      const recentInvoices = db
+        .prepare(
+          `SELECT i.id, i.invoice_number, i.invoice_date, c.name AS client_name,
+                  i.gross_invoice_amount_paise, i.tds_deduction_paise, i.net_payable_paise,
+                  i.remaining_balance_paise, i.status
+           FROM invoices i
+           JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
+           WHERE i.business_id = ?
+           ORDER BY i.invoice_date DESC, i.id DESC
+           LIMIT 8`
+        )
+        .all(businessId) as DashboardStatsDTO['recentInvoices'];
+
+      const stats: DashboardStatsDTO = {
+        businessId,
+        clientCount,
+        serviceCount,
+        bankAccountCount,
+        invoiceCount: agg.cnt,
+        grossInvoicedPaise: agg.gross,
+        gstCollectedPaise: agg.gst,
+        tdsCreditReceivablePaise: agg.tds,
+        tdsPendingReconciliationCount: tdsPendingCount,
+        cashReceivedPaise: agg.cash,
+        remainingBalancePaise: agg.rem,
+        recentInvoices,
+      };
+      res.json({ stats });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -193,6 +462,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   // GST CONFIGURATION & RATES
   // =========================================================================
   router.get('/businesses/:businessId/gst-config', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -224,12 +494,14 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/gst-config', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const data = gstConfigSchema.parse(req.body);
       const stateCode = data.state_code.padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || 'Unknown';
+      const actor = data.changed_by || req.authUser!.username;
 
       const current = db
         .prepare(
@@ -265,7 +537,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
             entityType: 'gst_configuration',
             entityId: current.id,
             action: 'UPDATE',
-            changedBy: data.changed_by || 'user',
+            changedBy: actor,
             reason: data.reason ?? null,
             oldValues: current,
             newValues: data,
@@ -302,7 +574,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
             entityType: 'gst_configuration',
             entityId: id,
             action: 'CREATE',
-            changedBy: data.changed_by || 'user',
+            changedBy: actor,
             newValues: data,
           });
           return db.prepare('SELECT * FROM gst_configurations WHERE id = ?').get(id);
@@ -316,6 +588,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.get('/businesses/:businessId/gst-rates', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -343,6 +616,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/gst-rates', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -389,6 +663,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'gst_rate',
           entityId: id,
           action: 'CREATE',
+          changedBy: req.authUser!.username,
           newValues: data,
         });
         return db.prepare('SELECT * FROM gst_rates WHERE id = ?').get(id);
@@ -401,6 +676,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/gst-rates/:rateId', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const rateId = parseId(req.params.rateId);
@@ -467,6 +743,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'gst_rate',
           entityId: rateId,
           action: 'UPDATE',
+          changedBy: req.authUser!.username,
           oldValues: existing,
           newValues: data,
         });
@@ -483,6 +760,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   // TDS CONFIGURATION & RULES
   // =========================================================================
   router.get('/businesses/:businessId/tds-config', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -514,10 +792,12 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/tds-config', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const data = tdsConfigSchema.parse(req.body);
+      const actor = data.changed_by || req.authUser!.username;
       const current = db
         .prepare(
           'SELECT * FROM tds_configurations WHERE business_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1'
@@ -546,7 +826,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
             entityType: 'tds_configuration',
             entityId: current.id,
             action: 'UPDATE',
-            changedBy: data.changed_by || 'user',
+            changedBy: actor,
             reason: data.reason ?? null,
             oldValues: current,
             newValues: data,
@@ -575,6 +855,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
             entityType: 'tds_configuration',
             entityId: id,
             action: 'CREATE',
+            changedBy: actor,
             newValues: data,
           });
           return db.prepare('SELECT * FROM tds_configurations WHERE id = ?').get(id);
@@ -588,6 +869,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.get('/businesses/:businessId/tds-rules', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -616,6 +898,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/tds-rules', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -651,6 +934,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'tds_rule',
           entityId: id,
           action: 'CREATE',
+          changedBy: req.authUser!.username,
           newValues: data,
         });
         return db.prepare('SELECT * FROM tds_rules WHERE id = ?').get(id);
@@ -663,6 +947,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/tds-rules/:ruleId', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const ruleId = parseId(req.params.ruleId);
@@ -702,6 +987,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'tds_rule',
           entityId: ruleId,
           action: 'UPDATE',
+          changedBy: req.authUser!.username,
           oldValues: existing,
           newValues: data,
         });
@@ -718,6 +1004,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   // BANK ACCOUNTS (Encrypted locally, masked in UI, strict business scoping)
   // =========================================================================
   router.get('/businesses/:businessId/bank-accounts', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -748,6 +1035,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/bank-accounts', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -789,6 +1077,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'bank_account',
           entityId: id,
           action: 'CREATE',
+          changedBy: req.authUser!.username,
           newValues: {
             bank_name: data.bank_name,
             ifsc: data.ifsc,
@@ -805,6 +1094,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/bank-accounts/:accountId', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const accountId = parseId(req.params.accountId);
@@ -857,6 +1147,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'bank_account',
           entityId: accountId,
           action: 'UPDATE',
+          changedBy: req.authUser!.username,
           newValues: {
             bank_name: data.bank_name ?? existing.bank_name,
             last4,
@@ -876,8 +1167,8 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     }
   });
 
-  // Audited reveal endpoint (strictly business-scoped)
   router.post('/businesses/:businessId/bank-accounts/:accountId/reveal', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const accountId = parseId(req.params.accountId);
@@ -893,7 +1184,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         entityType: 'bank_account',
         entityId: accountId,
         action: 'REVEAL_ACCOUNT_NUMBER',
-        changedBy: (req.body?.actor as string) || 'user',
+        changedBy: req.authUser!.username,
         reason: (req.body?.reason as string) || 'Authorized UI view',
       });
       res.json({ accountNumber: decrypted });
@@ -906,6 +1197,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   // CLIENTS, SERVICES & TEMPLATES
   // =========================================================================
   router.get('/businesses/:businessId/clients', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -940,6 +1232,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/clients', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -981,7 +1274,16 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           data.preferred_bank_account_id ?? null,
           data.is_active === false ? 0 : 1
         );
-      const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(Number(info.lastInsertRowid));
+      const clientId = Number(info.lastInsertRowid);
+      logAudit(db, {
+        businessId,
+        entityType: 'client',
+        entityId: clientId,
+        action: 'CREATE',
+        changedBy: req.authUser!.username,
+        newValues: { name: data.name, gstin: data.gstin },
+      });
+      const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
       res.status(201).json({ client });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -989,6 +1291,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/clients/:clientId', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const clientId = parseId(req.params.clientId);
@@ -1045,6 +1348,15 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         businessId
       );
 
+      logAudit(db, {
+        businessId,
+        entityType: 'client',
+        entityId: clientId,
+        action: 'UPDATE',
+        changedBy: req.authUser!.username,
+        newValues: data,
+      });
+
       const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
       res.json({ client });
     } catch (err: any) {
@@ -1053,6 +1365,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.get('/businesses/:businessId/services', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1076,6 +1389,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/services', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1105,6 +1419,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/services/:serviceId', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const serviceId = parseId(req.params.serviceId);
@@ -1136,6 +1451,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.get('/businesses/:businessId/templates', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1162,6 +1478,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/templates', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1204,6 +1521,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/templates/:templateId', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const templateId = parseId(req.params.templateId);
@@ -1323,6 +1641,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/invoices/preview', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1349,6 +1668,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.get('/businesses/:businessId/invoices', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1372,6 +1692,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.get('/businesses/:businessId/invoices/:invoiceId', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const invoiceId = parseId(req.params.invoiceId);
@@ -1424,6 +1745,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/invoices', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1436,7 +1758,6 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         return res.status(404).json({ error: 'Client not found for this business' });
       }
 
-      // Resolve bank account strictly belonging to this business (invoice -> client preferred -> business default)
       let bankAccountId = data.bankAccountId ?? client.preferred_bank_account_id ?? null;
       if (bankAccountId) {
         const bank = db
@@ -1454,7 +1775,6 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         bankAccountId = defBank?.id ?? null;
       }
 
-      // Resolve template strictly belonging to this business
       let templateId = data.templateId ?? null;
       if (templateId) {
         const tmpl = db
@@ -1489,12 +1809,26 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       });
 
       const created = withTransaction(db, () => {
-        const countRow = db
-          .prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE business_id = ?')
-          .get(businessId) as { cnt: number };
+        const bizMeta = db
+          .prepare('SELECT invoice_prefix, next_invoice_seq, seq_padding FROM businesses WHERE id = ?')
+          .get(businessId) as {
+          invoice_prefix: string;
+          next_invoice_seq: number;
+          seq_padding: number;
+        };
+        const prefix = bizMeta?.invoice_prefix || 'INV';
+        const seqNum = bizMeta?.next_invoice_seq || 1;
+        const pad = bizMeta?.seq_padding || 4;
         const invoiceNumber =
           data.invoiceNumber ||
-          `INV-${calc.financialYear}-${String(countRow.cnt + 1).padStart(4, '0')}`;
+          `${prefix}-${calc.financialYear}-${String(seqNum).padStart(pad, '0')}`;
+
+        if (!data.invoiceNumber) {
+          db.prepare('UPDATE businesses SET next_invoice_seq = ? WHERE id = ?').run(
+            seqNum + 1,
+            businessId
+          );
+        }
 
         const invInfo = db
           .prepare(
@@ -1634,7 +1968,6 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           calc.financialYear
         );
 
-        // Maintain separate TDS ledger entry (tax credit receivable)
         if (calc.tds.tdsApplicable && calc.tds.tdsAmountPaise > 0) {
           db.prepare(
             `INSERT INTO tds_transactions (
@@ -1663,7 +1996,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
             entityType: 'invoice_tax_details',
             entityId: invoiceId,
             action: 'SUPPLY_TYPE_OVERRIDE',
-            changedBy: calc.supplyTypeAuthorizedBy || 'authorized-user',
+            changedBy: calc.supplyTypeAuthorizedBy || req.authUser!.username,
             reason: calc.supplyTypeOverrideReason,
             oldValues: { autoDeterminedSupplyType: calc.autoDeterminedSupplyType },
             newValues: { supplyType: calc.supplyType },
@@ -1676,7 +2009,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
             entityType: 'invoice_tds_details',
             entityId: invoiceId,
             action: 'TDS_OVERRIDE',
-            changedBy: calc.tds.authorizedBy || 'authorized-user',
+            changedBy: calc.tds.authorizedBy || req.authUser!.username,
             reason: calc.tds.overrideReason,
             newValues: calc.tds,
           });
@@ -1687,6 +2020,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'invoice',
           entityId: invoiceId,
           action: 'CREATE',
+          changedBy: req.authUser!.username,
           newValues: {
             invoiceNumber,
             gross: calc.grossInvoiceAmountPaise,
@@ -1717,6 +2051,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/invoices/:invoiceId/payments', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const invoiceId = parseId(req.params.invoiceId);
@@ -1782,6 +2117,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'payment',
           entityId: Number(payInfo.lastInsertRowid),
           action: 'RECORD_PAYMENT',
+          changedBy: req.authUser!.username,
           newValues: {
             invoiceId,
             amountPaise: data.amountPaise,
@@ -1804,6 +2140,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/invoices/:invoiceId/cancel', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const invoiceId = parseId(req.params.invoiceId);
@@ -1821,6 +2158,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'invoice',
           entityId: invoiceId,
           action: 'CANCEL',
+          changedBy: req.authUser!.username,
           reason: (req.body?.reason as string) || 'Cancelled by user',
         });
       });
@@ -1832,6 +2170,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.get('/businesses/:businessId/invoices/:invoiceId/pdf', async (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const invoiceId = parseId(req.params.invoiceId);
@@ -1839,7 +2178,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="invoice-${invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`
+        `inline; filename="invoice-${invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`
       );
       res.send(buffer);
     } catch (err: any) {
@@ -1851,6 +2190,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   // TDS LEDGER & FORM 16A CERTIFICATES
   // =========================================================================
   router.get('/businesses/:businessId/tds-ledger', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1897,6 +2237,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.put('/businesses/:businessId/tds-ledger/:txId', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const txId = parseId(req.params.txId);
@@ -1933,6 +2274,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'tds_transaction',
           entityId: txId,
           action: 'RECONCILE_UPDATE',
+          changedBy: req.authUser!.username,
           oldValues: existing,
           newValues: data,
         });
@@ -1946,6 +2288,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.get('/businesses/:businessId/tds-certificates', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -1980,6 +2323,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/businesses/:businessId/tds-certificates', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -2047,6 +2391,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           entityType: 'tds_certificate',
           entityId: certId,
           action: 'CREATE',
+          changedBy: req.authUser!.username,
           newValues: data,
         });
 
@@ -2073,6 +2418,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   ];
 
   router.get('/businesses/:businessId/reports/:reportType', async (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
@@ -2114,6 +2460,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   // AUDIT LOGS
   // =========================================================================
   router.get('/businesses/:businessId/audit-logs', (req, res) => {
+    const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;

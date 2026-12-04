@@ -98,18 +98,26 @@ export const TdsTab: React.FC<Props> = ({
   }, [tdsConfig]);
 
   const loadLedgerAndCerts = async () => {
-    try {
-      const q = fyFilter ? `?financialYear=${encodeURIComponent(fyFilter)}` : '';
-      const [lRes, cRes] = await Promise.all([
-        apiRequest<{ transactions: TdsLedgerRow[] }>(`/businesses/${businessId}/tds-ledger${q}`),
-        apiRequest<{ certificates: (TdsCertificate & { client_name?: string })[] }>(
-          `/businesses/${businessId}/tds-certificates`
-        ),
-      ]);
-      setLedger(lRes.transactions);
-      setCerts(cRes.certificates);
-    } catch (err: any) {
-      setMsg({ type: 'error', text: err.message });
+    const q = fyFilter ? `?financialYear=${encodeURIComponent(fyFilter)}` : '';
+    const [lRes, cRes] = await Promise.allSettled([
+      apiRequest<{ transactions: TdsLedgerRow[] }>(`/businesses/${businessId}/tds-ledger${q}`),
+      apiRequest<{ certificates: (TdsCertificate & { client_name?: string })[] }>(
+        `/businesses/${businessId}/tds-certificates`
+      ),
+    ]);
+    const failures: string[] = [];
+    if (lRes.status === 'fulfilled') {
+      setLedger(lRes.value.transactions);
+    } else {
+      failures.push(`TDS Ledger (${lRes.reason?.message || 'failed'})`);
+    }
+    if (cRes.status === 'fulfilled') {
+      setCerts(cRes.value.certificates);
+    } else {
+      failures.push(`Form 16A Certificates (${cRes.reason?.message || 'failed'})`);
+    }
+    if (failures.length > 0) {
+      setMsg({ type: 'error', text: `Failed to load: ${failures.join('; ')}` });
     }
   };
 

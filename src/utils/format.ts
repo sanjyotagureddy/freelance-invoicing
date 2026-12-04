@@ -51,3 +51,9 @@ export function bpsToInput(bps: number | null | undefined): string {
   if (rem === 0) return String(whole);
   return `${whole}.${String(rem).padStart(2, '0').replace(/0+$/, '')}`;
 }
+
+export function fmtBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}

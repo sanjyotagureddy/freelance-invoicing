@@ -32,8 +32,20 @@ export interface Business {
   email: string | null;
   phone: string | null;
   base_currency: string;
+  invoice_prefix: string;
+  next_invoice_seq: number;
+  seq_padding: number;
+  is_default: number;
+  is_active: number;
   created_at: string;
   updated_at: string;
+  stats?: {
+    clientCount: number;
+    invoiceCount: number;
+    bankCount: number;
+    grossInvoicedPaise: number;
+    pendingBalancePaise: number;
+  };
 }
 
 export interface GstConfiguration {
@@ -217,6 +229,108 @@ export interface TdsCertificate {
   notes: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type UserRole = 'admin' | 'accountant' | 'viewer';
+
+export interface UserDTO {
+  id: number;
+  username: string;
+  fullName: string;
+  role: UserRole;
+  isActive: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface UserBusinessAccessDTO {
+  userId: number;
+  username: string;
+  fullName: string;
+  globalRole: UserRole;
+  businessRole: UserRole;
+}
+
+export interface AppSettingsDTO {
+  backupDirectory: string;
+  backupFolderConfigured: boolean;
+  autoBackupEnabled: boolean;
+  autoBackupFrequency: 'daily' | 'weekly' | 'on_close';
+  maxBackupsToKeep: number;
+  includeKeyInBackup: boolean;
+  updatedAt: string;
+}
+
+export interface BackupEntryDTO {
+  fileName: string;
+  filePath: string;
+  sizeBytes: number;
+  createdAt: string;
+  isAutomatic: boolean;
+}
+
+export interface BackupStatusDTO {
+  backupDirectory: string;
+  directoryAccessible: boolean;
+  directoryError: string | null;
+  lastBackup: BackupEntryDTO | null;
+  lastAutoBackup: BackupEntryDTO | null;
+}
+
+export interface DatabaseRecordSummaryDTO {
+  businesses: number;
+  clients: number;
+  invoices: number;
+  payments: number;
+  tdsTransactions: number;
+  bankAccounts: number;
+  users: number;
+}
+
+export interface BackupVerificationDTO {
+  valid: boolean;
+  integrityOk: boolean;
+  integrityDetails: string[];
+  missingTables: string[];
+  hasPairedKey: boolean;
+  fileName: string;
+  filePath: string;
+  sizeBytes: number;
+  modifiedAt: string;
+  backupSummary: DatabaseRecordSummaryDTO | null;
+  currentSummary: DatabaseRecordSummaryDTO;
+}
+
+export interface DataPathsDTO {
+  dataDir: string;
+  databasePath: string;
+  backupsDir: string;
+  keyPath: string;
+}
+
+export interface DashboardStatsDTO {
+  businessId: number;
+  clientCount: number;
+  serviceCount: number;
+  bankAccountCount: number;
+  invoiceCount: number;
+  grossInvoicedPaise: number;
+  gstCollectedPaise: number;
+  tdsCreditReceivablePaise: number;
+  tdsPendingReconciliationCount: number;
+  cashReceivedPaise: number;
+  remainingBalancePaise: number;
+  recentInvoices: Array<{
+    id: number;
+    invoice_number: string;
+    invoice_date: string;
+    client_name: string;
+    gross_invoice_amount_paise: number;
+    tds_deduction_paise: number;
+    net_payable_paise: number;
+    remaining_balance_paise: number;
+    status: string;
+  }>;
 }
 
 export const STATUTORY_DISCLAIMER =

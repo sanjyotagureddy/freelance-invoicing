@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FileDown, Plus, Trash2, IndianRupee } from 'lucide-react';
+import { FileDown, Plus, Trash2, IndianRupee, Search, Eye } from 'lucide-react';
 import { INDIAN_STATES } from '../../shared/indianStates';
 import type {
   BankAccountPublic,
@@ -14,7 +14,7 @@ import type {
   TdsDeductionMode,
   TdsRule,
 } from '../../shared/types';
-import { apiRequest } from '../api';
+import { apiRequest, openAuthenticatedPdf } from '../api';
 import {
   bpsToInput,
   formatBps,
@@ -63,6 +63,8 @@ interface Props {
   bankAccounts: BankAccountPublic[];
   templates: InvoiceTemplate[];
   onRefresh: () => void;
+  onOpenInvoice?: (invoiceId: number) => void;
+  refreshTrigger?: number;
 }
 
 export const InvoicesTab: React.FC<Props> = ({
@@ -74,8 +76,12 @@ export const InvoicesTab: React.FC<Props> = ({
   bankAccounts,
   templates,
   onRefresh,
+  onOpenInvoice,
+  refreshTrigger,
 }) => {
   const [invoices, setInvoices] = useState<InvoiceSummaryRow[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [showBuilder, setShowBuilder] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -144,6 +150,12 @@ export const InvoicesTab: React.FC<Props> = ({
     setShowBuilder(false);
     setPreview(null);
   }, [businessId]);
+
+  useEffect(() => {
+    if (refreshTrigger) {
+      loadInvoices();
+    }
+  }, [refreshTrigger]);
 
   useEffect(() => {
     if (clients.length > 0 && !clients.some((c) => String(c.id) === clientId)) {
@@ -321,7 +333,30 @@ export const InvoicesTab: React.FC<Props> = ({
 
       <div className="card">
         <div className="card-header">
-          <h2 className="card-title">Invoices</h2>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="card-title">Invoices</h2>
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+              <input
+                className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg w-52"
+                placeholder="Search invoice # or client..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+            <select
+              className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="ISSUED">Issued</option>
+              <option value="PARTIALLY_PAID">Partially Paid</option>
+              <option value="PAID">Paid</option>
+              <option value="DRAFT">Draft</option>
+              <option value="CANCELLED">Cancelled</option>
+            </select>
+          </div>
           <button
             className="btn btn-primary"
             type="button"
@@ -823,8 +858,20 @@ export const InvoicesTab: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody>
-              {invoices.map((inv) => (
-                <tr key={inv.id}>
+              {invoices
+                .filter((inv) => {
+                  if (statusFilter !== 'ALL' && inv.status !== statusFilter) return false;
+                  if (searchQuery.trim()) {
+                    const q = searchQuery.trim().toLowerCase();
+                    return (
+                      inv.invoice_number.toLowerCase().includes(q) ||
+                      inv.client_name.toLowerCase().includes(q)
+                    );
+                  }
+                  return true;
+                })
+                .map((inv) => (
+                <tr key={inv.id} className="hover:bg-slate-50">
                   <td>
                     <strong>{inv.invoice_number}</strong>
                     <div style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
@@ -875,6 +922,16 @@ export const InvoicesTab: React.FC<Props> = ({
                   </td>
                   <td>
                     <div style={{ display: 'flex', gap: 6 }}>
+                      {onOpenInvoice && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onOpenInvoice(inv.id)}
+                          title="Inspect invoice details"
+                        >
+                          <Eye size={12} /> View
+                        </button>
+                      )}
                       {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && (
                         <button
                           type="button"
@@ -884,14 +941,17 @@ export const InvoicesTab: React.FC<Props> = ({
                           <IndianRupee size={12} /> Pay
                         </button>
                       )}
-                      <a
+                      <button
+                        type="button"
                         className="btn btn-sm btn-primary"
-                        href={`/api/businesses/${businessId}/invoices/${inv.id}/pdf`}
-                        target="_blank"
-                        rel="noreferrer"
+                        onClick={() =>
+                          void openAuthenticatedPdf(
+                            `/businesses/${businessId}/invoices/${inv.id}/pdf`
+                          ).catch((err) => setMsg({ type: 'error', text: err.message }))
+                        }
                       >
                         <FileDown size={12} /> PDF
-                      </a>
+                      </button>
                     </div>
                   </td>
                 </tr>

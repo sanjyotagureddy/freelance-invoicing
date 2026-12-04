@@ -1,18 +1,22 @@
-import { app, BrowserWindow, dialog, Menu } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DatabaseSync } from 'node:sqlite';
-import { openDatabase } from '../server/db/database.js';
+import { getDataPaths, openDatabase } from '../server/db/database.js';
 import { seedDemoDataIfEmpty } from '../server/db/seedDemo.js';
 import { createApp } from '../server/index.js';
+import {
+  ensureAutoBackupIfDue,
+  exportDatabaseSnapshot,
+  type DbContext,
+} from '../server/services/backupService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 let mainWindow: BrowserWindow | null = null;
 let server: http.Server | null = null;
-let db: DatabaseSync | null = null;
+let dbCtx: DbContext | null = null;
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -27,15 +31,17 @@ if (!gotLock) {
 }
 
 async function startLocalServer(): Promise<number> {
-  // Store SQLite database and local AES encryption key in user-writable app data folder
   const userDataDir = path.join(app.getPath('userData'), 'data');
   process.env.DATA_DIR = userDataDir;
 
-  db = openDatabase();
+  const paths = getDataPaths();
+  const db = openDatabase(paths.databasePath);
   seedDemoDataIfEmpty(db);
 
+  dbCtx = { db, paths };
+
   const distDir = path.resolve(__dirname, '../../dist');
-  const expressApp = createApp(db, distDir);
+  const expressApp = createApp(dbCtx, distDir);
   server = http.createServer(expressApp);
 
   await new Promise<void>((resolve) => {
@@ -46,13 +52,65 @@ async function startLocalServer(): Promise<number> {
   return addr.port;
 }
 
+function registerIpcHandlers(): void {
+  ipcMain.handle('desktop:chooseDirectory', async (_event, title?: string) => {
+    const opts: Electron.OpenDialogOptions = {
+      title: title || 'Choose Backup Folder (e.g. OneDrive, External Drive, or Local Folder)',
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, opts)
+      : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('desktop:chooseBackupFile', async () => {
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Select BharatLedger SQLite Backup File',
+      filters: [{ name: 'SQLite Database', extensions: ['db', 'sqlite'] }],
+      properties: ['openFile'],
+    };
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, opts)
+      : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('desktop:saveDatabaseDialog', async (_event, defaultName?: string) => {
+    const opts: Electron.SaveDialogOptions = {
+      title: 'Export SQLite Database Snapshot',
+      defaultPath: defaultName || `bharatledger-backup-${new Date().toISOString().slice(0, 10)}.db`,
+      filters: [{ name: 'SQLite Database', extensions: ['db'] }],
+    };
+    const res = mainWindow
+      ? await dialog.showSaveDialog(mainWindow, opts)
+      : await dialog.showSaveDialog(opts);
+    if (res.canceled || !res.filePath) return null;
+    return res.filePath;
+  });
+
+  ipcMain.handle(
+    'desktop:exportDatabaseToPath',
+    async (_event, destPath: string, actorUsername: string) => {
+      if (!dbCtx) throw new Error('Database is not initialized.');
+      return exportDatabaseSnapshot(dbCtx, destPath, actorUsername || 'admin');
+    }
+  );
+
+  ipcMain.handle('desktop:openPath', async (_event, targetPath: string) => {
+    return shell.openPath(targetPath);
+  });
+}
+
 function createMainWindow(port: number): void {
   const baseUrl = `http://127.0.0.1:${port}`;
   const iconPath = path.resolve(__dirname, '../../dist/logo.png');
 
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    width: 1380,
+    height: 880,
     minWidth: 1024,
     minHeight: 700,
     title: 'BharatLedger Invoicing',
@@ -68,14 +126,13 @@ function createMainWindow(port: number): void {
 
   Menu.setApplicationMenu(null);
 
-  // Handle PDF preview windows cleanly for local API URLs
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(baseUrl)) {
+    if (url.startsWith('blob:') || url.startsWith(baseUrl)) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
-          width: 960,
-          height: 760,
+          width: 980,
+          height: 780,
           title: 'Document Preview',
           icon: iconPath,
           autoHideMenuBar: true,
@@ -107,6 +164,7 @@ function createMainWindow(port: number): void {
 
 app.whenReady().then(async () => {
   try {
+    registerIpcHandlers();
     const port = await startLocalServer();
     createMainWindow(port);
   } catch (err: any) {
@@ -125,16 +183,23 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  if (dbCtx) {
+    try {
+      ensureAutoBackupIfDue(dbCtx, 'system-auto', 'close');
+    } catch {
+      // ignore close-backup failure so app still quits cleanly
+    }
+  }
   if (server) {
     server.close();
     server = null;
   }
-  if (db) {
+  if (dbCtx) {
     try {
-      db.close();
+      dbCtx.db.close();
     } catch {
       // ignore if already closed
     }
-    db = null;
+    dbCtx = null;
   }
 });

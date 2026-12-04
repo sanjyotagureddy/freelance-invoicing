@@ -3,20 +3,87 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_SQL } from './schema.js';
 import { findStateByCode } from '../../shared/indianStates.js';
+import type { DataPathsDTO } from '../../shared/types.js';
+import { getMasterKeyPath, hashPassword } from '../utils/crypto.js';
 
-export function openDatabase(dbPath?: string): DatabaseSync {
+export function getDataPaths(dbPath?: string): DataPathsDTO {
   const dataDir = process.env.DATA_DIR || path.resolve(process.cwd(), '.data');
-  const targetPath =
-    dbPath ||
-    process.env.DB_PATH ||
-    path.resolve(dataDir, 'freelance_invoicing.db');
+  const databasePath =
+    dbPath || process.env.DB_PATH || path.resolve(dataDir, 'freelance_invoicing.db');
+  const backupsDir = path.resolve(dataDir, 'backups');
+  const keyPath = getMasterKeyPath();
+  return { dataDir, databasePath, backupsDir, keyPath };
+}
 
-  if (targetPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+function runMigrations(db: DatabaseSync): void {
+  const cols = db.prepare('PRAGMA table_info(businesses)').all() as Array<{ name: string }>;
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('invoice_prefix')) {
+    db.exec("ALTER TABLE businesses ADD COLUMN invoice_prefix TEXT NOT NULL DEFAULT 'INV'");
+  }
+  if (!colNames.has('next_invoice_seq')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN next_invoice_seq INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!colNames.has('seq_padding')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN seq_padding INTEGER NOT NULL DEFAULT 4');
+  }
+  if (!colNames.has('is_default')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!colNames.has('is_active')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+  }
+}
+
+export function ensureSystemDefaults(db: DatabaseSync, paths: DataPathsDTO): void {
+  // Ensure singleton app_settings row
+  const settingsRow = db.prepare('SELECT id FROM app_settings WHERE id = 1').get();
+  if (!settingsRow) {
+    db.prepare(
+      `INSERT INTO app_settings (
+        id, backup_directory, backup_folder_configured, auto_backup_enabled,
+        auto_backup_frequency, max_backups_to_keep, include_key_in_backup
+      ) VALUES (1, ?, 0, 1, 'daily', 10, 1)`
+    ).run(paths.backupsDir);
   }
 
-  const db = new DatabaseSync(targetPath);
+  // Ensure default local users exist when users table is empty
+  const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+  if (userCount.cnt === 0) {
+    db.prepare(
+      `INSERT INTO users (username, full_name, password_hash, role, is_active)
+       VALUES (?, ?, ?, ?, 1)`
+    ).run('admin', 'System Administrator', hashPassword('admin123'), 'admin');
+    db.prepare(
+      `INSERT INTO users (username, full_name, password_hash, role, is_active)
+       VALUES (?, ?, ?, ?, 1)`
+    ).run('accountant', 'Accounts Operator', hashPassword('accountant123'), 'accountant');
+  }
+
+  // Ensure at least one active business is marked default if businesses exist
+  const defaultBiz = db.prepare('SELECT id FROM businesses WHERE is_default = 1 AND is_active = 1').get();
+  if (!defaultBiz) {
+    const firstActive = db
+      .prepare('SELECT id FROM businesses WHERE is_active = 1 ORDER BY id ASC LIMIT 1')
+      .get() as { id: number } | undefined;
+    if (firstActive) {
+      db.prepare('UPDATE businesses SET is_default = 1 WHERE id = ?').run(firstActive.id);
+    }
+  }
+}
+
+export function openDatabase(dbPath?: string): DatabaseSync {
+  const paths = getDataPaths(dbPath);
+
+  if (paths.databasePath !== ':memory:') {
+    fs.mkdirSync(path.dirname(paths.databasePath), { recursive: true });
+    fs.mkdirSync(paths.backupsDir, { recursive: true });
+  }
+
+  const db = new DatabaseSync(paths.databasePath);
   db.exec(SCHEMA_SQL);
+  runMigrations(db);
+  ensureSystemDefaults(db, paths);
   return db;
 }
 
@@ -37,7 +104,7 @@ export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
 }
 
 export interface AuditLogInput {
-  businessId: number;
+  businessId?: number | null;
   entityType: string;
   entityId: number;
   action: string;
@@ -54,7 +121,7 @@ export function logAudit(db: DatabaseSync, entry: AuditLogInput): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
   stmt.run(
-    entry.businessId,
+    entry.businessId ?? null,
     entry.entityType,
     entry.entityId,
     entry.action,

@@ -12,8 +12,8 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
     const sandeepBizId = Number(
       db
         .prepare(
-          `INSERT INTO businesses (name, legal_name, state_code, state_name, address)
-           VALUES (?, ?, ?, ?, ?)`
+          `INSERT INTO businesses (name, legal_name, state_code, state_name, address, invoice_prefix, is_default, is_active)
+           VALUES (?, ?, ?, ?, ?, 'SPA', 1, 1)`
         )
         .run(
           'Sandeep Pralhad Agureddy',
@@ -58,8 +58,8 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
     const biz1Id = Number(
       db
         .prepare(
-          `INSERT INTO businesses (name, legal_name, state_code, state_name, address, pan, email, phone)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO businesses (name, legal_name, state_code, state_name, address, pan, email, phone, invoice_prefix, next_invoice_seq, is_default, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ATC', 3, 0, 1)`
         )
         .run(
           'Aarav Tech Consulting',
@@ -86,8 +86,8 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
     const biz2Id = Number(
       db
         .prepare(
-          `INSERT INTO businesses (name, legal_name, state_code, state_name, address, pan, email, phone)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO businesses (name, legal_name, state_code, state_name, address, pan, email, phone, invoice_prefix, is_default, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'MCS', 0, 1)`
         )
         .run(
           'Meera Creative Studio',
