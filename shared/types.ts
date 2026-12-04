@@ -1,0 +1,223 @@
+export type GstRegistrationType =
+  | 'REGULAR'
+  | 'COMPOSITION'
+  | 'UNREGISTERED'
+  | 'SEZ'
+  | 'EXPORT';
+
+export type GstTaxabilityType = 'TAXABLE' | 'EXEMPT' | 'ZERO_RATED' | 'NON_GST';
+export type PricingMode = 'EXCLUSIVE' | 'INCLUSIVE';
+export type SupplyType = 'INTRA_STATE' | 'INTER_STATE' | 'EXEMPT' | 'ZERO_RATED' | 'NON_GST';
+export type RoundingMode = 'NONE' | 'NEAREST_RUPEE' | 'UP_RUPEE' | 'DOWN_RUPEE';
+
+export type TdsDeductionMode =
+  | 'EXCLUSIVE_OF_GST'
+  | 'INCLUSIVE_OF_GST'
+  | 'CUSTOM_BASE'
+  | 'NO_TDS';
+
+export type TdsReconciliationStatus = 'PENDING' | 'PARTIAL' | 'RECONCILED' | 'DISPUTED';
+export type BankAccountType = 'CURRENT' | 'SAVINGS' | 'OD' | 'CC' | 'OTHER';
+export type InvoiceStatus = 'DRAFT' | 'ISSUED' | 'PARTIALLY_PAID' | 'PAID' | 'CANCELLED';
+export type DiscountType = 'NONE' | 'PERCENTAGE' | 'FIXED';
+
+export interface Business {
+  id: number;
+  name: string;
+  legal_name: string;
+  state_code: string;
+  state_name: string;
+  address: string;
+  pan: string | null;
+  email: string | null;
+  phone: string | null;
+  base_currency: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GstConfiguration {
+  id: number;
+  business_id: number;
+  gst_enabled: number; // 0 | 1
+  gstin: string | null;
+  registered_address: string;
+  state_code: string;
+  state_name: string;
+  registration_type: GstRegistrationType;
+  default_gst_rate_id: number | null;
+  default_pricing_mode: PricingMode;
+  rounding_mode: RoundingMode;
+  effective_from: string;
+  effective_to: string | null;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GstRate {
+  id: number;
+  business_id: number;
+  name: string;
+  rate_bps: number; // 1800 = 18.00%
+  cgst_bps: number;
+  sgst_bps: number;
+  igst_bps: number;
+  sac_code: string | null;
+  taxability_type: GstTaxabilityType;
+  effective_from: string;
+  effective_to: string | null;
+  is_default: number;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TdsConfiguration {
+  id: number;
+  business_id: number;
+  tds_enabled: number;
+  default_tds_rule_id: number | null;
+  default_deduction_mode: TdsDeductionMode;
+  tan_number: string | null;
+  effective_from: string;
+  effective_to: string | null;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TdsRule {
+  id: number;
+  business_id: number;
+  name: string;
+  section: string;
+  description: string | null;
+  rate_bps: number; // 1000 = 10%, 10 = 0.1%
+  threshold_paise: number;
+  single_transaction_threshold_paise: number | null;
+  effective_from: string;
+  effective_to: string | null;
+  deduction_basis: TdsDeductionMode;
+  financial_year: string;
+  conditions_json: string | null;
+  is_preset: number;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BankAccountPublic {
+  id: number;
+  business_id: number;
+  account_holder: string;
+  bank_name: string;
+  masked_account_number: string;
+  account_number_last4: string;
+  ifsc: string;
+  branch: string | null;
+  account_type: BankAccountType;
+  upi_id: string | null;
+  swift_bic: string | null;
+  currency: string;
+  payment_instructions: string | null;
+  is_default: number;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Client {
+  id: number;
+  business_id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  billing_address: string;
+  state_code: string;
+  state_name: string;
+  pan: string | null;
+  gstin: string | null;
+  gst_treatment: 'REGISTERED' | 'UNREGISTERED' | 'COMPOSITION' | 'SEZ' | 'EXPORT' | 'EXEMPT';
+  default_gst_rate_id: number | null;
+  default_tds_rule_id: number | null;
+  tds_override_mode: TdsDeductionMode | null;
+  preferred_bank_account_id: number | null;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServiceItem {
+  id: number;
+  business_id: number;
+  name: string;
+  description: string | null;
+  sac_code: string | null;
+  default_unit_price_paise: number;
+  gst_rate_id: number | null;
+  gst_taxability: GstTaxabilityType;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InvoiceTemplate {
+  id: number;
+  business_id: number;
+  name: string;
+  show_tax_section: number;
+  show_bank_section: number;
+  show_upi: number;
+  show_tds_section: number;
+  show_sac_code: number;
+  show_place_of_supply: number;
+  show_rounding_adjustment: number;
+  footer_notes: string | null;
+  is_default: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TdsTransaction {
+  id: number;
+  business_id: number;
+  client_id: number;
+  invoice_id: number;
+  tds_rule_id: number | null;
+  tds_section: string;
+  tds_rate_bps: number;
+  deduction_base_paise: number;
+  deducted_amount_paise: number;
+  deduction_date: string;
+  financial_year: string;
+  client_pan: string | null;
+  form_16a_received: number;
+  certificate_id: number | null;
+  certificate_reference: string | null;
+  reconciliation_status: TdsReconciliationStatus;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TdsCertificate {
+  id: number;
+  business_id: number;
+  client_id: number;
+  certificate_number: string;
+  financial_year: string;
+  quarter: 'Q1' | 'Q2' | 'Q3' | 'Q4';
+  issue_date: string;
+  received_date: string | null;
+  total_tds_amount_paise: number;
+  tan_of_deductor: string | null;
+  pan_of_deductee: string | null;
+  verification_status: 'UNVERIFIED' | 'VERIFIED' | 'MISMATCH';
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export const STATUTORY_DISCLAIMER =
+  'Notice: Tax figures (GST, TDS, place-of-supply, and threshold assessments) are computed from your configured business rules for invoicing and internal reconciliation only. Calculations alone do not establish statutory compliance; verify filings with a qualified tax professional.';

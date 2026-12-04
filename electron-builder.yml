@@ -1,0 +1,23 @@
+appId: com.bharatledger.invoicing
+productName: BharatLedger Invoicing
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-server/**/*
+  - package.json
+asar: true
+asarUnpack:
+  - node_modules/pdfkit/**
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

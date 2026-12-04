@@ -1,0 +1,402 @@
+export const SCHEMA_SQL = `
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+
+CREATE TABLE IF NOT EXISTS businesses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  legal_name TEXT NOT NULL,
+  state_code TEXT NOT NULL,
+  state_name TEXT NOT NULL,
+  address TEXT NOT NULL,
+  pan TEXT,
+  email TEXT,
+  phone TEXT,
+  base_currency TEXT NOT NULL DEFAULT 'INR',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS gst_rates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  rate_bps INTEGER NOT NULL CHECK (rate_bps >= 0),
+  cgst_bps INTEGER NOT NULL CHECK (cgst_bps >= 0),
+  sgst_bps INTEGER NOT NULL CHECK (sgst_bps >= 0),
+  igst_bps INTEGER NOT NULL CHECK (igst_bps >= 0),
+  sac_code TEXT,
+  taxability_type TEXT NOT NULL CHECK (taxability_type IN ('TAXABLE', 'EXEMPT', 'ZERO_RATED', 'NON_GST')),
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS gst_configurations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  gst_enabled INTEGER NOT NULL DEFAULT 1 CHECK (gst_enabled IN (0, 1)),
+  gstin TEXT,
+  registered_address TEXT NOT NULL,
+  state_code TEXT NOT NULL,
+  state_name TEXT NOT NULL,
+  registration_type TEXT NOT NULL CHECK (registration_type IN ('REGULAR', 'COMPOSITION', 'UNREGISTERED', 'SEZ', 'EXPORT')),
+  default_gst_rate_id INTEGER,
+  default_pricing_mode TEXT NOT NULL DEFAULT 'EXCLUSIVE' CHECK (default_pricing_mode IN ('EXCLUSIVE', 'INCLUSIVE')),
+  rounding_mode TEXT NOT NULL DEFAULT 'NEAREST_RUPEE' CHECK (rounding_mode IN ('NONE', 'NEAREST_RUPEE', 'UP_RUPEE', 'DOWN_RUPEE')),
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (default_gst_rate_id) REFERENCES gst_rates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS tds_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  section TEXT NOT NULL,
+  description TEXT,
+  rate_bps INTEGER NOT NULL CHECK (rate_bps >= 0),
+  threshold_paise INTEGER NOT NULL DEFAULT 0 CHECK (threshold_paise >= 0),
+  single_transaction_threshold_paise INTEGER CHECK (single_transaction_threshold_paise IS NULL OR single_transaction_threshold_paise >= 0),
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  deduction_basis TEXT NOT NULL DEFAULT 'EXCLUSIVE_OF_GST' CHECK (deduction_basis IN ('EXCLUSIVE_OF_GST', 'INCLUSIVE_OF_GST', 'CUSTOM_BASE', 'NO_TDS')),
+  financial_year TEXT NOT NULL,
+  conditions_json TEXT,
+  is_preset INTEGER NOT NULL DEFAULT 0 CHECK (is_preset IN (0, 1)),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS tds_configurations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  tds_enabled INTEGER NOT NULL DEFAULT 1 CHECK (tds_enabled IN (0, 1)),
+  default_tds_rule_id INTEGER,
+  default_deduction_mode TEXT NOT NULL DEFAULT 'EXCLUSIVE_OF_GST' CHECK (default_deduction_mode IN ('EXCLUSIVE_OF_GST', 'INCLUSIVE_OF_GST', 'CUSTOM_BASE', 'NO_TDS')),
+  tan_number TEXT,
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (default_tds_rule_id) REFERENCES tds_rules(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS bank_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  account_holder TEXT NOT NULL,
+  bank_name TEXT NOT NULL,
+  account_number_encrypted TEXT NOT NULL,
+  account_number_last4 TEXT NOT NULL,
+  ifsc TEXT NOT NULL,
+  branch TEXT,
+  account_type TEXT NOT NULL DEFAULT 'CURRENT' CHECK (account_type IN ('CURRENT', 'SAVINGS', 'OD', 'CC', 'OTHER')),
+  upi_id TEXT,
+  swift_bic TEXT,
+  currency TEXT NOT NULL DEFAULT 'INR',
+  payment_instructions TEXT,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS clients (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  email TEXT,
+  phone TEXT,
+  billing_address TEXT NOT NULL,
+  state_code TEXT NOT NULL,
+  state_name TEXT NOT NULL,
+  pan TEXT,
+  gstin TEXT,
+  gst_treatment TEXT NOT NULL DEFAULT 'REGISTERED' CHECK (gst_treatment IN ('REGISTERED', 'UNREGISTERED', 'COMPOSITION', 'SEZ', 'EXPORT', 'EXEMPT')),
+  default_gst_rate_id INTEGER,
+  default_tds_rule_id INTEGER,
+  tds_override_mode TEXT CHECK (tds_override_mode IS NULL OR tds_override_mode IN ('EXCLUSIVE_OF_GST', 'INCLUSIVE_OF_GST', 'CUSTOM_BASE', 'NO_TDS')),
+  preferred_bank_account_id INTEGER,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (default_gst_rate_id) REFERENCES gst_rates(id) ON DELETE SET NULL,
+  FOREIGN KEY (default_tds_rule_id) REFERENCES tds_rules(id) ON DELETE SET NULL,
+  FOREIGN KEY (preferred_bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS services (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT,
+  sac_code TEXT,
+  default_unit_price_paise INTEGER NOT NULL DEFAULT 0 CHECK (default_unit_price_paise >= 0),
+  gst_rate_id INTEGER,
+  gst_taxability TEXT NOT NULL DEFAULT 'TAXABLE' CHECK (gst_taxability IN ('TAXABLE', 'EXEMPT', 'ZERO_RATED', 'NON_GST')),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (gst_rate_id) REFERENCES gst_rates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoice_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  show_tax_section INTEGER NOT NULL DEFAULT 1 CHECK (show_tax_section IN (0, 1)),
+  show_bank_section INTEGER NOT NULL DEFAULT 1 CHECK (show_bank_section IN (0, 1)),
+  show_upi INTEGER NOT NULL DEFAULT 1 CHECK (show_upi IN (0, 1)),
+  show_tds_section INTEGER NOT NULL DEFAULT 1 CHECK (show_tds_section IN (0, 1)),
+  show_sac_code INTEGER NOT NULL DEFAULT 1 CHECK (show_sac_code IN (0, 1)),
+  show_place_of_supply INTEGER NOT NULL DEFAULT 1 CHECK (show_place_of_supply IN (0, 1)),
+  show_rounding_adjustment INTEGER NOT NULL DEFAULT 1 CHECK (show_rounding_adjustment IN (0, 1)),
+  footer_notes TEXT,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  client_id INTEGER NOT NULL,
+  template_id INTEGER,
+  bank_account_id INTEGER,
+  invoice_number TEXT NOT NULL,
+  invoice_date TEXT NOT NULL,
+  due_date TEXT,
+  financial_year TEXT NOT NULL,
+  place_of_supply_state_code TEXT NOT NULL,
+  place_of_supply_state_name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ISSUED' CHECK (status IN ('DRAFT', 'ISSUED', 'PARTIALLY_PAID', 'PAID', 'CANCELLED')),
+  currency TEXT NOT NULL DEFAULT 'INR',
+  pricing_mode TEXT NOT NULL DEFAULT 'EXCLUSIVE' CHECK (pricing_mode IN ('EXCLUSIVE', 'INCLUSIVE')),
+  discount_type TEXT NOT NULL DEFAULT 'NONE' CHECK (discount_type IN ('NONE', 'PERCENTAGE', 'FIXED')),
+  discount_value INTEGER NOT NULL DEFAULT 0,
+  service_value_paise INTEGER NOT NULL DEFAULT 0,
+  discount_paise INTEGER NOT NULL DEFAULT 0,
+  taxable_value_paise INTEGER NOT NULL DEFAULT 0,
+  gst_amount_paise INTEGER NOT NULL DEFAULT 0,
+  rounding_mode TEXT NOT NULL DEFAULT 'NEAREST_RUPEE' CHECK (rounding_mode IN ('NONE', 'NEAREST_RUPEE', 'UP_RUPEE', 'DOWN_RUPEE')),
+  rounding_adjustment_paise INTEGER NOT NULL DEFAULT 0,
+  gross_invoice_amount_paise INTEGER NOT NULL DEFAULT 0,
+  tds_deduction_paise INTEGER NOT NULL DEFAULT 0,
+  net_payable_paise INTEGER NOT NULL DEFAULT 0,
+  actual_cash_received_paise INTEGER NOT NULL DEFAULT 0,
+  tds_credit_receivable_paise INTEGER NOT NULL DEFAULT 0,
+  remaining_balance_paise INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+  FOREIGN KEY (template_id) REFERENCES invoice_templates(id) ON DELETE SET NULL,
+  FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL,
+  UNIQUE (business_id, invoice_number)
+);
+
+CREATE TABLE IF NOT EXISTS invoice_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL,
+  service_id INTEGER,
+  description TEXT NOT NULL,
+  sac_code TEXT,
+  quantity_milli INTEGER NOT NULL CHECK (quantity_milli > 0),
+  unit_price_paise INTEGER NOT NULL CHECK (unit_price_paise >= 0),
+  discount_paise INTEGER NOT NULL DEFAULT 0 CHECK (discount_paise >= 0),
+  pricing_mode TEXT NOT NULL DEFAULT 'EXCLUSIVE' CHECK (pricing_mode IN ('EXCLUSIVE', 'INCLUSIVE')),
+  gst_taxability TEXT NOT NULL DEFAULT 'TAXABLE' CHECK (gst_taxability IN ('TAXABLE', 'EXEMPT', 'ZERO_RATED', 'NON_GST')),
+  gst_rate_id INTEGER,
+  gst_rate_bps INTEGER NOT NULL DEFAULT 0,
+  service_value_paise INTEGER NOT NULL DEFAULT 0,
+  taxable_value_paise INTEGER NOT NULL DEFAULT 0,
+  cgst_paise INTEGER NOT NULL DEFAULT 0,
+  sgst_paise INTEGER NOT NULL DEFAULT 0,
+  igst_paise INTEGER NOT NULL DEFAULT 0,
+  total_gst_paise INTEGER NOT NULL DEFAULT 0,
+  line_total_paise INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+  FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE SET NULL,
+  FOREIGN KEY (gst_rate_id) REFERENCES gst_rates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoice_tax_details (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL UNIQUE,
+  gst_enabled INTEGER NOT NULL DEFAULT 1 CHECK (gst_enabled IN (0, 1)),
+  gstin TEXT,
+  registration_type TEXT NOT NULL,
+  business_state_code TEXT NOT NULL,
+  business_state_name TEXT NOT NULL,
+  place_of_supply_state_code TEXT NOT NULL,
+  place_of_supply_state_name TEXT NOT NULL,
+  supply_type TEXT NOT NULL CHECK (supply_type IN ('INTRA_STATE', 'INTER_STATE', 'EXEMPT', 'ZERO_RATED', 'NON_GST')),
+  auto_determined_supply_type TEXT NOT NULL CHECK (auto_determined_supply_type IN ('INTRA_STATE', 'INTER_STATE', 'EXEMPT', 'ZERO_RATED', 'NON_GST')),
+  is_supply_type_overridden INTEGER NOT NULL DEFAULT 0 CHECK (is_supply_type_overridden IN (0, 1)),
+  override_reason TEXT,
+  authorized_by TEXT,
+  pricing_mode TEXT NOT NULL CHECK (pricing_mode IN ('EXCLUSIVE', 'INCLUSIVE')),
+  taxable_amount_paise INTEGER NOT NULL DEFAULT 0,
+  cgst_paise INTEGER NOT NULL DEFAULT 0,
+  sgst_paise INTEGER NOT NULL DEFAULT 0,
+  igst_paise INTEGER NOT NULL DEFAULT 0,
+  total_gst_paise INTEGER NOT NULL DEFAULT 0,
+  rounding_adjustment_paise INTEGER NOT NULL DEFAULT 0,
+  gross_invoice_amount_paise INTEGER NOT NULL DEFAULT 0,
+  tax_breakdown_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS invoice_tds_details (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL UNIQUE,
+  tds_applicable INTEGER NOT NULL DEFAULT 0 CHECK (tds_applicable IN (0, 1)),
+  tds_rule_id INTEGER,
+  tds_name TEXT,
+  tds_section TEXT,
+  deduction_mode TEXT NOT NULL CHECK (deduction_mode IN ('EXCLUSIVE_OF_GST', 'INCLUSIVE_OF_GST', 'CUSTOM_BASE', 'NO_TDS')),
+  rate_bps INTEGER NOT NULL DEFAULT 0,
+  threshold_paise INTEGER NOT NULL DEFAULT 0,
+  threshold_exceeded INTEGER NOT NULL DEFAULT 1 CHECK (threshold_exceeded IN (0, 1)),
+  deduction_base_paise INTEGER NOT NULL DEFAULT 0,
+  custom_base_paise INTEGER,
+  tds_amount_paise INTEGER NOT NULL DEFAULT 0,
+  net_payable_paise INTEGER NOT NULL DEFAULT 0,
+  is_overridden INTEGER NOT NULL DEFAULT 0 CHECK (is_overridden IN (0, 1)),
+  override_reason TEXT,
+  authorized_by TEXT,
+  financial_year TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+  FOREIGN KEY (tds_rule_id) REFERENCES tds_rules(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS tds_certificates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  client_id INTEGER NOT NULL,
+  certificate_number TEXT NOT NULL,
+  financial_year TEXT NOT NULL,
+  quarter TEXT NOT NULL CHECK (quarter IN ('Q1', 'Q2', 'Q3', 'Q4')),
+  issue_date TEXT NOT NULL,
+  received_date TEXT,
+  total_tds_amount_paise INTEGER NOT NULL DEFAULT 0 CHECK (total_tds_amount_paise >= 0),
+  tan_of_deductor TEXT,
+  pan_of_deductee TEXT,
+  verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED' CHECK (verification_status IN ('UNVERIFIED', 'VERIFIED', 'MISMATCH')),
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+  UNIQUE (business_id, certificate_number, financial_year)
+);
+
+CREATE TABLE IF NOT EXISTS tds_transactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  client_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL,
+  tds_rule_id INTEGER,
+  tds_section TEXT NOT NULL,
+  tds_rate_bps INTEGER NOT NULL DEFAULT 0,
+  deduction_base_paise INTEGER NOT NULL DEFAULT 0,
+  deducted_amount_paise INTEGER NOT NULL DEFAULT 0,
+  deduction_date TEXT NOT NULL,
+  financial_year TEXT NOT NULL,
+  client_pan TEXT,
+  form_16a_received INTEGER NOT NULL DEFAULT 0 CHECK (form_16a_received IN (0, 1)),
+  certificate_id INTEGER,
+  certificate_reference TEXT,
+  reconciliation_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (reconciliation_status IN ('PENDING', 'PARTIAL', 'RECONCILED', 'DISPUTED')),
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+  FOREIGN KEY (tds_rule_id) REFERENCES tds_rules(id) ON DELETE SET NULL,
+  FOREIGN KEY (certificate_id) REFERENCES tds_certificates(id) ON DELETE SET NULL,
+  UNIQUE (business_id, invoice_id)
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL,
+  client_id INTEGER NOT NULL,
+  bank_account_id INTEGER,
+  payment_date TEXT NOT NULL,
+  amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+  payment_mode TEXT NOT NULL DEFAULT 'NEFT' CHECK (payment_mode IN ('NEFT', 'RTGS', 'IMPS', 'UPI', 'CHEQUE', 'WIRE', 'CASH', 'OTHER')),
+  reference_number TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+  FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  changed_by TEXT NOT NULL DEFAULT 'system',
+  reason TEXT,
+  old_values_json TEXT,
+  new_values_json TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+);
+
+-- Indexes for business scoping, date ranges, and reporting
+CREATE INDEX IF NOT EXISTS idx_gst_rates_business ON gst_rates(business_id, is_active, effective_from, effective_to);
+CREATE INDEX IF NOT EXISTS idx_gst_configs_business ON gst_configurations(business_id, is_active, effective_from, effective_to);
+CREATE INDEX IF NOT EXISTS idx_tds_rules_business ON tds_rules(business_id, section, financial_year, is_active, effective_from, effective_to);
+CREATE INDEX IF NOT EXISTS idx_tds_configs_business ON tds_configurations(business_id, is_active, effective_from, effective_to);
+CREATE INDEX IF NOT EXISTS idx_bank_accounts_business ON bank_accounts(business_id, is_default, is_active);
+CREATE INDEX IF NOT EXISTS idx_clients_business ON clients(business_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_services_business ON services(business_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_templates_business ON invoice_templates(business_id, is_default);
+CREATE INDEX IF NOT EXISTS idx_invoices_business_date ON invoices(business_id, invoice_date, financial_year);
+CREATE INDEX IF NOT EXISTS idx_invoices_client ON invoices(business_id, client_id);
+CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items(business_id, invoice_id);
+CREATE INDEX IF NOT EXISTS idx_invoice_tax_details_biz ON invoice_tax_details(business_id, invoice_id);
+CREATE INDEX IF NOT EXISTS idx_invoice_tds_details_biz ON invoice_tds_details(business_id, invoice_id, financial_year);
+CREATE INDEX IF NOT EXISTS idx_tds_tx_business_fy ON tds_transactions(business_id, financial_year, reconciliation_status);
+CREATE INDEX IF NOT EXISTS idx_tds_tx_client ON tds_transactions(business_id, client_id);
+CREATE INDEX IF NOT EXISTS idx_tds_certs_business_fy ON tds_certificates(business_id, financial_year, client_id);
+CREATE INDEX IF NOT EXISTS idx_payments_business_bank ON payments(business_id, bank_account_id, payment_date);
+CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(business_id, invoice_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_business_entity ON audit_logs(business_id, entity_type, entity_id, created_at);
+`;

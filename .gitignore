@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-server/
+dist-electron/
+release/
+.data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.DS_Store

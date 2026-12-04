@@ -1,0 +1,44 @@
+{
+  "name": "freelance-invoicing",
+  "version": "1.0.0",
+  "description": "Local Indian GST, TDS and Banking Invoicing Desktop App",
+  "author": "Sanjyot Agureddy",
+  "private": true,
+  "type": "module",
+  "main": "dist-server/electron/main.js",
+  "scripts": {
+    "dev": "tsx watch server/index.ts",
+    "dev:client": "vite",
+    "build:client": "vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build": "pnpm run build:server && pnpm run build:client",
+    "start": "node dist-server/server/index.js",
+    "electron:start": "pnpm run build && electron .",
+    "dist:win": "pnpm run build && electron-builder --win",
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "lucide-react": "^0.511.0",
+    "pdfkit": "^0.17.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.1",
+    "@types/node": "^22.15.0",
+    "@types/pdfkit": "^0.13.9",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
