@@ -158,6 +158,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
     state_code: z.string().min(1).max(4),
     address: z.string().min(1),
     pan: z.string().nullable().optional(),
+    signatory_name: z.string().nullable().optional(),
     email: z.string().nullable().optional(),
     phone: z.string().nullable().optional(),
     base_currency: z.string().default('INR'),
@@ -189,9 +190,9 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
         const info = db
           .prepare(
             `INSERT INTO businesses (
-              name, legal_name, state_code, state_name, address, pan, email, phone,
+              name, legal_name, state_code, state_name, address, pan, signatory_name, email, phone,
               base_currency, invoice_prefix, next_invoice_seq, seq_padding, is_default, is_active
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             data.name,
@@ -200,6 +201,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
             stateName,
             data.address,
             data.pan ?? null,
+            data.signatory_name ?? null,
             data.email ?? null,
             data.phone ?? null,
             data.base_currency,
@@ -269,7 +271,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
         }
         db.prepare(
           `UPDATE businesses SET name = ?, legal_name = ?, state_code = ?, state_name = ?,
-           address = ?, pan = ?, email = ?, phone = ?, base_currency = ?,
+           address = ?, pan = ?, signatory_name = ?, email = ?, phone = ?, base_currency = ?,
            invoice_prefix = ?, next_invoice_seq = ?, seq_padding = ?,
            is_default = ?, is_active = ?, updated_at = datetime('now')
            WHERE id = ?`
@@ -280,6 +282,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
           stateName,
           data.address ?? oldBiz.address,
           data.pan !== undefined ? data.pan : oldBiz.pan,
+          data.signatory_name !== undefined ? data.signatory_name : oldBiz.signatory_name,
           data.email !== undefined ? data.email : oldBiz.email,
           data.phone !== undefined ? data.phone : oldBiz.phone,
           data.base_currency ?? oldBiz.base_currency,
@@ -1550,6 +1553,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
 
   const templateSchema = z.object({
     name: z.string().min(1),
+    layout_style: z.enum(['EXECUTIVE_BAND', 'CLASSIC_LEDGER', 'MINIMAL_SLATE']).default('EXECUTIVE_BAND'),
     show_tax_section: z.boolean().default(true),
     show_bank_section: z.boolean().default(true),
     show_upi: z.boolean().default(true),
@@ -1557,6 +1561,9 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
     show_sac_code: z.boolean().default(true),
     show_place_of_supply: z.boolean().default(true),
     show_rounding_adjustment: z.boolean().default(true),
+    show_amount_in_words: z.boolean().default(true),
+    show_signature: z.boolean().default(true),
+    show_qr_code: z.boolean().default(true),
     footer_notes: z.string().nullable().optional(),
     is_default: z.boolean().optional(),
   });
@@ -1576,14 +1583,16 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
         const info = db
           .prepare(
             `INSERT INTO invoice_templates (
-              business_id, name, show_tax_section, show_bank_section, show_upi,
+              business_id, name, layout_style, show_tax_section, show_bank_section, show_upi,
               show_tds_section, show_sac_code, show_place_of_supply,
-              show_rounding_adjustment, footer_notes, is_default
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              show_rounding_adjustment, show_amount_in_words, show_signature, show_qr_code,
+              footer_notes, is_default
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             businessId,
             data.name,
+            data.layout_style,
             data.show_tax_section ? 1 : 0,
             data.show_bank_section ? 1 : 0,
             data.show_upi ? 1 : 0,
@@ -1591,6 +1600,9 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
             data.show_sac_code ? 1 : 0,
             data.show_place_of_supply ? 1 : 0,
             data.show_rounding_adjustment ? 1 : 0,
+            data.show_amount_in_words ? 1 : 0,
+            data.show_signature ? 1 : 0,
+            data.show_qr_code ? 1 : 0,
             data.footer_notes ?? null,
             data.is_default ? 1 : 0
           );
@@ -1621,12 +1633,14 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
           );
         }
         db.prepare(
-          `UPDATE invoice_templates SET name = ?, show_tax_section = ?, show_bank_section = ?,
+          `UPDATE invoice_templates SET name = ?, layout_style = ?, show_tax_section = ?, show_bank_section = ?,
            show_upi = ?, show_tds_section = ?, show_sac_code = ?, show_place_of_supply = ?,
-           show_rounding_adjustment = ?, footer_notes = ?, is_default = ?, updated_at = datetime('now')
+           show_rounding_adjustment = ?, show_amount_in_words = ?, show_signature = ?,
+           show_qr_code = ?, footer_notes = ?, is_default = ?, updated_at = datetime('now')
            WHERE id = ? AND business_id = ?`
         ).run(
           data.name ?? existing.name,
+          data.layout_style ?? existing.layout_style ?? 'EXECUTIVE_BAND',
           data.show_tax_section !== undefined
             ? data.show_tax_section
               ? 1
@@ -1658,6 +1672,21 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
               ? 1
               : 0
             : existing.show_rounding_adjustment,
+          data.show_amount_in_words !== undefined
+            ? data.show_amount_in_words
+              ? 1
+              : 0
+            : existing.show_amount_in_words,
+          data.show_signature !== undefined
+            ? data.show_signature
+              ? 1
+              : 0
+            : existing.show_signature,
+          data.show_qr_code !== undefined
+            ? data.show_qr_code
+              ? 1
+              : 0
+            : existing.show_qr_code,
           data.footer_notes !== undefined ? data.footer_notes : existing.footer_notes,
           data.is_default !== undefined ? (data.is_default ? 1 : 0) : existing.is_default,
           templateId,
@@ -1694,6 +1723,10 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
     invoiceNumber: z.string().min(1).optional(),
     invoiceDate: z.string().min(10),
     dueDate: z.string().nullable().optional(),
+    billingPeriodFrom: z.string().nullable().optional(),
+    billingPeriodTo: z.string().nullable().optional(),
+    durationMonths: z.number().int().min(1).max(60).nullable().optional(),
+    billingPeriodLabel: z.string().nullable().optional(),
     status: z.enum(['DRAFT', 'ISSUED']).default('ISSUED'),
     placeOfSupplyStateCode: z.string().nullable().optional(),
     supplyTypeOverride: z
@@ -1918,13 +1951,14 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
           .prepare(
             `INSERT INTO invoices (
               business_id, client_id, template_id, bank_account_id, invoice_number,
-              invoice_date, due_date, financial_year, place_of_supply_state_code,
+              invoice_date, due_date, billing_period_from, billing_period_to,
+              duration_months, billing_period_label, financial_year, place_of_supply_state_code,
               place_of_supply_state_name, status, currency, pricing_mode, discount_type,
               discount_value, service_value_paise, discount_paise, taxable_value_paise,
               gst_amount_paise, rounding_mode, rounding_adjustment_paise,
               gross_invoice_amount_paise, tds_deduction_paise, net_payable_paise,
               actual_cash_received_paise, tds_credit_receivable_paise, remaining_balance_paise, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
           )
           .run(
             businessId,
@@ -1934,6 +1968,10 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
             invoiceNumber,
             data.invoiceDate,
             data.dueDate ?? null,
+            data.billingPeriodFrom ?? null,
+            data.billingPeriodTo ?? null,
+            data.durationMonths ?? null,
+            data.billingPeriodLabel ?? null,
             calc.financialYear,
             calc.placeOfSupplyStateCode,
             calc.placeOfSupplyStateName,

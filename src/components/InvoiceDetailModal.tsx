@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CurrencyInr, FilePdf, Prohibit } from '@phosphor-icons/react';
 import { apiRequest, openAuthenticatedPdf } from '../api';
+import { paiseToIndianWords } from '../../shared/amountInWords';
 import { useToast } from '../lib/toast';
 import { formatBps, formatInr } from '../utils/format';
 import { Badge, type BadgeVariant } from './ui/badge';
@@ -121,6 +122,22 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                   Place of Supply: <strong>{detail.invoice.place_of_supply_state_name}</strong> (
                   {detail.invoice.place_of_supply_state_code})
                 </div>
+                {(detail.invoice.billing_period_label ||
+                  detail.invoice.billing_period_from ||
+                  detail.invoice.duration_months) && (
+                  <div className="text-[var(--text-primary)] mt-1">
+                    Billing Period:{' '}
+                    <strong>
+                      {detail.invoice.billing_period_label ||
+                        [detail.invoice.billing_period_from, detail.invoice.billing_period_to]
+                          .filter(Boolean)
+                          .join(' to ')}
+                    </strong>
+                    {detail.invoice.duration_months
+                      ? ` (${detail.invoice.duration_months} mo)`
+                      : ''}
+                  </div>
+                )}
                 <div className="text-[var(--text-primary)] mt-1 flex items-center gap-1.5 flex-wrap">
                   <span>
                     Supply Type: <strong>{detail.taxDetails?.supply_type || '-'}</strong>
@@ -220,6 +237,12 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                     </span>
                   </div>
                 </div>
+              </div>
+              <div className="mt-3 pt-2.5 border-t border-[var(--border-default)] text-xs text-[var(--text-secondary)]">
+                <strong className="text-[var(--text-primary)] uppercase tracking-wide text-[10px]">
+                  Net Payable in Words:{' '}
+                </strong>
+                <span>{paiseToIndianWords(detail.invoice.net_payable_paise)}</span>
               </div>
             </div>
 

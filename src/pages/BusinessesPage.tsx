@@ -9,6 +9,7 @@ import {
   Users,
 } from '@phosphor-icons/react';
 import { INDIAN_STATES } from '../../shared/indianStates';
+import { extractPanFromGstin } from '../../shared/amountInWords';
 import type { Business, UserBusinessAccessDTO, UserDTO, UserRole } from '../../shared/types';
 import { apiRequest } from '../api';
 import { useToast } from '../lib/toast';
@@ -46,6 +47,7 @@ export const BusinessesPage: React.FC<Props> = ({
   const [stateCode, setStateCode] = useState('27');
   const [address, setAddress] = useState('');
   const [pan, setPan] = useState('');
+  const [signatoryName, setSignatoryName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [currency, setCurrency] = useState('INR');
@@ -75,6 +77,7 @@ export const BusinessesPage: React.FC<Props> = ({
       setStateCode(biz.state_code);
       setAddress(biz.address);
       setPan(biz.pan || '');
+      setSignatoryName(biz.signatory_name || '');
       setEmail(biz.email || '');
       setPhone(biz.phone || '');
       setCurrency(biz.base_currency);
@@ -90,6 +93,7 @@ export const BusinessesPage: React.FC<Props> = ({
       setStateCode('27');
       setAddress('');
       setPan('');
+      setSignatoryName('');
       setEmail('');
       setPhone('');
       setCurrency('INR');
@@ -116,6 +120,7 @@ export const BusinessesPage: React.FC<Props> = ({
             state_code: stateCode,
             address,
             pan: pan.trim() || null,
+            signatory_name: signatoryName.trim() || null,
             email: email.trim() || null,
             phone: phone.trim() || null,
             base_currency: currency,
@@ -136,6 +141,7 @@ export const BusinessesPage: React.FC<Props> = ({
             state_code: stateCode,
             address,
             pan: pan.trim() || null,
+            signatory_name: signatoryName.trim() || null,
             email: email.trim() || null,
             phone: phone.trim() || null,
             base_currency: currency,
@@ -293,8 +299,11 @@ export const BusinessesPage: React.FC<Props> = ({
                     </div>
                     <div className="text-xs text-[var(--text-secondary)] mt-0.5">{biz.legal_name}</div>
                     <div className="text-xs text-[var(--text-primary)] mt-1">
-                      State: {biz.state_code} ({biz.state_name})
-                      {biz.pan ? ` • PAN: ${biz.pan}` : ''}
+                      State: {biz.state_code} ({biz.state_name}) &bull;{' '}
+                      <span className={biz.pan ? 'font-mono' : 'text-[var(--status-warning)]'}>
+                        PAN: {biz.pan || 'Not set'}
+                      </span>
+                      {biz.signatory_name ? ` • Signatory: ${biz.signatory_name}` : ''}
                     </div>
                     <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">{biz.address}</div>
                   </div>
@@ -427,12 +436,13 @@ export const BusinessesPage: React.FC<Props> = ({
                 </Select>
               </div>
               <div>
-                <Label htmlFor="biz-pan">PAN</Label>
+                <Label htmlFor="biz-pan">Tenant PAN (10-char)</Label>
                 <Input
                   id="biz-pan"
                   value={pan}
+                  maxLength={10}
                   onChange={(e) => setPan(e.target.value.toUpperCase())}
-                  placeholder="Optional"
+                  placeholder="e.g. AABCS1234K"
                   className="font-mono"
                 />
               </div>
@@ -444,6 +454,16 @@ export const BusinessesPage: React.FC<Props> = ({
                   onChange={(e) => setCurrency(e.target.value.toUpperCase())}
                 />
               </div>
+            </div>
+
+            <div>
+              <Label htmlFor="biz-signatory">Authorised Signatory Name (for Invoice PDF)</Label>
+              <Input
+                id="biz-signatory"
+                value={signatoryName}
+                onChange={(e) => setSignatoryName(e.target.value)}
+                placeholder="e.g. Sandeep Pralhad Agureddy (optional)"
+              />
             </div>
 
             <div>
@@ -517,7 +537,14 @@ export const BusinessesPage: React.FC<Props> = ({
                     <Input
                       id="biz-gstin"
                       value={gstin}
-                      onChange={(e) => setGstin(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        const upper = e.target.value.toUpperCase();
+                        setGstin(upper);
+                        if (!pan.trim()) {
+                          const inferredPan = extractPanFromGstin(upper);
+                          if (inferredPan) setPan(inferredPan);
+                        }
+                      }}
                       placeholder="27XXXXX0000X1Z5"
                       className="font-mono"
                     />

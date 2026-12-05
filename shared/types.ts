@@ -29,6 +29,7 @@ export interface Business {
   state_name: string;
   address: string;
   pan: string | null;
+  signatory_name: string | null;
   email: string | null;
   phone: string | null;
   base_currency: string;
@@ -174,10 +175,13 @@ export interface ServiceItem {
   updated_at: string;
 }
 
+export type InvoiceTemplateLayoutStyle = 'EXECUTIVE_BAND' | 'CLASSIC_LEDGER' | 'MINIMAL_SLATE';
+
 export interface InvoiceTemplate {
   id: number;
   business_id: number;
   name: string;
+  layout_style: InvoiceTemplateLayoutStyle;
   show_tax_section: number;
   show_bank_section: number;
   show_upi: number;
@@ -185,6 +189,9 @@ export interface InvoiceTemplate {
   show_sac_code: number;
   show_place_of_supply: number;
   show_rounding_adjustment: number;
+  show_amount_in_words: number;
+  show_signature: number;
+  show_qr_code: number;
   footer_notes: string | null;
   is_default: number;
   created_at: string;

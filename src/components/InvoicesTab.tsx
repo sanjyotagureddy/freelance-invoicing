@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Calculator,
+  CalendarBlank,
   CurrencyInr,
   Eye,
   FilePdf,
@@ -9,8 +11,8 @@ import {
   Plus,
   PlusCircle,
   Trash,
-  X,
 } from '@phosphor-icons/react';
+import { paiseToIndianWords } from '../../shared/amountInWords';
 import { INDIAN_STATES } from '../../shared/indianStates';
 import type {
   BankAccountPublic,
@@ -47,6 +49,10 @@ interface InvoiceSummaryRow {
   id: number;
   invoice_number: string;
   invoice_date: string;
+  billing_period_from?: string | null;
+  billing_period_to?: string | null;
+  duration_months?: number | null;
+  billing_period_label?: string | null;
   financial_year: string;
   client_name: string;
   place_of_supply_state_name: string;
@@ -93,6 +99,31 @@ const statusBadge = (status: string): BadgeVariant => {
   return 'info';
 };
 
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function computeMonthPeriod(startMonthYm: string, months: number): {
+  from: string;
+  to: string;
+  label: string;
+} {
+  const [yStr, mStr] = startMonthYm.split('-');
+  const startYear = Number(yStr) || new Date().getFullYear();
+  const startMonth = Number(mStr) || new Date().getMonth() + 1;
+  const from = `${String(startYear).padStart(4, '0')}-${String(startMonth).padStart(2, '0')}-01`;
+
+  const totalIdx = startYear * 12 + (startMonth - 1) + (Math.max(1, months) - 1);
+  const endYear = Math.floor(totalIdx / 12);
+  const endMonth = (totalIdx % 12) + 1;
+  const lastDay = new Date(endYear, endMonth, 0).getDate();
+  const to = `${String(endYear).padStart(4, '0')}-${String(endMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+
+  const startLabel = `${MONTH_NAMES[startMonth - 1]} ${startYear}`;
+  const endLabel = `${MONTH_NAMES[endMonth - 1]} ${endYear}`;
+  const label =
+    months === 1 ? `${startLabel} (1 Month)` : `${startLabel} - ${endLabel} (${months} Months)`;
+  return { from, to, label };
+}
+
 export const InvoicesTab: React.FC<Props> = ({
   businessId,
   clients,
@@ -117,6 +148,11 @@ export const InvoicesTab: React.FC<Props> = ({
   const [clientId, setClientId] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
   const [dueDate, setDueDate] = useState('');
+  const [durationMode, setDurationMode] = useState<'MONTHS' | 'CUSTOM_DATES' | 'ONE_TIME'>('MONTHS');
+  const [startMonth, setStartMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [durationMonths, setDurationMonths] = useState('1');
+  const [customFromDate, setCustomFromDate] = useState('');
+  const [customToDate, setCustomToDate] = useState('');
   const [posStateCode, setPosStateCode] = useState('');
   const [pricingMode, setPricingMode] = useState<PricingMode>('EXCLUSIVE');
   const [roundingMode, setRoundingMode] = useState<RoundingMode>('NEAREST_RUPEE');
@@ -205,12 +241,35 @@ export const InvoicesTab: React.FC<Props> = ({
     }
   };
 
+  const computedDurationMonths = Math.min(60, Math.max(1, Math.trunc(Number(durationMonths) || 1)));
+  const resolvedPeriod =
+    durationMode === 'MONTHS'
+      ? {
+          ...computeMonthPeriod(startMonth, computedDurationMonths),
+          months: computedDurationMonths,
+        }
+      : durationMode === 'CUSTOM_DATES'
+        ? {
+            from: customFromDate || null,
+            to: customToDate || null,
+            label:
+              customFromDate && customToDate
+                ? `${customFromDate} to ${customToDate}`
+                : customFromDate || customToDate || null,
+            months: null,
+          }
+        : { from: null, to: null, label: null, months: null };
+
   const buildPayload = () => ({
     clientId: Number(clientId),
     templateId: templateId ? Number(templateId) : null,
     bankAccountId: bankAccountId ? Number(bankAccountId) : null,
     invoiceDate,
     dueDate: dueDate || null,
+    billingPeriodFrom: resolvedPeriod.from,
+    billingPeriodTo: resolvedPeriod.to,
+    durationMonths: resolvedPeriod.months,
+    billingPeriodLabel: resolvedPeriod.label,
     placeOfSupplyStateCode: posStateCode || null,
     supplyTypeOverride: (supplyOverride as SupplyType) || null,
     supplyTypeAuthorizedBy: supplyOverride ? supplyAuthBy.trim() || null : null,
@@ -344,791 +403,990 @@ export const InvoicesTab: React.FC<Props> = ({
   });
 
   return (
-    <div className="space-y-5">
-      {msg && (
-        <Alert variant={msg.type === 'success' ? 'success' : 'danger'}>{msg.text}</Alert>
-      )}
+    <div className="space-y-6">
+      {msg && <Alert variant={msg.type === 'success' ? 'success' : 'danger'}>{msg.text}</Alert>}
 
-      {/* Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="stat-card">
-          <div className="stat-label">Gross Invoiced</div>
-          <div className="stat-value tabular-nums">{formatInr(totals.gross)}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">GST Collected</div>
-          <div className="stat-value tabular-nums">{formatInr(totals.gst)}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">TDS Credit Receivable</div>
-          <div className="stat-value tabular-nums text-[var(--status-warning)]">
-            {formatInr(totals.tds)}
-          </div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Cash Received / Balance</div>
-          <div className="stat-value tabular-nums text-[var(--status-success)]">
-            {formatInr(totals.cash)}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
-            Remaining: {formatInr(totals.rem)}
-          </div>
-        </div>
-      </div>
-
-      {/* Split-view Invoice Engine Builder */}
-      {showBuilder && (
-        <Card className="border-indigo-200 dark:border-indigo-900/70">
-          <CardHeader className="flex-row items-center justify-between gap-3 border-b border-[var(--border-default)] pb-4">
+      {showBuilder ? (
+        /* =================================================================
+           FOCUSED ROOMY INVOICE BUILDER MODE
+           ================================================================= */
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <CardTitle>Invoice Calculation Engine &amp; Builder</CardTitle>
-              <CardDescription>
-                Exact integer-paise GST place-of-supply &amp; TDS section engine
-              </CardDescription>
+              <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+                New Tax Invoice
+              </h1>
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                Configure billing duration, GST place-of-supply, line items, and TDS settings
+              </p>
             </div>
-            <Button size="sm" variant="ghost" onClick={() => setShowBuilder(false)}>
-              <X className="h-4 w-4" aria-hidden="true" />
-              <span>Close Builder</span>
+            <Button variant="outline" size="sm" onClick={() => setShowBuilder(false)}>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Back to Invoices List</span>
             </Button>
-          </CardHeader>
-          <CardContent className="pt-5">
-            <form onSubmit={createInvoice} className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-              {/* Left 8 Columns: Inputs & Lines */}
-              <div className="xl:col-span-8 space-y-5">
-                {/* Metadata */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                  <div>
-                    <Label htmlFor="inv-client">Client</Label>
-                    <Select
-                      id="inv-client"
-                      value={clientId}
-                      onChange={(e) => handleClientChange(e.target.value)}
-                      required
-                    >
-                      <option value="">-- Select Client --</option>
-                      {clients.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({c.state_name})
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                  <div>
-                    <Label htmlFor="inv-date">Invoice Date</Label>
-                    <Input
-                      id="inv-date"
-                      type="date"
-                      value={invoiceDate}
-                      onChange={(e) => setInvoiceDate(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="inv-due-date">Due Date (Optional)</Label>
-                    <Input
-                      id="inv-due-date"
-                      type="date"
-                      value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="inv-pos">Place of Supply</Label>
-                    <Select
-                      id="inv-pos"
-                      value={posStateCode}
-                      onChange={(e) => setPosStateCode(e.target.value)}
-                    >
-                      {INDIAN_STATES.map((s) => (
-                        <option key={s.code} value={s.code}>
-                          {s.code} - {s.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                </div>
+          </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                  <div>
-                    <Label htmlFor="inv-pricing">Pricing Mode</Label>
-                    <Select
-                      id="inv-pricing"
-                      value={pricingMode}
-                      onChange={(e) => setPricingMode(e.target.value as PricingMode)}
-                    >
-                      <option value="EXCLUSIVE">Exclusive GST</option>
-                      <option value="INCLUSIVE">Inclusive GST</option>
-                    </Select>
-                  </div>
-                  <div>
-                    <Label htmlFor="inv-rounding">Rounding</Label>
-                    <Select
-                      id="inv-rounding"
-                      value={roundingMode}
-                      onChange={(e) => setRoundingMode(e.target.value as RoundingMode)}
-                    >
-                      <option value="NEAREST_RUPEE">Nearest ₹</option>
-                      <option value="UP_RUPEE">Up ₹</option>
-                      <option value="DOWN_RUPEE">Down ₹</option>
-                      <option value="NONE">Exact</option>
-                    </Select>
-                  </div>
-                  <div>
-                    <Label htmlFor="inv-bank">Bank Account for PDF</Label>
-                    <Select
-                      id="inv-bank"
-                      value={bankAccountId}
-                      onChange={(e) => setBankAccountId(e.target.value)}
-                    >
-                      <option value="">Client Preferred / Default</option>
-                      {bankAccounts
-                        .filter((b) => b.is_active === 1)
-                        .map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.bank_name} ({b.masked_account_number})
+          <form
+            onSubmit={createInvoice}
+            className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start"
+          >
+            {/* Left 8 Columns: Structured Sections */}
+            <div className="xl:col-span-8 space-y-6">
+              {/* Section 1: Client, Schedule & Billing Period */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <CalendarBlank
+                      className="h-4 w-4 text-[var(--accent-primary)]"
+                      weight="duotone"
+                      aria-hidden="true"
+                    />
+                    <span>1. Client, Dates &amp; Billing Period</span>
+                  </CardTitle>
+                  <CardDescription>
+                    Select the recipient client, invoice date, place of supply, and billing duration in months
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <Label htmlFor="inv-client">Client</Label>
+                      <Select
+                        id="inv-client"
+                        value={clientId}
+                        onChange={(e) => handleClientChange(e.target.value)}
+                        required
+                      >
+                        <option value="">-- Select Client --</option>
+                        {clients.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.state_name})
                           </option>
                         ))}
-                    </Select>
-                  </div>
-                  <div>
-                    <Label htmlFor="inv-template">PDF Template</Label>
-                    <Select
-                      id="inv-template"
-                      value={templateId}
-                      onChange={(e) => setTemplateId(e.target.value)}
-                    >
-                      <option value="">Default Template</option>
-                      {templates.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <Label htmlFor="inv-discount-type">Invoice-Level Discount</Label>
-                    <div className="flex gap-2">
-                      <Select
-                        id="inv-discount-type"
-                        value={discountType}
-                        onChange={(e) => setDiscountType(e.target.value as DiscountType)}
-                      >
-                        <option value="NONE">None</option>
-                        <option value="PERCENTAGE">Percentage (%)</option>
-                        <option value="FIXED">Fixed (INR)</option>
                       </Select>
-                      {discountType !== 'NONE' && (
-                        <Input
-                          aria-label="Discount Value"
-                          value={discountInput}
-                          onChange={(e) => setDiscountInput(e.target.value)}
-                          placeholder={discountType === 'PERCENTAGE' ? '10' : '1000'}
-                        />
-                      )}
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-pos">Place of Supply (GST State)</Label>
+                      <Select
+                        id="inv-pos"
+                        value={posStateCode}
+                        onChange={(e) => setPosStateCode(e.target.value)}
+                      >
+                        {INDIAN_STATES.map((s) => (
+                          <option key={s.code} value={s.code}>
+                            {s.code} - {s.name}
+                          </option>
+                        ))}
+                      </Select>
                     </div>
                   </div>
-                </div>
 
-                {/* Line Items */}
-                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                      Line Items ({lines.length})
-                    </h4>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        setLines((prev) => [
-                          ...prev,
-                          {
-                            serviceId: '',
-                            description: '',
-                            sacCode: '998314',
-                            qty: '1',
-                            unitPrice: '10000',
-                            discount: '0',
-                            gstRateId: '',
-                          },
-                        ])
-                      }
-                    >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Add Line</span>
-                    </Button>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <Label htmlFor="inv-date">Invoice Date</Label>
+                      <Input
+                        id="inv-date"
+                        type="date"
+                        value={invoiceDate}
+                        onChange={(e) => setInvoiceDate(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-due-date">Payment Due Date (Optional)</Label>
+                      <Input
+                        id="inv-due-date"
+                        type="date"
+                        value={dueDate}
+                        onChange={(e) => setDueDate(e.target.value)}
+                      />
+                    </div>
                   </div>
 
-                  <div className="space-y-2.5">
-                    {lines.map((line, idx) => (
-                      <div
-                        key={idx}
-                        className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
-                      >
-                        <div className="lg:col-span-2">
-                          <Select
-                            aria-label={`Line ${idx + 1} Service Preset`}
-                            value={line.serviceId}
-                            onChange={(e) => {
-                              const sid = e.target.value;
-                              const srv = services.find((s) => String(s.id) === sid);
-                              setLines((prev) =>
-                                prev.map((item, i) =>
-                                  i !== idx
-                                    ? item
-                                    : {
-                                        ...item,
-                                        serviceId: sid,
-                                        description: srv ? srv.name : item.description,
-                                        sacCode: srv?.sac_code || item.sacCode,
-                                        unitPrice: srv
-                                          ? paiseToInput(srv.default_unit_price_paise)
-                                          : item.unitPrice,
-                                        gstRateId: srv?.gst_rate_id
-                                          ? String(srv.gst_rate_id)
-                                          : item.gstRateId,
-                                      }
-                                )
-                              );
-                            }}
-                          >
-                            <option value="">Custom Service</option>
-                            {services.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
-                          </Select>
-                        </div>
-                        <div className="lg:col-span-3">
+                  {/* Single Clean Billing Duration & Period Box */}
+                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-4 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                        Billing Duration &amp; Period
+                      </span>
+                      {resolvedPeriod.label && (
+                        <Badge variant="info">
+                          {resolvedPeriod.label}
+                          {resolvedPeriod.from && resolvedPeriod.to
+                            ? ` • ${resolvedPeriod.from} to ${resolvedPeriod.to}`
+                            : ''}
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <Label htmlFor="inv-dur-mode">Duration Type</Label>
+                        <Select
+                          id="inv-dur-mode"
+                          value={durationMode}
+                          onChange={(e) =>
+                            setDurationMode(e.target.value as 'MONTHS' | 'CUSTOM_DATES' | 'ONE_TIME')
+                          }
+                        >
+                          <option value="MONTHS">Monthly / Fixed Months</option>
+                          <option value="CUSTOM_DATES">Custom Date Range</option>
+                          <option value="ONE_TIME">One-Time / Milestone</option>
+                        </Select>
+                      </div>
+
+                      {durationMode === 'MONTHS' && (
+                        <div>
+                          <Label htmlFor="inv-start-month">Start Month</Label>
                           <Input
-                            aria-label={`Line ${idx + 1} Description`}
-                            placeholder="Description"
-                            value={line.description}
-                            onChange={(e) =>
-                              setLines((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, description: e.target.value } : it
-                                )
-                              )
-                            }
+                            id="inv-start-month"
+                            type="month"
+                            value={startMonth}
+                            onChange={(e) => setStartMonth(e.target.value)}
                             required
                           />
                         </div>
-                        <div className="lg:col-span-1">
-                          <Input
-                            aria-label={`Line ${idx + 1} SAC`}
-                            placeholder="SAC"
-                            value={line.sacCode}
-                            onChange={(e) =>
-                              setLines((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, sacCode: e.target.value } : it
-                                )
-                              )
-                            }
-                          />
-                        </div>
-                        <div className="lg:col-span-1">
-                          <Input
-                            aria-label={`Line ${idx + 1} Quantity`}
-                            placeholder="Qty"
-                            value={line.qty}
-                            onChange={(e) =>
-                              setLines((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, qty: e.target.value } : it
-                                )
-                              )
-                            }
-                          />
-                        </div>
-                        <div className="lg:col-span-2">
-                          <Input
-                            aria-label={`Line ${idx + 1} Unit Price INR`}
-                            placeholder="Price INR"
-                            value={line.unitPrice}
-                            onChange={(e) =>
-                              setLines((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, unitPrice: e.target.value } : it
-                                )
-                              )
-                            }
-                          />
-                        </div>
-                        <div className="lg:col-span-1">
-                          <Input
-                            aria-label={`Line ${idx + 1} Discount INR`}
-                            placeholder="Disc"
-                            value={line.discount}
-                            onChange={(e) =>
-                              setLines((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, discount: e.target.value } : it
-                                )
-                              )
-                            }
-                          />
-                        </div>
-                        <div className="lg:col-span-2 flex items-center gap-1.5">
+                      )}
+                    </div>
+
+                    {durationMode === 'MONTHS' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+                        <div>
+                          <Label htmlFor="inv-dur-months">Duration Preset</Label>
                           <Select
-                            aria-label={`Line ${idx + 1} GST Rate`}
-                            value={line.gstRateId}
-                            onChange={(e) =>
-                              setLines((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, gstRateId: e.target.value } : it
-                                )
-                              )
+                            id="inv-dur-months"
+                            value={
+                              ['1', '2', '3', '6', '12'].includes(durationMonths)
+                                ? durationMonths
+                                : 'CUSTOM'
                             }
+                            onChange={(e) => {
+                              if (e.target.value !== 'CUSTOM') {
+                                setDurationMonths(e.target.value);
+                              }
+                            }}
                           >
-                            <option value="">Default Rate</option>
-                            {gstRates.map((r) => (
-                              <option key={r.id} value={r.id}>
-                                {r.name}
-                              </option>
-                            ))}
+                            <option value="1">1 Month</option>
+                            <option value="2">2 Months</option>
+                            <option value="3">3 Months (Quarter)</option>
+                            <option value="6">6 Months (Half-Year)</option>
+                            <option value="12">12 Months (Annual)</option>
+                            <option value="CUSTOM">Other Months...</option>
                           </Select>
-                          {lines.length > 1 && (
+                        </div>
+                        <div>
+                          <Label htmlFor="inv-months-num">Exact Months (1–60)</Label>
+                          <Input
+                            id="inv-months-num"
+                            type="number"
+                            min={1}
+                            max={60}
+                            value={durationMonths}
+                            onChange={(e) => setDurationMonths(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          {computedDurationMonths > 1 && (
                             <Button
-                              size="icon"
-                              variant="danger"
-                              aria-label={`Remove line ${idx + 1}`}
-                              onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                              size="md"
+                              variant="outline"
+                              className="w-full"
+                              title="Set all line item quantities to match selected months"
+                              onClick={() =>
+                                setLines((prev) =>
+                                  prev.map((l) => ({ ...l, qty: String(computedDurationMonths) }))
+                                )
+                              }
                             >
-                              <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                              Sync Qty to {computedDurationMonths} Months
                             </Button>
                           )}
                         </div>
                       </div>
+                    )}
+
+                    {durationMode === 'CUSTOM_DATES' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <Label htmlFor="inv-period-from">Period From</Label>
+                          <Input
+                            id="inv-period-from"
+                            type="date"
+                            value={customFromDate}
+                            onChange={(e) => setCustomFromDate(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor="inv-period-to">Period To</Label>
+                          <Input
+                            id="inv-period-to"
+                            type="date"
+                            value={customToDate}
+                            onChange={(e) => setCustomToDate(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Section 2: Pricing, Remittance & Line Items */}
+              <Card>
+                <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-3">
+                  <div>
+                    <CardTitle className="text-base">2. Line Items, Pricing &amp; Bank Details</CardTitle>
+                    <CardDescription>
+                      Add services or custom charges; quantities and unit prices support exact paise
+                    </CardDescription>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setLines((prev) => [
+                        ...prev,
+                        {
+                          serviceId: '',
+                          description: '',
+                          sacCode: '998314',
+                          qty: '1',
+                          unitPrice: '10000',
+                          discount: '0',
+                          gstRateId: '',
+                        },
+                      ])
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add Line Item</span>
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <Label htmlFor="inv-bank">Receiving Bank Account (for PDF)</Label>
+                      <Select
+                        id="inv-bank"
+                        value={bankAccountId}
+                        onChange={(e) => setBankAccountId(e.target.value)}
+                      >
+                        <option value="">Client Preferred / Default</option>
+                        {bankAccounts
+                          .filter((b) => b.is_active === 1)
+                          .map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.bank_name} ({b.masked_account_number})
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-template">Invoice PDF Template</Label>
+                      <Select
+                        id="inv-template"
+                        value={templateId}
+                        onChange={(e) => setTemplateId(e.target.value)}
+                      >
+                        <option value="">
+                          Business Default (
+                          {templates.find((t) => t.is_default === 1)?.name || 'Executive Navy'})
+                        </option>
+                        {templates.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                            {t.is_default === 1 ? ' (Default)' : ''}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                      <Label htmlFor="inv-pricing">Pricing Mode</Label>
+                      <Select
+                        id="inv-pricing"
+                        value={pricingMode}
+                        onChange={(e) => setPricingMode(e.target.value as PricingMode)}
+                      >
+                        <option value="EXCLUSIVE">Exclusive GST</option>
+                        <option value="INCLUSIVE">Inclusive GST</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-rounding">Rounding Rule</Label>
+                      <Select
+                        id="inv-rounding"
+                        value={roundingMode}
+                        onChange={(e) => setRoundingMode(e.target.value as RoundingMode)}
+                      >
+                        <option value="NEAREST_RUPEE">Nearest Rupee (₹)</option>
+                        <option value="UP_RUPEE">Round Up Rupee (₹)</option>
+                        <option value="DOWN_RUPEE">Round Down Rupee (₹)</option>
+                        <option value="NONE">Exact Paise (No Rounding)</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-discount-type">Invoice-Level Discount</Label>
+                      <div className="flex gap-2">
+                        <Select
+                          id="inv-discount-type"
+                          value={discountType}
+                          onChange={(e) => setDiscountType(e.target.value as DiscountType)}
+                        >
+                          <option value="NONE">None</option>
+                          <option value="PERCENTAGE">% Off</option>
+                          <option value="FIXED">Fixed ₹</option>
+                        </Select>
+                        {discountType !== 'NONE' && (
+                          <Input
+                            aria-label="Discount Value"
+                            value={discountInput}
+                            onChange={(e) => setDiscountInput(e.target.value)}
+                            placeholder={discountType === 'PERCENTAGE' ? '10' : '1000'}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Spacious 2-Row Line Item Cards */}
+                  <div className="space-y-3">
+                    {lines.map((line, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 p-4 space-y-3"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                            Line Item #{idx + 1}
+                          </span>
+                          {lines.length > 1 && (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                            >
+                              <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Remove</span>
+                            </Button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+                          <div className="md:col-span-4">
+                            <Label htmlFor={`l-srv-${idx}`}>Service Preset</Label>
+                            <Select
+                              id={`l-srv-${idx}`}
+                              value={line.serviceId}
+                              onChange={(e) => {
+                                const sid = e.target.value;
+                                const srv = services.find((s) => String(s.id) === sid);
+                                setLines((prev) =>
+                                  prev.map((item, i) =>
+                                    i !== idx
+                                      ? item
+                                      : {
+                                          ...item,
+                                          serviceId: sid,
+                                          description: srv ? srv.name : item.description,
+                                          sacCode: srv?.sac_code || item.sacCode,
+                                          unitPrice: srv
+                                            ? paiseToInput(srv.default_unit_price_paise)
+                                            : item.unitPrice,
+                                          gstRateId: srv?.gst_rate_id
+                                            ? String(srv.gst_rate_id)
+                                            : item.gstRateId,
+                                        }
+                                  )
+                                );
+                              }}
+                            >
+                              <option value="">Custom Service</option>
+                              {services.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div className="md:col-span-5">
+                            <Label htmlFor={`l-desc-${idx}`}>Description *</Label>
+                            <Input
+                              id={`l-desc-${idx}`}
+                              placeholder="Service description"
+                              value={line.description}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx ? { ...it, description: e.target.value } : it
+                                  )
+                                )
+                              }
+                              required
+                            />
+                          </div>
+                          <div className="md:col-span-3">
+                            <Label htmlFor={`l-sac-${idx}`}>SAC Code</Label>
+                            <Input
+                              id={`l-sac-${idx}`}
+                              placeholder="998314"
+                              className="font-mono"
+                              value={line.sacCode}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx ? { ...it, sacCode: e.target.value } : it
+                                  )
+                                )
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5">
+                          <div>
+                            <Label htmlFor={`l-qty-${idx}`}>Quantity</Label>
+                            <Input
+                              id={`l-qty-${idx}`}
+                              placeholder="1"
+                              value={line.qty}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx ? { ...it, qty: e.target.value } : it
+                                  )
+                                )
+                              }
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={`l-price-${idx}`}>Unit Price (₹)</Label>
+                            <Input
+                              id={`l-price-${idx}`}
+                              placeholder="50000"
+                              value={line.unitPrice}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx ? { ...it, unitPrice: e.target.value } : it
+                                  )
+                                )
+                              }
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={`l-disc-${idx}`}>Line Discount (₹)</Label>
+                            <Input
+                              id={`l-disc-${idx}`}
+                              placeholder="0"
+                              value={line.discount}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx ? { ...it, discount: e.target.value } : it
+                                  )
+                                )
+                              }
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={`l-gst-${idx}`}>GST Rate</Label>
+                            <Select
+                              id={`l-gst-${idx}`}
+                              value={line.gstRateId}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx ? { ...it, gstRateId: e.target.value } : it
+                                  )
+                                )
+                              }
+                            >
+                              <option value="">Default Rate</option>
+                              {gstRates.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.name}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                        </div>
+                      </div>
                     ))}
                   </div>
-                </div>
+                </CardContent>
+              </Card>
 
-                {/* Audited Overrides */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/30 p-4 space-y-3">
+              {/* Section 3: Audited Tax Overrides */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <Card className="p-5 space-y-3.5">
+                  <div>
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                       Supply Type Override (Audited)
                     </h4>
-                    <div className="space-y-2.5">
-                      <div>
-                        <Label htmlFor="supply-override">Override Supply Type</Label>
-                        <Select
-                          id="supply-override"
-                          value={supplyOverride}
-                          onChange={(e) => setSupplyOverride(e.target.value)}
-                        >
-                          <option value="">Auto-Determine from POS</option>
-                          <option value="INTRA_STATE">Force Intra-State (CGST+SGST)</option>
-                          <option value="INTER_STATE">Force Inter-State (IGST)</option>
-                          <option value="EXEMPT">Exempt</option>
-                          <option value="ZERO_RATED">Zero-Rated</option>
-                          <option value="NON_GST">Non-GST</option>
-                        </Select>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <Label htmlFor="supply-auth">Authorized By</Label>
-                          <Input
-                            id="supply-auth"
-                            value={supplyAuthBy}
-                            onChange={(e) => setSupplyAuthBy(e.target.value)}
-                            placeholder="Approver name"
-                            disabled={!supplyOverride}
-                          />
-                        </div>
-                        <div>
-                          <Label htmlFor="supply-reason">Override Reason</Label>
-                          <Input
-                            id="supply-reason"
-                            value={supplyReason}
-                            onChange={(e) => setSupplyReason(e.target.value)}
-                            placeholder="Audit note"
-                            disabled={!supplyOverride}
-                          />
-                        </div>
-                      </div>
-                    </div>
                   </div>
-
-                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/30 p-4 space-y-3">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                      Invoice TDS Configuration &amp; Override
-                    </h4>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <Label htmlFor="inv-tds-rule">TDS Rule</Label>
-                        <Select
-                          id="inv-tds-rule"
-                          value={tdsRuleId}
-                          onChange={(e) => setTdsRuleId(e.target.value)}
-                        >
-                          <option value="">Client / Default</option>
-                          {tdsRules
-                            .filter((r) => r.is_active === 1)
-                            .map((r) => (
-                              <option key={r.id} value={r.id}>
-                                {r.section} ({formatBps(r.rate_bps)})
-                              </option>
-                            ))}
-                        </Select>
-                      </div>
-                      <div>
-                        <Label htmlFor="inv-tds-mode">Deduction Mode</Label>
-                        <Select
-                          id="inv-tds-mode"
-                          value={tdsMode}
-                          onChange={(e) => setTdsMode(e.target.value)}
-                        >
-                          <option value="">Rule Default</option>
-                          <option value="EXCLUSIVE_OF_GST">Exclusive of GST</option>
-                          <option value="INCLUSIVE_OF_GST">Inclusive of GST</option>
-                          <option value="CUSTOM_BASE">Custom Base</option>
-                          <option value="NO_TDS">No TDS</option>
-                        </Select>
-                      </div>
-                    </div>
-
-                    {tdsMode === 'CUSTOM_BASE' ? (
-                      <div>
-                        <Label htmlFor="inv-tds-custom">Custom TDS Base (INR)</Label>
-                        <Input
-                          id="inv-tds-custom"
-                          value={tdsCustomBase}
-                          onChange={(e) => setTdsCustomBase(e.target.value)}
-                          placeholder="e.g. 25000"
-                        />
-                      </div>
-                    ) : (
-                      <div>
-                        <Label htmlFor="inv-tds-rate">Override Rate % (Optional)</Label>
-                        <Input
-                          id="inv-tds-rate"
-                          value={tdsRateOverridePct}
-                          onChange={(e) => {
-                            setTdsRateOverridePct(e.target.value);
-                            setTdsIsOverridden(Boolean(e.target.value.trim()));
-                          }}
-                          placeholder="Optional %"
-                        />
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap gap-3 text-xs text-[var(--text-secondary)]">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={enforceThreshold}
-                          onChange={(e) => setEnforceThreshold(e.target.checked)}
-                        />
-                        <span>Enforce Threshold Gate</span>
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={tdsIsOverridden}
-                          onChange={(e) => setTdsIsOverridden(e.target.checked)}
-                        />
-                        <span>Audited TDS Override</span>
-                      </label>
-                    </div>
-
-                    {tdsIsOverridden && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <Input
-                          placeholder="Authorized By"
-                          aria-label="TDS Authorized By"
-                          value={tdsAuthBy}
-                          onChange={(e) => setTdsAuthBy(e.target.value)}
-                        />
-                        <Input
-                          placeholder="Override Reason"
-                          aria-label="TDS Override Reason"
-                          value={tdsReason}
-                          onChange={(e) => setTdsReason(e.target.value)}
-                        />
-                      </div>
-                    )}
+                  <div>
+                    <Label htmlFor="supply-override">Override Supply Type</Label>
+                    <Select
+                      id="supply-override"
+                      value={supplyOverride}
+                      onChange={(e) => setSupplyOverride(e.target.value)}
+                    >
+                      <option value="">Auto-Determine from POS</option>
+                      <option value="INTRA_STATE">Force Intra-State (CGST+SGST)</option>
+                      <option value="INTER_STATE">Force Inter-State (IGST)</option>
+                      <option value="EXEMPT">Exempt</option>
+                      <option value="ZERO_RATED">Zero-Rated</option>
+                      <option value="NON_GST">Non-GST</option>
+                    </Select>
                   </div>
-                </div>
-              </div>
-
-              {/* Right 4 Columns: Sticky Financial Breakdown & Actions */}
-              <div className="xl:col-span-4 xl:sticky xl:top-4 space-y-4">
-                <div className="summary-box space-y-3">
-                  <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-2.5">
-                    <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                      9-Step Live Breakdown
-                    </span>
-                    {preview && <Badge variant="info">{preview.supplyType}</Badge>}
-                  </div>
-
-                  {!preview ? (
-                    <div className="py-6 text-center text-xs text-[var(--text-secondary)] space-y-2">
-                      <Calculator
-                        className="h-7 w-7 mx-auto text-[var(--accent-primary)]"
-                        weight="duotone"
-                        aria-hidden="true"
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label htmlFor="supply-auth">Authorized By</Label>
+                      <Input
+                        id="supply-auth"
+                        value={supplyAuthBy}
+                        onChange={(e) => setSupplyAuthBy(e.target.value)}
+                        placeholder="Approver name"
+                        disabled={!supplyOverride}
                       />
-                      <p>
-                        Click <strong>Calculate Preview</strong> to run exact paise GST &amp; TDS
-                        computation before issuing.
-                      </p>
+                    </div>
+                    <div>
+                      <Label htmlFor="supply-reason">Override Reason</Label>
+                      <Input
+                        id="supply-reason"
+                        value={supplyReason}
+                        onChange={(e) => setSupplyReason(e.target.value)}
+                        placeholder="Audit note"
+                        disabled={!supplyOverride}
+                      />
+                    </div>
+                  </div>
+                </Card>
+
+                <Card className="p-5 space-y-3.5">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Invoice TDS Configuration &amp; Override
+                  </h4>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label htmlFor="inv-tds-rule">TDS Rule</Label>
+                      <Select
+                        id="inv-tds-rule"
+                        value={tdsRuleId}
+                        onChange={(e) => setTdsRuleId(e.target.value)}
+                      >
+                        <option value="">Client / Default</option>
+                        {tdsRules
+                          .filter((r) => r.is_active === 1)
+                          .map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.section} ({formatBps(r.rate_bps)})
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-tds-mode">Deduction Mode</Label>
+                      <Select
+                        id="inv-tds-mode"
+                        value={tdsMode}
+                        onChange={(e) => setTdsMode(e.target.value)}
+                      >
+                        <option value="">Rule Default</option>
+                        <option value="EXCLUSIVE_OF_GST">Exclusive of GST</option>
+                        <option value="INCLUSIVE_OF_GST">Inclusive of GST</option>
+                        <option value="CUSTOM_BASE">Custom Base</option>
+                        <option value="NO_TDS">No TDS</option>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {tdsMode === 'CUSTOM_BASE' ? (
+                    <div>
+                      <Label htmlFor="inv-tds-custom">Custom TDS Base (INR)</Label>
+                      <Input
+                        id="inv-tds-custom"
+                        value={tdsCustomBase}
+                        onChange={(e) => setTdsCustomBase(e.target.value)}
+                        placeholder="e.g. 25000"
+                      />
                     </div>
                   ) : (
-                    <div className="space-y-1 text-xs">
-                      <div className="summary-row">
-                        <span className="text-[var(--text-secondary)]">1. Service Value</span>
-                        <strong className="tabular-nums">{formatInr(preview.serviceValuePaise)}</strong>
-                      </div>
-                      <div className="summary-row">
-                        <span className="text-[var(--text-secondary)]">2. Discount</span>
-                        <span className="tabular-nums">-{formatInr(preview.discountPaise)}</span>
-                      </div>
-                      <div className="summary-row">
-                        <span className="text-[var(--text-secondary)]">3. Taxable Value</span>
-                        <strong className="tabular-nums">{formatInr(preview.taxableValuePaise)}</strong>
-                      </div>
-                      <div className="summary-row">
-                        <span className="text-[var(--text-secondary)]">
-                          4. GST {preview.isSupplyTypeOverridden ? '(Overridden)' : ''}
-                        </span>
-                        <span className="tabular-nums text-right">
-                          {preview.supplyType === 'INTRA_STATE'
-                            ? `CGST ${formatInr(preview.cgstPaise)} + SGST ${formatInr(preview.sgstPaise)}`
-                            : preview.supplyType === 'INTER_STATE'
-                              ? `IGST ${formatInr(preview.igstPaise)}`
-                              : formatInr(preview.gstAmountPaise)}
-                        </span>
-                      </div>
-                      {preview.roundingAdjustmentPaise !== 0 && (
-                        <div className="summary-row">
-                          <span className="text-[var(--text-secondary)]">Rounding Adj.</span>
-                          <span className="tabular-nums">
-                            {formatInr(preview.roundingAdjustmentPaise)}
-                          </span>
-                        </div>
-                      )}
-                      <div className="summary-row">
-                        <span className="text-[var(--text-secondary)]">5. Gross Invoice</span>
-                        <strong className="tabular-nums">
-                          {formatInr(preview.grossInvoiceAmountPaise)}
-                        </strong>
-                      </div>
-                      <div className="summary-row">
-                        <span className="text-[var(--text-secondary)]">
-                          6. TDS ({preview.tds.tdsSection || 'None'} @ {bpsToInput(preview.tds.rateBps)}%)
-                        </span>
-                        <span className="tabular-nums text-[var(--status-warning)] font-medium">
-                          -{formatInr(preview.tdsDeductionPaise)}
-                        </span>
-                      </div>
-                      <div className="summary-row">
-                        <span className="text-[var(--text-secondary)]">7. TDS Receivable</span>
-                        <span className="tabular-nums">
-                          {formatInr(preview.tdsCreditReceivablePaise)}
-                        </span>
-                      </div>
-                      <div className="summary-row total">
-                        <span>Net Client Payable</span>
-                        <span className="tabular-nums text-[var(--accent-primary)]">
-                          {formatInr(preview.netPayablePaise)}
-                        </span>
-                      </div>
+                    <div>
+                      <Label htmlFor="inv-tds-rate">Override Rate % (Optional)</Label>
+                      <Input
+                        id="inv-tds-rate"
+                        value={tdsRateOverridePct}
+                        onChange={(e) => {
+                          setTdsRateOverridePct(e.target.value);
+                          setTdsIsOverridden(Boolean(e.target.value.trim()));
+                        }}
+                        placeholder="Optional %"
+                      />
                     </div>
                   )}
 
-                  <div className="flex flex-col gap-2 pt-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="w-full"
-                      onClick={runPreview}
-                      disabled={busyPreview || !clientId}
-                    >
-                      <Calculator className="h-4 w-4" aria-hidden="true" />
-                      <span>{busyPreview ? 'Calculating...' : 'Calculate Preview'}</span>
-                    </Button>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      className="w-full"
-                      disabled={busyCreate || !clientId}
-                    >
-                      <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                      <span>{busyCreate ? 'Creating...' : 'Create & Issue Invoice'}</span>
-                    </Button>
+                  <div className="flex flex-wrap gap-4 text-xs text-[var(--text-secondary)] pt-1">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enforceThreshold}
+                        onChange={(e) => setEnforceThreshold(e.target.checked)}
+                      />
+                      <span>Enforce Threshold Gate</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tdsIsOverridden}
+                        onChange={(e) => setTdsIsOverridden(e.target.checked)}
+                      />
+                      <span>Audited TDS Override</span>
+                    </label>
                   </div>
+
+                  {tdsIsOverridden && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <Input
+                        placeholder="Authorized By"
+                        aria-label="TDS Authorized By"
+                        value={tdsAuthBy}
+                        onChange={(e) => setTdsAuthBy(e.target.value)}
+                      />
+                      <Input
+                        placeholder="Override Reason"
+                        aria-label="TDS Override Reason"
+                        value={tdsReason}
+                        onChange={(e) => setTdsReason(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </Card>
+              </div>
+            </div>
+
+            {/* Right 4 Columns: Sticky Live Financial Breakdown */}
+            <div className="xl:col-span-4 xl:sticky xl:top-4 space-y-4">
+              <div className="summary-box p-5 space-y-4">
+                <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-3">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                    9-Step Live Breakdown
+                  </span>
+                  {preview && <Badge variant="info">{preview.supplyType}</Badge>}
+                </div>
+
+                {!preview ? (
+                  <div className="py-8 text-center text-xs text-[var(--text-secondary)] space-y-2.5">
+                    <Calculator
+                      className="h-8 w-8 mx-auto text-[var(--accent-primary)]"
+                      weight="duotone"
+                      aria-hidden="true"
+                    />
+                    <p>
+                      Click <strong>Calculate Preview</strong> to run exact paise GST &amp; TDS
+                      computation before issuing.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="summary-row">
+                      <span className="text-[var(--text-secondary)]">1. Service Value</span>
+                      <strong className="tabular-nums">{formatInr(preview.serviceValuePaise)}</strong>
+                    </div>
+                    <div className="summary-row">
+                      <span className="text-[var(--text-secondary)]">2. Discount</span>
+                      <span className="tabular-nums">-{formatInr(preview.discountPaise)}</span>
+                    </div>
+                    <div className="summary-row">
+                      <span className="text-[var(--text-secondary)]">3. Taxable Value</span>
+                      <strong className="tabular-nums">{formatInr(preview.taxableValuePaise)}</strong>
+                    </div>
+                    <div className="summary-row">
+                      <span className="text-[var(--text-secondary)]">
+                        4. GST {preview.isSupplyTypeOverridden ? '(Overridden)' : ''}
+                      </span>
+                      <span className="tabular-nums text-right">
+                        {preview.supplyType === 'INTRA_STATE'
+                          ? `CGST ${formatInr(preview.cgstPaise)} + SGST ${formatInr(preview.sgstPaise)}`
+                          : preview.supplyType === 'INTER_STATE'
+                            ? `IGST ${formatInr(preview.igstPaise)}`
+                            : formatInr(preview.gstAmountPaise)}
+                      </span>
+                    </div>
+                    {preview.roundingAdjustmentPaise !== 0 && (
+                      <div className="summary-row">
+                        <span className="text-[var(--text-secondary)]">Rounding Adj.</span>
+                        <span className="tabular-nums">
+                          {formatInr(preview.roundingAdjustmentPaise)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="summary-row">
+                      <span className="text-[var(--text-secondary)]">5. Gross Invoice</span>
+                      <strong className="tabular-nums">
+                        {formatInr(preview.grossInvoiceAmountPaise)}
+                      </strong>
+                    </div>
+                    <div className="summary-row">
+                      <span className="text-[var(--text-secondary)]">
+                        6. TDS ({preview.tds.tdsSection || 'None'} @ {bpsToInput(preview.tds.rateBps)}%)
+                      </span>
+                      <span className="tabular-nums text-[var(--status-warning)] font-medium">
+                        -{formatInr(preview.tdsDeductionPaise)}
+                      </span>
+                    </div>
+                    <div className="summary-row">
+                      <span className="text-[var(--text-secondary)]">7. TDS Receivable</span>
+                      <span className="tabular-nums">
+                        {formatInr(preview.tdsCreditReceivablePaise)}
+                      </span>
+                    </div>
+                    <div className="summary-row total">
+                      <span>Net Client Payable</span>
+                      <span className="tabular-nums text-[var(--accent-primary)]">
+                        {formatInr(preview.netPayablePaise)}
+                      </span>
+                    </div>
+                    <div className="pt-2.5 border-t border-[var(--border-default)] text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      <span className="font-semibold text-[var(--text-primary)]">In Words: </span>
+                      {paiseToIndianWords(preview.netPayablePaise)}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-2.5 pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    onClick={runPreview}
+                    disabled={busyPreview || !clientId}
+                  >
+                    <Calculator className="h-4 w-4" aria-hidden="true" />
+                    <span>{busyPreview ? 'Calculating...' : 'Calculate Preview'}</span>
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    className="w-full"
+                    disabled={busyCreate || !clientId}
+                  >
+                    <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>{busyCreate ? 'Creating...' : 'Create & Issue Invoice'}</span>
+                  </Button>
                 </div>
               </div>
-            </form>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Invoices List Card */}
-      <Card>
-        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 pb-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <div>
-              <CardTitle>Invoices ({filteredInvoices.length})</CardTitle>
-              <CardDescription>Issued tax invoices, TDS credits &amp; payment allocation</CardDescription>
             </div>
-            <div className="relative">
-              <MagnifyingGlass
-                className="h-3.5 w-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <Input
-                aria-label="Search invoices by number or client"
-                className="pl-8 w-56 h-8 text-xs"
-                placeholder="Search invoice # or client..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
+          </form>
+        </div>
+      ) : (
+        /* =================================================================
+           AIRY INVOICES LIST MODE
+           ================================================================= */
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="stat-card">
+              <div className="stat-label">Gross Invoiced</div>
+              <div className="stat-value tabular-nums">{formatInr(totals.gross)}</div>
             </div>
-            <Select
-              aria-label="Filter invoices by status"
-              className="w-40 h-8 text-xs py-1"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="ALL">All Statuses</option>
-              <option value="ISSUED">Issued</option>
-              <option value="PARTIALLY_PAID">Partially Paid</option>
-              <option value="PAID">Paid</option>
-              <option value="DRAFT">Draft</option>
-              <option value="CANCELLED">Cancelled</option>
-            </Select>
+            <div className="stat-card">
+              <div className="stat-label">GST Collected</div>
+              <div className="stat-value tabular-nums">{formatInr(totals.gst)}</div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-label">TDS Credit Receivable</div>
+              <div className="stat-value tabular-nums text-[var(--status-warning)]">
+                {formatInr(totals.tds)}
+              </div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-label">Cash Received / Balance</div>
+              <div className="stat-value tabular-nums text-[var(--status-success)]">
+                {formatInr(totals.cash)}
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
+                Remaining: {formatInr(totals.rem)}
+              </div>
+            </div>
           </div>
-          <Button variant="primary" size="sm" onClick={() => setShowBuilder(!showBuilder)}>
-            {showBuilder ? <X className="h-4 w-4" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
-            <span>{showBuilder ? 'Close Builder' : 'New Invoice'}</span>
-          </Button>
-        </CardHeader>
-        <CardContent className="pt-0">
-          {filteredInvoices.length === 0 ? (
-            <EmptyState
-              icon={<FileText className="h-6 w-6" weight="duotone" aria-hidden="true" />}
-              title="No matching invoices"
-              description={
-                invoices.length === 0
-                  ? 'Click New Invoice above to generate your first GST & TDS tax invoice.'
-                  : 'Try adjusting your search query or status filter.'
-              }
-              action={
-                invoices.length === 0 ? (
-                  <Button size="sm" variant="primary" onClick={() => setShowBuilder(true)}>
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    <span>New Invoice</span>
-                  </Button>
-                ) : undefined
-              }
-            />
-          ) : (
-            <Table>
-              <TableHeader>
-                <tr>
-                  <TableHead>Invoice #</TableHead>
-                  <TableHead>Date / Client</TableHead>
-                  <TableHead>POS / Supply</TableHead>
-                  <TableHead className="text-right">Taxable</TableHead>
-                  <TableHead className="text-right">GST</TableHead>
-                  <TableHead className="text-right">Gross</TableHead>
-                  <TableHead className="text-right">TDS Credit</TableHead>
-                  <TableHead className="text-right">Net Payable</TableHead>
-                  <TableHead className="text-right">Balance</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Actions</TableHead>
-                </tr>
-              </TableHeader>
-              <TableBody>
-                {filteredInvoices.map((inv) => (
-                  <TableRow key={inv.id}>
-                    <TableCell>
-                      <strong className="text-[var(--accent-primary)]">{inv.invoice_number}</strong>
-                      <div className="text-[11px] text-[var(--text-muted)]">{inv.financial_year}</div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="font-medium">{inv.client_name}</div>
-                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                        {inv.invoice_date}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="text-xs">{inv.place_of_supply_state_name}</div>
-                      <Badge variant="neutral" className="mt-0.5">
-                        {inv.supply_type || '-'}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatInr(inv.taxable_value_paise)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatInr(inv.gst_amount_paise)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums font-semibold">
-                      {formatInr(inv.gross_invoice_amount_paise)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums text-[var(--status-warning)]">
-                      {formatInr(inv.tds_credit_receivable_paise)}
-                      {inv.tds_section && (
-                        <div className="text-[11px] text-[var(--text-muted)]">{inv.tds_section}</div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums font-semibold">
-                      {formatInr(inv.net_payable_paise)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatInr(inv.remaining_balance_paise)}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={statusBadge(inv.status)}>{inv.status}</Badge>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-1.5">
-                        {onOpenInvoice && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => onOpenInvoice(inv.id)}
-                            title="Inspect invoice details"
-                          >
-                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>View</span>
-                          </Button>
-                        )}
-                        {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && (
-                          <Button size="sm" variant="outline" onClick={() => openPaymentModal(inv)}>
-                            <CurrencyInr className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Pay</span>
-                          </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() =>
-                            void openAuthenticatedPdf(
-                              `/businesses/${businessId}/invoices/${inv.id}/pdf`
-                            ).catch((err) => setMsg({ type: 'error', text: err.message }))
-                          }
-                        >
-                          <FilePdf className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>PDF</span>
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+
+          <Card>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-4 pb-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <div>
+                  <CardTitle>Invoices ({filteredInvoices.length})</CardTitle>
+                  <CardDescription>
+                    Issued tax invoices, billing periods, TDS credits &amp; payment allocation
+                  </CardDescription>
+                </div>
+                <div className="relative">
+                  <MagnifyingGlass
+                    className="h-3.5 w-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    aria-label="Search invoices by number or client"
+                    className="pl-8 w-56 h-8 text-xs"
+                    placeholder="Search invoice # or client..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+                <Select
+                  aria-label="Filter invoices by status"
+                  className="w-40 h-8 text-xs py-1"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="ISSUED">Issued</option>
+                  <option value="PARTIALLY_PAID">Partially Paid</option>
+                  <option value="PAID">Paid</option>
+                  <option value="DRAFT">Draft</option>
+                  <option value="CANCELLED">Cancelled</option>
+                </Select>
+              </div>
+              <Button variant="primary" size="md" onClick={() => setShowBuilder(true)}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>New Invoice</span>
+              </Button>
+            </CardHeader>
+            <CardContent className="pt-0">
+              {filteredInvoices.length === 0 ? (
+                <EmptyState
+                  icon={<FileText className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+                  title="No matching invoices"
+                  description={
+                    invoices.length === 0
+                      ? 'Click New Invoice above to generate your first GST & TDS tax invoice.'
+                      : 'Try adjusting your search query or status filter.'
+                  }
+                  action={
+                    invoices.length === 0 ? (
+                      <Button size="sm" variant="primary" onClick={() => setShowBuilder(true)}>
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        <span>New Invoice</span>
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <tr>
+                      <TableHead>Invoice # &amp; Period</TableHead>
+                      <TableHead>Client &amp; Date</TableHead>
+                      <TableHead>POS &amp; Supply</TableHead>
+                      <TableHead className="text-right">Gross (Taxable + GST)</TableHead>
+                      <TableHead className="text-right">Net Payable (TDS)</TableHead>
+                      <TableHead className="text-right">Balance Due</TableHead>
+                      <TableHead>Status &amp; Actions</TableHead>
+                    </tr>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredInvoices.map((inv) => (
+                      <TableRow key={inv.id}>
+                        <TableCell className="py-3.5">
+                          <strong className="text-[var(--accent-primary)]">
+                            {inv.invoice_number}
+                          </strong>
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            FY {inv.financial_year}
+                          </div>
+                          {(inv.billing_period_label || inv.duration_months) && (
+                            <div className="text-[11px] font-medium text-[var(--accent-primary)] mt-0.5">
+                              {inv.billing_period_label || `${inv.duration_months} mo`}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="py-3.5">
+                          <div className="font-medium">{inv.client_name}</div>
+                          <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            Issued {inv.invoice_date}
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-3.5">
+                          <div className="text-xs">{inv.place_of_supply_state_name}</div>
+                          <Badge variant="neutral" className="mt-1">
+                            {inv.supply_type || '-'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="py-3.5 text-right tabular-nums">
+                          <div className="font-semibold">
+                            {formatInr(inv.gross_invoice_amount_paise)}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            {formatInr(inv.taxable_value_paise)} + {formatInr(inv.gst_amount_paise)}
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-3.5 text-right tabular-nums">
+                          <div className="font-semibold">{formatInr(inv.net_payable_paise)}</div>
+                          <div className="text-[11px] text-[var(--status-warning)]">
+                            {inv.tds_credit_receivable_paise > 0
+                              ? `TDS -${formatInr(inv.tds_credit_receivable_paise)}${inv.tds_section ? ` (${inv.tds_section})` : ''}`
+                              : 'No TDS'}
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-3.5 text-right tabular-nums">
+                          <div className="font-semibold">
+                            {formatInr(inv.remaining_balance_paise)}
+                          </div>
+                          <div className="text-[11px] text-[var(--status-success)]">
+                            Paid: {formatInr(inv.actual_cash_received_paise)}
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-3.5">
+                          <div className="space-y-1.5">
+                            <Badge variant={statusBadge(inv.status)}>{inv.status}</Badge>
+                            <div className="flex items-center gap-1.5">
+                              {onOpenInvoice && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => onOpenInvoice(inv.id)}
+                                  title="Inspect invoice details"
+                                >
+                                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>View</span>
+                                </Button>
+                              )}
+                              {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openPaymentModal(inv)}
+                                >
+                                  <CurrencyInr className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Pay</span>
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() =>
+                                  void openAuthenticatedPdf(
+                                    `/businesses/${businessId}/invoices/${inv.id}/pdf`
+                                  ).catch((err) => setMsg({ type: 'error', text: err.message }))
+                                }
+                              >
+                                <FilePdf className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>PDF</span>
+                              </Button>
+                            </div>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </>
+      )}
 
       {/* Payment Allocation Dialog */}
       <Dialog

@@ -117,24 +117,29 @@ export const SettingsPage: React.FC<Props> = ({
   };
 
   const handleBrowseBackupDir = async () => {
-    if (window.desktopApp) {
-      const chosen = await window.desktopApp.chooseDirectory('Select Automatic Backup Folder');
-      if (chosen) {
-        setDraft((prev) => ({
-          ...prev,
-          backupDirectory: chosen,
-          backupFolderConfigured: true,
-        }));
+    try {
+      if (window.desktopApp) {
+        const chosen = await window.desktopApp.chooseDirectory('Select Automatic Backup Folder');
+        if (chosen) {
+          setDraft((prev) => ({
+            ...prev,
+            backupDirectory: chosen,
+            backupFolderConfigured: true,
+          }));
+        }
+      } else {
+        notify({
+          type: 'info',
+          title: 'Type Folder Path Directly',
+          description: 'Paste the full local or OneDrive folder path into the box and click Save Configuration.',
+        });
       }
-    } else {
-      const chosen = window.prompt('Enter backup folder path:', draft.backupDirectory);
-      if (chosen) {
-        setDraft((prev) => ({
-          ...prev,
-          backupDirectory: chosen,
-          backupFolderConfigured: true,
-        }));
-      }
+    } catch (err: any) {
+      notify({
+        type: 'error',
+        title: 'Folder Selection Failed',
+        description: err?.message || 'Unable to select directory',
+      });
     }
   };
 

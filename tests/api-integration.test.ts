@@ -183,6 +183,10 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
       {
         clientId,
         invoiceDate: '2026-08-10',
+        billingPeriodFrom: '2026-08-01',
+        billingPeriodTo: '2026-08-31',
+        durationMonths: 1,
+        billingPeriodLabel: 'Aug 2026 (1 Month)',
         pricingMode: 'EXCLUSIVE',
         roundingMode: 'NEAREST_RUPEE',
         discountType: 'FIXED',
@@ -208,6 +212,10 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     assert.equal(inv.tds_credit_receivable_paise, 500000);
     assert.equal(inv.net_payable_paise, 5400000);
     assert.equal(inv.remaining_balance_paise, 5400000);
+    assert.equal(inv.duration_months, 1);
+    assert.equal(inv.billing_period_from, '2026-08-01');
+    assert.equal(inv.billing_period_to, '2026-08-31');
+    assert.equal(inv.billing_period_label, 'Aug 2026 (1 Month)');
 
     // 5. Record payment
     const payRes = await jsonReq(
@@ -281,6 +289,57 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
     const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
     assert.equal(pdfBytes.subarray(0, 5).toString('utf8'), '%PDF-');
+
+    // 7b. Switch between the 3 curated PDF templates & set Classic Tax Ledger as default
+    const tmplsRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/templates`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(tmplsRes.data.templates.length, 3);
+    const classic = tmplsRes.data.templates.find((t: any) => t.layout_style === 'CLASSIC_LEDGER');
+    const minimal = tmplsRes.data.templates.find((t: any) => t.layout_style === 'MINIMAL_SLATE');
+    assert.ok(classic && minimal);
+
+    const setDefRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/templates/${classic.id}`,
+      'PUT',
+      { is_default: true },
+      token
+    );
+    assert.equal(setDefRes.status, 200);
+    assert.equal(setDefRes.data.template.is_default, 1);
+
+    // Classic Tax Ledger + Minimal Studio Slate PDFs both render cleanly
+    const classicPdf = await fetch(
+      `${srv.baseUrl}/businesses/${biz1Id}/invoices/${inv.id}/pdf`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(classicPdf.status, 200);
+    assert.equal(Buffer.from(await classicPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
+
+    const minInvRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices`,
+      'POST',
+      {
+        clientId,
+        templateId: minimal.id,
+        invoiceDate: '2026-08-12',
+        items: [{ description: 'Design Audit', quantityMilli: 1000, unitPricePaise: 1000000 }],
+      },
+      token
+    );
+    assert.equal(minInvRes.status, 201);
+    const minPdf = await fetch(
+      `${srv.baseUrl}/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}/pdf`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(minPdf.status, 200);
+    assert.equal(Buffer.from(await minPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
 
     // 8. All 7 reports in JSON, CSV, and PDF
     const reportTypes = [

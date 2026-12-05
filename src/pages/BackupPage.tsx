@@ -26,7 +26,7 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../components/ui/dialog';
-import { Switch } from '../components/ui/input';
+import { Input, Label, Switch } from '../components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 
 interface Props {
@@ -66,6 +66,14 @@ export const BackupPage: React.FC<Props> = ({
   // Guided restore verification state
   const [verifying, setVerifying] = useState(false);
   const [restoreCandidate, setRestoreCandidate] = useState<BackupVerificationDTO | null>(null);
+
+  // Browser fallback modal (when window.desktopApp native dialog isn't present)
+  const [manualPathPrompt, setManualPathPrompt] = useState<{
+    mode: 'persistent' | 'persistent_and_backup' | 'custom_snapshot' | 'restore_file';
+    title: string;
+    label: string;
+    value: string;
+  } | null>(null);
 
   const load = async () => {
     setLoadError(null);
@@ -119,35 +127,43 @@ export const BackupPage: React.FC<Props> = ({
     void runBackupNow();
   };
 
+  const applyPersistentDir = async (chosen: string, andBackupImmediately = false) => {
+    const res = await apiRequest<{ settings: AppSettingsDTO }>('/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        backupDirectory: chosen.trim(),
+        backupFolderConfigured: true,
+      }),
+    });
+    onSettingsUpdated(res.settings);
+    setAskFolderOpen(false);
+    notify({
+      type: 'success',
+      title: 'Backup Folder Updated',
+      description: res.settings.backupDirectory,
+    });
+    await load();
+    if (andBackupImmediately) {
+      await runBackupNow();
+    }
+  };
+
   const handleChoosePersistentDir = async (andBackupImmediately = false) => {
     try {
-      let chosen: string | null = null;
-      if (window.desktopApp) {
-        chosen = await window.desktopApp.chooseDirectory(
-          'Choose Backup Folder (e.g. OneDrive, Google Drive, or USB)'
-        );
-      } else {
-        chosen = window.prompt('Enter full local folder path for backups:', settings.backupDirectory);
+      if (!window.desktopApp) {
+        setManualPathPrompt({
+          mode: andBackupImmediately ? 'persistent_and_backup' : 'persistent',
+          title: 'Set Auto-Backup Folder Path',
+          label: 'Enter full local folder path (e.g. C:\\Users\\...\\OneDrive\\BharatLedgerBackups)',
+          value: settings.backupDirectory,
+        });
+        return;
       }
+      const chosen = await window.desktopApp.chooseDirectory(
+        'Choose Backup Folder (e.g. OneDrive, Google Drive, or USB)'
+      );
       if (!chosen) return;
-      const res = await apiRequest<{ settings: AppSettingsDTO }>('/settings', {
-        method: 'PUT',
-        body: JSON.stringify({
-          backupDirectory: chosen,
-          backupFolderConfigured: true,
-        }),
-      });
-      onSettingsUpdated(res.settings);
-      setAskFolderOpen(false);
-      notify({
-        type: 'success',
-        title: 'Backup Folder Updated',
-        description: res.settings.backupDirectory,
-      });
-      await load();
-      if (andBackupImmediately) {
-        await runBackupNow();
-      }
+      await applyPersistentDir(chosen, andBackupImmediately);
     } catch (err: any) {
       notify({ type: 'error', title: 'Folder Update Failed', description: err.message });
     }
@@ -169,12 +185,18 @@ export const BackupPage: React.FC<Props> = ({
 
   const handleSaveToCustomFolder = async () => {
     try {
-      let chosen: string | null = null;
-      if (window.desktopApp) {
-        chosen = await window.desktopApp.chooseDirectory('Save One-Time Backup Snapshot to Folder');
-      } else {
-        chosen = window.prompt('Enter destination folder path:');
+      if (!window.desktopApp) {
+        setManualPathPrompt({
+          mode: 'custom_snapshot',
+          title: 'Save One-Time Backup Snapshot',
+          label: 'Enter full destination folder path',
+          value: settings.backupDirectory,
+        });
+        return;
       }
+      const chosen = await window.desktopApp.chooseDirectory(
+        'Save One-Time Backup Snapshot to Folder'
+      );
       if (!chosen) return;
       await runBackupNow(chosen);
     } catch (err: any) {
@@ -220,11 +242,16 @@ export const BackupPage: React.FC<Props> = ({
   const startRestoreFlow = async (filePath?: string) => {
     let targetPath = filePath;
     if (!targetPath) {
-      if (window.desktopApp) {
-        targetPath = (await window.desktopApp.chooseBackupFile()) ?? undefined;
-      } else {
-        targetPath = window.prompt('Enter full path to backup .db file:') ?? undefined;
+      if (!window.desktopApp) {
+        setManualPathPrompt({
+          mode: 'restore_file',
+          title: 'Verify Backup File',
+          label: 'Enter full path to backup .db file',
+          value: '',
+        });
+        return;
       }
+      targetPath = (await window.desktopApp.chooseBackupFile()) ?? undefined;
     }
     if (!targetPath) return;
 
@@ -848,6 +875,67 @@ export const BackupPage: React.FC<Props> = ({
             <span>Choose Folder (e.g. OneDrive) &amp; Backup</span>
           </Button>
         </DialogFooter>
+      </Dialog>
+
+      {/* Manual Folder / File Path Dialog (browser mode fallback) */}
+      <Dialog
+        open={Boolean(manualPathPrompt)}
+        onOpenChange={(open) => {
+          if (!open) setManualPathPrompt(null);
+        }}
+        labelledBy="manual-path-title"
+        maxWidthClassName="max-w-lg"
+      >
+        <DialogHeader
+          titleId="manual-path-title"
+          title={manualPathPrompt?.title || 'Enter Path'}
+          onClose={() => setManualPathPrompt(null)}
+        />
+        {manualPathPrompt && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const val = manualPathPrompt.value.trim();
+              if (!val) return;
+              const mode = manualPathPrompt.mode;
+              setManualPathPrompt(null);
+              try {
+                if (mode === 'persistent') await applyPersistentDir(val, false);
+                else if (mode === 'persistent_and_backup') await applyPersistentDir(val, true);
+                else if (mode === 'custom_snapshot') await runBackupNow(val);
+                else if (mode === 'restore_file') await startRestoreFlow(val);
+              } catch (err: any) {
+                notify({ type: 'error', title: 'Operation Failed', description: err.message });
+              }
+            }}
+          >
+            <DialogBody>
+              <div>
+                <Label htmlFor="manual-path-input">{manualPathPrompt.label}</Label>
+                <Input
+                  id="manual-path-input"
+                  autoFocus
+                  className="font-mono text-xs"
+                  value={manualPathPrompt.value}
+                  onChange={(e) =>
+                    setManualPathPrompt((prev) =>
+                      prev ? { ...prev, value: e.target.value } : null
+                    )
+                  }
+                  required
+                />
+              </div>
+            </DialogBody>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setManualPathPrompt(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary">
+                Continue
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </Dialog>
     </div>
   );

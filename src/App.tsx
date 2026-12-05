@@ -431,14 +431,18 @@ function AppShell() {
                 variant="primary"
                 onClick={async () => {
                   try {
-                    let chosen: string | null = null;
-                    if (window.desktopApp) {
-                      chosen = await window.desktopApp.chooseDirectory(
-                        'Choose Auto-Backup Folder (OneDrive / Local / USB)'
-                      );
-                    } else {
-                      chosen = window.prompt('Enter backup folder path:', settings.backupDirectory);
+                    if (!window.desktopApp) {
+                      setActiveTab('backup');
+                      notify({
+                        type: 'info',
+                        title: 'Open Backup & Data',
+                        description: 'Enter your local or OneDrive folder path on the Backup page.',
+                      });
+                      return;
                     }
+                    const chosen = await window.desktopApp.chooseDirectory(
+                      'Choose Auto-Backup Folder (OneDrive / Local / USB)'
+                    );
                     if (chosen) {
                       const res = await apiRequest<{ settings: AppSettingsDTO }>('/settings', {
                         method: 'PUT',

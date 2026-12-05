@@ -33,6 +33,90 @@ function runMigrations(db: DatabaseSync): void {
   if (!colNames.has('is_active')) {
     db.exec('ALTER TABLE businesses ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
   }
+  if (!colNames.has('signatory_name')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN signatory_name TEXT');
+  }
+
+  const tmplCols = db.prepare('PRAGMA table_info(invoice_templates)').all() as Array<{ name: string }>;
+  const tmplColNames = new Set(tmplCols.map((c) => c.name));
+  if (!tmplColNames.has('show_amount_in_words')) {
+    db.exec('ALTER TABLE invoice_templates ADD COLUMN show_amount_in_words INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!tmplColNames.has('show_signature')) {
+    db.exec('ALTER TABLE invoice_templates ADD COLUMN show_signature INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!tmplColNames.has('show_qr_code')) {
+    db.exec('ALTER TABLE invoice_templates ADD COLUMN show_qr_code INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!tmplColNames.has('layout_style')) {
+    db.exec(
+      "ALTER TABLE invoice_templates ADD COLUMN layout_style TEXT NOT NULL DEFAULT 'EXECUTIVE_BAND'"
+    );
+  }
+
+  // Upgrade existing businesses that only have 1 template so they get all 3 curated templates
+  const bizRows = db.prepare('SELECT id FROM businesses').all() as Array<{ id: number }>;
+  for (const b of bizRows) {
+    const existingTmpls = db
+      .prepare('SELECT id, name, layout_style, is_default FROM invoice_templates WHERE business_id = ?')
+      .all(b.id) as Array<{ id: number; name: string; layout_style: string; is_default: number }>;
+    if (existingTmpls.length === 1 && existingTmpls[0].name === 'Standard Indian Tax Invoice') {
+      db.prepare(
+        "UPDATE invoice_templates SET name = 'Executive Navy', layout_style = 'EXECUTIVE_BAND' WHERE id = ?"
+      ).run(existingTmpls[0].id);
+    }
+    const stylesPresent = new Set(existingTmpls.map((t) => t.layout_style));
+    const hasDefault = existingTmpls.some((t) => t.is_default === 1);
+    const insertTmpl = db.prepare(`
+      INSERT INTO invoice_templates (
+        business_id, name, layout_style, show_tax_section, show_bank_section, show_upi,
+        show_tds_section, show_sac_code, show_place_of_supply, show_rounding_adjustment,
+        show_amount_in_words, show_signature, show_qr_code, footer_notes, is_default
+      ) VALUES (?, ?, ?, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, ?, ?)
+    `);
+    if (!stylesPresent.has('EXECUTIVE_BAND')) {
+      insertTmpl.run(
+        b.id,
+        'Executive Navy',
+        'EXECUTIVE_BAND',
+        'Thank you for your business. Please remit payment by the due date.',
+        hasDefault ? 0 : 1
+      );
+    }
+    if (!stylesPresent.has('CLASSIC_LEDGER')) {
+      insertTmpl.run(
+        b.id,
+        'Classic Tax Ledger',
+        'CLASSIC_LEDGER',
+        'Certified that the particulars given above are true and correct.',
+        0
+      );
+    }
+    if (!stylesPresent.has('MINIMAL_SLATE')) {
+      insertTmpl.run(
+        b.id,
+        'Minimal Studio Slate',
+        'MINIMAL_SLATE',
+        'Thank you for your continued partnership.',
+        0
+      );
+    }
+  }
+
+  const invCols = db.prepare('PRAGMA table_info(invoices)').all() as Array<{ name: string }>;
+  const invColNames = new Set(invCols.map((c) => c.name));
+  if (!invColNames.has('billing_period_from')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN billing_period_from TEXT');
+  }
+  if (!invColNames.has('billing_period_to')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN billing_period_to TEXT');
+  }
+  if (!invColNames.has('duration_months')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN duration_months INTEGER');
+  }
+  if (!invColNames.has('billing_period_label')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN billing_period_label TEXT');
+  }
 
   // Global audit events (such as sign-in and user-management events) do not
   // belong to a specific business. Earlier database versions made this
@@ -377,12 +461,33 @@ export function seedBusinessDefaults(
     ) VALUES (?, 1, ?, 'EXCLUSIVE_OF_GST', ?, ?, 1)
   `).run(businessId, r194j, options?.tanNumber ?? null, effectiveFrom);
 
-  // Seed Default Invoice Template
-  db.prepare(`
+  // Seed 3 Professional Invoice Templates (1 default + 2 selectable styles)
+  const insertTemplate = db.prepare(`
     INSERT INTO invoice_templates (
-      business_id, name, show_tax_section, show_bank_section, show_upi,
-      show_tds_section, show_sac_code, show_place_of_supply,
-      show_rounding_adjustment, footer_notes, is_default
-    ) VALUES (?, 'Standard Indian Tax Invoice', 1, 1, 1, 1, 1, 1, 1, 'Thank you for your business.', 1)
-  `).run(businessId);
+      business_id, name, layout_style, show_tax_section, show_bank_section, show_upi,
+      show_tds_section, show_sac_code, show_place_of_supply, show_rounding_adjustment,
+      show_amount_in_words, show_signature, show_qr_code, footer_notes, is_default
+    ) VALUES (?, ?, ?, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, ?, ?)
+  `);
+  insertTemplate.run(
+    businessId,
+    'Executive Navy',
+    'EXECUTIVE_BAND',
+    'Thank you for your business. Please remit payment by the due date.',
+    1
+  );
+  insertTemplate.run(
+    businessId,
+    'Classic Tax Ledger',
+    'CLASSIC_LEDGER',
+    'Certified that the particulars given above are true and correct.',
+    0
+  );
+  insertTemplate.run(
+    businessId,
+    'Minimal Studio Slate',
+    'MINIMAL_SLATE',
+    'Thank you for your continued partnership.',
+    0
+  );
 }

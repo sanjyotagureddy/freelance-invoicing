@@ -109,6 +109,9 @@ export const DashboardPage: React.FC<Props> = ({
                 ? `GSTIN ${gstConfig.gstin}`
                 : gstConfig?.registration_type || 'GST Disabled'}
             </Badge>
+            <Badge variant={business.pan ? 'neutral' : 'amber'}>
+              PAN: {business.pan || 'Not Set'}
+            </Badge>
           </div>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
             {business.legal_name} &bull; State {business.state_code} ({business.state_name}) &bull;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase, seedBusinessDefaults, withTransaction } from '../server/db/database.ts';
+import { extractPanFromGstin, paiseToIndianWords } from '../shared/amountInWords.ts';
 import { calculateInvoiceFinancials } from '../server/engine/calculator.ts';
 import {
   bpsToPercentString,
@@ -218,4 +219,19 @@ test('Manual supply type override requires authorization', () => {
   assert.equal(authorized.supplyType, 'INTER_STATE');
   assert.equal(authorized.igstPaise, 18000);
   assert.equal(authorized.cgstPaise, 0);
+});
+
+test('Indian currency words converter and GSTIN PAN extraction work accurately', () => {
+  assert.equal(paiseToIndianWords(0), 'Indian Rupees Zero Only');
+  assert.equal(paiseToIndianWords(5310000), 'Indian Rupees Fifty-Three Thousand One Hundred Only');
+  assert.equal(
+    paiseToIndianWords(12345675),
+    'Indian Rupees One Lakh Twenty-Three Thousand Four Hundred Fifty-Six and Seventy-Five Paise Only'
+  );
+  assert.equal(
+    paiseToIndianWords(1050000000),
+    'Indian Rupees One Crore Five Lakh Only'
+  );
+  assert.equal(extractPanFromGstin('27AADCO0620J1ZO'), 'AADCO0620J');
+  assert.equal(extractPanFromGstin('invalid'), null);
 });
