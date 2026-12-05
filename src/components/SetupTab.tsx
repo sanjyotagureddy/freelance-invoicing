@@ -13,7 +13,7 @@ import type {
   TdsRule,
 } from '../../shared/types';
 import { apiRequest } from '../api';
-import { formatInr, paiseToInput, parseRupeesToPaise } from '../utils/format';
+import { paiseToInput, parseRupeesToPaise } from '../utils/format';
 import { Alert } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';

@@ -4,6 +4,7 @@ import { getSessionUser, userCanAccessBusiness } from '../services/authService.j
 import type { DbContext } from '../services/backupService.js';
 
 declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       authToken?: string | null;

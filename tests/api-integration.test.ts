@@ -8,6 +8,7 @@ import zlib from 'node:zlib';
 import { getDataPaths, openDatabase } from '../server/db/database.ts';
 import { seedDemoDataIfEmpty } from '../server/db/seedDemo.ts';
 import { createApp } from '../server/index.ts';
+import { checkLatestRelease, compareSemver } from '../server/services/updateService.ts';
 import { resetMasterKeyCache } from '../server/utils/crypto.ts';
 
 function extractPdfStreamText(pdfBuf: Buffer): string {
@@ -1245,6 +1246,137 @@ test('First-run setup, password policy, forced password change, opt-in demo load
       adminToken
     );
     assert.equal(cancelledModifyRes.status, 409);
+
+    // WebAuthn / Biometric Passkey API & fail-closed challenge checks
+    const webauthnStatusEmpty = await jsonReq(srv.baseUrl, '/auth/webauthn/status');
+    assert.equal(webauthnStatusEmpty.status, 200);
+    assert.equal(webauthnStatusEmpty.data.enrolledCount, 0);
+
+    const noPasskeyLoginOpt = await jsonReq(srv.baseUrl, '/auth/webauthn/login/options', 'POST', {});
+    assert.equal(noPasskeyLoginOpt.status, 400);
+
+    const regOptRes = await jsonReq(
+      srv.baseUrl,
+      '/auth/webauthn/register/options',
+      'POST',
+      {},
+      adminToken
+    );
+    assert.equal(regOptRes.status, 200);
+    assert.ok(regOptRes.data.challengeId);
+    assert.equal(regOptRes.data.options.authenticatorSelection?.authenticatorAttachment, 'platform');
+    assert.equal(regOptRes.data.options.authenticatorSelection?.userVerification, 'required');
+
+    // Invalid registration verify fails closed
+    const badRegVerify = await jsonReq(
+      srv.baseUrl,
+      '/auth/webauthn/register/verify',
+      'POST',
+      { challengeId: regOptRes.data.challengeId, response: { id: 'bad' } },
+      adminToken
+    );
+    assert.equal(badRegVerify.status, 400);
+
+    // Enrolled passkey shows in status, login options, and can be listed + deleted
+    const adminRow = srv.ctx.db
+      .prepare("SELECT id FROM users WHERE username = 'owneradmin'")
+      .get() as { id: number };
+    srv.ctx.db
+      .prepare(
+        `INSERT INTO webauthn_credentials (id, user_id, public_key_b64, counter, transports_json, device_name)
+         VALUES ('cred-test-1', ?, 'dGVzdA==', 0, '["internal"]', 'Test Fingerprint')`
+      )
+      .run(adminRow.id);
+
+    const webauthnStatusOne = await jsonReq(
+      srv.baseUrl,
+      '/auth/webauthn/status?username=owneradmin'
+    );
+    assert.equal(webauthnStatusOne.data.enrolledCount, 1);
+    assert.equal(webauthnStatusOne.data.hasUserPasskeys, true);
+
+    const loginOptRes = await jsonReq(srv.baseUrl, '/auth/webauthn/login/options', 'POST', {
+      username: 'owneradmin',
+    });
+    assert.equal(loginOptRes.status, 200);
+    assert.equal(loginOptRes.data.options.allowCredentials.length, 1);
+    assert.equal(loginOptRes.data.options.allowCredentials[0].id, 'cred-test-1');
+
+    const badLoginVerify = await jsonReq(srv.baseUrl, '/auth/webauthn/login/verify', 'POST', {
+      challengeId: loginOptRes.data.challengeId,
+      response: { id: 'cred-test-1' },
+    });
+    assert.equal(badLoginVerify.status, 401);
+
+    const credsListRes = await jsonReq(
+      srv.baseUrl,
+      '/auth/webauthn/credentials',
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(credsListRes.data.credentials.length, 1);
+
+    const delCredRes = await jsonReq(
+      srv.baseUrl,
+      '/auth/webauthn/credentials/cred-test-1',
+      'DELETE',
+      undefined,
+      adminToken
+    );
+    assert.equal(delCredRes.status, 200);
+
+    // Pre-baked release update check tests (auth required + 404/offline/up_to_date/update_available)
+    const unauthUpdateRes = await jsonReq(srv.baseUrl, '/updates/check');
+    assert.equal(unauthUpdateRes.status, 401);
+
+    assert.equal(compareSemver('1.0.1', '1.0.0'), 1);
+    assert.equal(compareSemver('1.10.0', '1.2.0'), 1);
+    assert.equal(compareSemver('v1.0.0', '1.0.0'), 0);
+    assert.equal(compareSemver('1.0.0', '1.0.2'), -1);
+
+    const noRelRes = await checkLatestRelease(
+      (async () => new Response('Not Found', { status: 404 })) as typeof fetch,
+      '1.0.0'
+    );
+    assert.equal(noRelRes.status, 'no_releases_yet');
+
+    const offlineRes = await checkLatestRelease(
+      (async () => {
+        throw new Error('ENOTFOUND');
+      }) as typeof fetch,
+      '1.0.0'
+    );
+    assert.equal(offlineRes.status, 'offline');
+
+    const upToDateRes = await checkLatestRelease(
+      (async () =>
+        new Response(JSON.stringify({ tag_name: 'v1.0.0', html_url: 'https://example.com/r' }), {
+          status: 200,
+        })) as typeof fetch,
+      '1.0.0'
+    );
+    assert.equal(upToDateRes.status, 'up_to_date');
+
+    const availRes = await checkLatestRelease(
+      (async () =>
+        new Response(
+          JSON.stringify({
+            tag_name: 'v1.1.0',
+            name: 'Lekhyra v1.1.0',
+            body: 'New features',
+            html_url: 'https://example.com/v1.1.0',
+            assets: [
+              { name: 'Lekhyra Setup 1.1.0.exe', browser_download_url: 'https://example.com/setup.exe' },
+            ],
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+      '1.0.0'
+    );
+    assert.equal(availRes.status, 'update_available');
+    assert.equal(availRes.latestVersion, '1.1.0');
+    assert.equal(availRes.downloadUrl, 'https://example.com/setup.exe');
   } finally {
     await srv.close();
     if (prevDataDir !== undefined) process.env.DATA_DIR = prevDataDir;

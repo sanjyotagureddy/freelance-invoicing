@@ -1,0 +1,630 @@
+import type express from 'express';
+import { z } from 'zod';
+import { findStateByCode } from '../../shared/indianStates.js';
+import { logAudit, withTransaction } from '../db/database.js';
+import type { DbContext } from '../services/backupService.js';
+import {
+  decryptSensitiveText,
+  encryptSensitiveText,
+  getAccountLast4,
+  maskAccountNumber,
+} from '../utils/crypto.js';
+import { getBusinessOr404, parseId, toPublicBankAccount } from './routeHelpers.js';
+
+export function registerCatalogRoutes(router: express.Router, ctx: DbContext): void {
+  // =========================================================================
+  // BANK ACCOUNTS (Encrypted locally, masked in UI, strict business scoping)
+  // =========================================================================
+  router.get('/businesses/:businessId/bank-accounts', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const rows = db
+        .prepare(
+          'SELECT * FROM bank_accounts WHERE business_id = ? ORDER BY is_default DESC, is_active DESC, id ASC'
+        )
+        .all(businessId) as Record<string, any>[];
+      res.json({ bankAccounts: rows.map(toPublicBankAccount) });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  const bankAccountSchema = z.object({
+    account_holder: z.string().min(1),
+    bank_name: z.string().min(1),
+    account_number: z.string().min(4),
+    ifsc: z.string().min(4),
+    branch: z.string().nullable().optional(),
+    account_type: z.enum(['CURRENT', 'SAVINGS', 'OD', 'CC', 'OTHER']).default('CURRENT'),
+    upi_id: z.string().nullable().optional(),
+    swift_bic: z.string().nullable().optional(),
+    currency: z.string().default('INR'),
+    payment_instructions: z.string().nullable().optional(),
+    is_default: z.boolean().optional(),
+    is_active: z.boolean().optional(),
+  });
+
+  router.post('/businesses/:businessId/bank-accounts', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const data = bankAccountSchema.parse(req.body);
+      const encrypted = encryptSensitiveText(data.account_number.trim());
+      const last4 = getAccountLast4(data.account_number);
+
+      const created = withTransaction(db, () => {
+        if (data.is_default) {
+          db.prepare('UPDATE bank_accounts SET is_default = 0 WHERE business_id = ?').run(businessId);
+        }
+        const info = db
+          .prepare(
+            `INSERT INTO bank_accounts (
+              business_id, account_holder, bank_name, account_number_encrypted, account_number_last4,
+              ifsc, branch, account_type, upi_id, swift_bic, currency, payment_instructions,
+              is_default, is_active
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            businessId,
+            data.account_holder,
+            data.bank_name,
+            encrypted,
+            last4,
+            data.ifsc.trim().toUpperCase(),
+            data.branch ?? null,
+            data.account_type,
+            data.upi_id ?? null,
+            data.swift_bic ? data.swift_bic.trim().toUpperCase() : null,
+            data.currency,
+            data.payment_instructions ?? null,
+            data.is_default ? 1 : 0,
+            data.is_active === false ? 0 : 1
+          );
+        const id = Number(info.lastInsertRowid);
+        logAudit(db, {
+          businessId,
+          entityType: 'bank_account',
+          entityId: id,
+          action: 'CREATE',
+          changedBy: req.authUser!.username,
+          newValues: {
+            bank_name: data.bank_name,
+            ifsc: data.ifsc,
+            masked: maskAccountNumber(data.account_number),
+          },
+        });
+        return db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(id) as Record<string, any>;
+      });
+
+      res.status(201).json({ bankAccount: toPublicBankAccount(created) });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.put('/businesses/:businessId/bank-accounts/:accountId', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const accountId = parseId(req.params.accountId);
+      const existing = db
+        .prepare('SELECT * FROM bank_accounts WHERE id = ? AND business_id = ?')
+        .get(accountId, businessId) as Record<string, any> | undefined;
+      if (!existing) return res.status(404).json({ error: 'Bank account not found for this business' });
+
+      const data = bankAccountSchema.partial().parse(req.body);
+      const encrypted = data.account_number
+        ? encryptSensitiveText(data.account_number.trim())
+        : existing.account_number_encrypted;
+      const last4 = data.account_number
+        ? getAccountLast4(data.account_number)
+        : existing.account_number_last4;
+
+      const updated = withTransaction(db, () => {
+        if (data.is_default) {
+          db.prepare('UPDATE bank_accounts SET is_default = 0 WHERE business_id = ?').run(businessId);
+        }
+        db.prepare(
+          `UPDATE bank_accounts SET account_holder = ?, bank_name = ?, account_number_encrypted = ?,
+           account_number_last4 = ?, ifsc = ?, branch = ?, account_type = ?, upi_id = ?,
+           swift_bic = ?, currency = ?, payment_instructions = ?, is_default = ?, is_active = ?,
+           updated_at = datetime('now')
+           WHERE id = ? AND business_id = ?`
+        ).run(
+          data.account_holder ?? existing.account_holder,
+          data.bank_name ?? existing.bank_name,
+          encrypted,
+          last4,
+          data.ifsc ? data.ifsc.trim().toUpperCase() : existing.ifsc,
+          data.branch !== undefined ? data.branch : existing.branch,
+          data.account_type ?? existing.account_type,
+          data.upi_id !== undefined ? data.upi_id : existing.upi_id,
+          data.swift_bic !== undefined
+            ? data.swift_bic?.trim().toUpperCase() ?? null
+            : existing.swift_bic,
+          data.currency ?? existing.currency,
+          data.payment_instructions !== undefined
+            ? data.payment_instructions
+            : existing.payment_instructions,
+          data.is_default !== undefined ? (data.is_default ? 1 : 0) : existing.is_default,
+          data.is_active !== undefined ? (data.is_active ? 1 : 0) : existing.is_active,
+          accountId,
+          businessId
+        );
+        logAudit(db, {
+          businessId,
+          entityType: 'bank_account',
+          entityId: accountId,
+          action: 'UPDATE',
+          changedBy: req.authUser!.username,
+          newValues: {
+            bank_name: data.bank_name ?? existing.bank_name,
+            last4,
+            is_default: data.is_default,
+            is_active: data.is_active,
+          },
+        });
+        return db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(accountId) as Record<
+          string,
+          any
+        >;
+      });
+
+      res.json({ bankAccount: toPublicBankAccount(updated) });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/businesses/:businessId/bank-accounts/:accountId/reveal', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const accountId = parseId(req.params.accountId);
+      const existing = db
+        .prepare('SELECT * FROM bank_accounts WHERE id = ? AND business_id = ?')
+        .get(accountId, businessId) as Record<string, any> | undefined;
+      if (!existing) {
+        return res.status(404).json({ error: 'Bank account not found for this business' });
+      }
+      const decrypted = decryptSensitiveText(existing.account_number_encrypted);
+      logAudit(db, {
+        businessId,
+        entityType: 'bank_account',
+        entityId: accountId,
+        action: 'REVEAL_ACCOUNT_NUMBER',
+        changedBy: req.authUser!.username,
+        reason: (req.body?.reason as string) || 'Authorized UI view',
+      });
+      res.json({ accountNumber: decrypted });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // =========================================================================
+  // CLIENTS, SERVICES & TEMPLATES
+  // =========================================================================
+  router.get('/businesses/:businessId/clients', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const clients = db
+        .prepare('SELECT * FROM clients WHERE business_id = ? ORDER BY name ASC')
+        .all(businessId);
+      res.json({ clients });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  const clientSchema = z.object({
+    name: z.string().min(1),
+    email: z.string().nullable().optional(),
+    phone: z.string().nullable().optional(),
+    billing_address: z.string().min(1),
+    state_code: z.string().min(1).max(4),
+    pan: z.string().nullable().optional(),
+    gstin: z.string().nullable().optional(),
+    gst_treatment: z
+      .enum(['REGISTERED', 'UNREGISTERED', 'COMPOSITION', 'SEZ', 'EXPORT', 'EXEMPT'])
+      .default('REGISTERED'),
+    default_gst_rate_id: z.number().int().positive().nullable().optional(),
+    default_tds_rule_id: z.number().int().positive().nullable().optional(),
+    tds_override_mode: z
+      .enum(['EXCLUSIVE_OF_GST', 'INCLUSIVE_OF_GST', 'CUSTOM_BASE', 'NO_TDS'])
+      .nullable()
+      .optional(),
+    preferred_bank_account_id: z.number().int().positive().nullable().optional(),
+    is_active: z.boolean().optional(),
+  });
+
+  router.post('/businesses/:businessId/clients', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const data = clientSchema.parse(req.body);
+
+      if (data.preferred_bank_account_id) {
+        const bank = db
+          .prepare('SELECT id FROM bank_accounts WHERE id = ? AND business_id = ?')
+          .get(data.preferred_bank_account_id, businessId);
+        if (!bank) {
+          return res.status(400).json({ error: 'Preferred bank account does not belong to this business' });
+        }
+      }
+
+      const stateCode = data.state_code.padStart(2, '0');
+      const stateName = findStateByCode(stateCode)?.name || 'Unknown';
+      const info = db
+        .prepare(
+          `INSERT INTO clients (
+            business_id, name, email, phone, billing_address, state_code, state_name,
+            pan, gstin, gst_treatment, default_gst_rate_id, default_tds_rule_id,
+            tds_override_mode, preferred_bank_account_id, is_active
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          businessId,
+          data.name,
+          data.email ?? null,
+          data.phone ?? null,
+          data.billing_address,
+          stateCode,
+          stateName,
+          data.pan ? data.pan.trim().toUpperCase() : null,
+          data.gstin ? data.gstin.trim().toUpperCase() : null,
+          data.gst_treatment,
+          data.default_gst_rate_id ?? null,
+          data.default_tds_rule_id ?? null,
+          data.tds_override_mode ?? null,
+          data.preferred_bank_account_id ?? null,
+          data.is_active === false ? 0 : 1
+        );
+      const clientId = Number(info.lastInsertRowid);
+      logAudit(db, {
+        businessId,
+        entityType: 'client',
+        entityId: clientId,
+        action: 'CREATE',
+        changedBy: req.authUser!.username,
+        newValues: { name: data.name, gstin: data.gstin },
+      });
+      const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
+      res.status(201).json({ client });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.put('/businesses/:businessId/clients/:clientId', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const clientId = parseId(req.params.clientId);
+      const existing = db
+        .prepare('SELECT * FROM clients WHERE id = ? AND business_id = ?')
+        .get(clientId, businessId) as Record<string, any> | undefined;
+      if (!existing) return res.status(404).json({ error: 'Client not found' });
+
+      const data = clientSchema.partial().parse(req.body);
+      if (data.preferred_bank_account_id) {
+        const bank = db
+          .prepare('SELECT id FROM bank_accounts WHERE id = ? AND business_id = ?')
+          .get(data.preferred_bank_account_id, businessId);
+        if (!bank) {
+          return res.status(400).json({ error: 'Preferred bank account does not belong to this business' });
+        }
+      }
+
+      const stateCode = (data.state_code || existing.state_code).padStart(2, '0');
+      const stateName = findStateByCode(stateCode)?.name || existing.state_name;
+
+      db.prepare(
+        `UPDATE clients SET name = ?, email = ?, phone = ?, billing_address = ?, state_code = ?,
+         state_name = ?, pan = ?, gstin = ?, gst_treatment = ?, default_gst_rate_id = ?,
+         default_tds_rule_id = ?, tds_override_mode = ?, preferred_bank_account_id = ?,
+         is_active = ?, updated_at = datetime('now')
+         WHERE id = ? AND business_id = ?`
+      ).run(
+        data.name ?? existing.name,
+        data.email !== undefined ? data.email : existing.email,
+        data.phone !== undefined ? data.phone : existing.phone,
+        data.billing_address ?? existing.billing_address,
+        stateCode,
+        stateName,
+        data.pan !== undefined ? (data.pan ? data.pan.trim().toUpperCase() : null) : existing.pan,
+        data.gstin !== undefined
+          ? data.gstin
+            ? data.gstin.trim().toUpperCase()
+            : null
+          : existing.gstin,
+        data.gst_treatment ?? existing.gst_treatment,
+        data.default_gst_rate_id !== undefined
+          ? data.default_gst_rate_id
+          : existing.default_gst_rate_id,
+        data.default_tds_rule_id !== undefined
+          ? data.default_tds_rule_id
+          : existing.default_tds_rule_id,
+        data.tds_override_mode !== undefined ? data.tds_override_mode : existing.tds_override_mode,
+        data.preferred_bank_account_id !== undefined
+          ? data.preferred_bank_account_id
+          : existing.preferred_bank_account_id,
+        data.is_active !== undefined ? (data.is_active ? 1 : 0) : existing.is_active,
+        clientId,
+        businessId
+      );
+
+      logAudit(db, {
+        businessId,
+        entityType: 'client',
+        entityId: clientId,
+        action: 'UPDATE',
+        changedBy: req.authUser!.username,
+        newValues: data,
+      });
+
+      const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
+      res.json({ client });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/businesses/:businessId/services', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const services = db
+        .prepare('SELECT * FROM services WHERE business_id = ? ORDER BY name ASC')
+        .all(businessId);
+      res.json({ services });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  const serviceSchema = z.object({
+    name: z.string().min(1),
+    description: z.string().nullable().optional(),
+    sac_code: z.string().nullable().optional(),
+    default_unit_price_paise: z.number().int().min(0),
+    gst_rate_id: z.number().int().positive().nullable().optional(),
+    gst_taxability: z.enum(['TAXABLE', 'EXEMPT', 'ZERO_RATED', 'NON_GST']).default('TAXABLE'),
+    is_active: z.boolean().optional(),
+  });
+
+  router.post('/businesses/:businessId/services', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const data = serviceSchema.parse(req.body);
+      const info = db
+        .prepare(
+          `INSERT INTO services (
+            business_id, name, description, sac_code, default_unit_price_paise,
+            gst_rate_id, gst_taxability, is_active
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          businessId,
+          data.name,
+          data.description ?? null,
+          data.sac_code ?? null,
+          data.default_unit_price_paise,
+          data.gst_rate_id ?? null,
+          data.gst_taxability,
+          data.is_active === false ? 0 : 1
+        );
+      const service = db.prepare('SELECT * FROM services WHERE id = ?').get(Number(info.lastInsertRowid));
+      res.status(201).json({ service });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.put('/businesses/:businessId/services/:serviceId', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const serviceId = parseId(req.params.serviceId);
+      const existing = db
+        .prepare('SELECT * FROM services WHERE id = ? AND business_id = ?')
+        .get(serviceId, businessId) as Record<string, any> | undefined;
+      if (!existing) return res.status(404).json({ error: 'Service not found' });
+      const data = serviceSchema.partial().parse(req.body);
+      db.prepare(
+        `UPDATE services SET name = ?, description = ?, sac_code = ?, default_unit_price_paise = ?,
+         gst_rate_id = ?, gst_taxability = ?, is_active = ?, updated_at = datetime('now')
+         WHERE id = ? AND business_id = ?`
+      ).run(
+        data.name ?? existing.name,
+        data.description !== undefined ? data.description : existing.description,
+        data.sac_code !== undefined ? data.sac_code : existing.sac_code,
+        data.default_unit_price_paise ?? existing.default_unit_price_paise,
+        data.gst_rate_id !== undefined ? data.gst_rate_id : existing.gst_rate_id,
+        data.gst_taxability ?? existing.gst_taxability,
+        data.is_active !== undefined ? (data.is_active ? 1 : 0) : existing.is_active,
+        serviceId,
+        businessId
+      );
+      const service = db.prepare('SELECT * FROM services WHERE id = ?').get(serviceId);
+      res.json({ service });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/businesses/:businessId/templates', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const templates = db
+        .prepare('SELECT * FROM invoice_templates WHERE business_id = ? ORDER BY is_default DESC, id ASC')
+        .all(businessId);
+      res.json({ templates });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  const templateSchema = z.object({
+    name: z.string().min(1),
+    layout_style: z
+      .enum(['EXECUTIVE_BAND', 'CLASSIC_LEDGER', 'MINIMAL_SLATE', 'PRINTER_FRIENDLY'])
+      .default('EXECUTIVE_BAND'),
+    show_tax_section: z.boolean().default(true),
+    show_bank_section: z.boolean().default(true),
+    show_upi: z.boolean().default(true),
+    show_tds_section: z.boolean().default(true),
+    show_sac_code: z.boolean().default(true),
+    show_place_of_supply: z.boolean().default(true),
+    show_rounding_adjustment: z.boolean().default(true),
+    show_amount_in_words: z.boolean().default(true),
+    show_signature: z.boolean().default(true),
+    show_qr_code: z.boolean().default(true),
+    footer_notes: z.string().nullable().optional(),
+    is_default: z.boolean().optional(),
+  });
+
+  router.post('/businesses/:businessId/templates', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const data = templateSchema.parse(req.body);
+      const template = withTransaction(db, () => {
+        if (data.is_default) {
+          db.prepare('UPDATE invoice_templates SET is_default = 0 WHERE business_id = ?').run(
+            businessId
+          );
+        }
+        const info = db
+          .prepare(
+            `INSERT INTO invoice_templates (
+              business_id, name, layout_style, show_tax_section, show_bank_section, show_upi,
+              show_tds_section, show_sac_code, show_place_of_supply,
+              show_rounding_adjustment, show_amount_in_words, show_signature, show_qr_code,
+              footer_notes, is_default
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            businessId,
+            data.name,
+            data.layout_style,
+            data.show_tax_section ? 1 : 0,
+            data.show_bank_section ? 1 : 0,
+            data.show_upi ? 1 : 0,
+            data.show_tds_section ? 1 : 0,
+            data.show_sac_code ? 1 : 0,
+            data.show_place_of_supply ? 1 : 0,
+            data.show_rounding_adjustment ? 1 : 0,
+            data.show_amount_in_words ? 1 : 0,
+            data.show_signature ? 1 : 0,
+            data.show_qr_code ? 1 : 0,
+            data.footer_notes ?? null,
+            data.is_default ? 1 : 0
+          );
+        return db
+          .prepare('SELECT * FROM invoice_templates WHERE id = ?')
+          .get(Number(info.lastInsertRowid));
+      });
+      res.status(201).json({ template });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.put('/businesses/:businessId/templates/:templateId', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const templateId = parseId(req.params.templateId);
+      const existing = db
+        .prepare('SELECT * FROM invoice_templates WHERE id = ? AND business_id = ?')
+        .get(templateId, businessId) as Record<string, any> | undefined;
+      if (!existing) return res.status(404).json({ error: 'Template not found' });
+      const data = templateSchema.partial().parse(req.body);
+      const template = withTransaction(db, () => {
+        if (data.is_default) {
+          db.prepare('UPDATE invoice_templates SET is_default = 0 WHERE business_id = ?').run(
+            businessId
+          );
+        }
+        db.prepare(
+          `UPDATE invoice_templates SET name = ?, layout_style = ?, show_tax_section = ?, show_bank_section = ?,
+           show_upi = ?, show_tds_section = ?, show_sac_code = ?, show_place_of_supply = ?,
+           show_rounding_adjustment = ?, show_amount_in_words = ?, show_signature = ?,
+           show_qr_code = ?, footer_notes = ?, is_default = ?, updated_at = datetime('now')
+           WHERE id = ? AND business_id = ?`
+        ).run(
+          data.name ?? existing.name,
+          data.layout_style ?? existing.layout_style ?? 'EXECUTIVE_BAND',
+          data.show_tax_section !== undefined
+            ? data.show_tax_section
+              ? 1
+              : 0
+            : existing.show_tax_section,
+          data.show_bank_section !== undefined
+            ? data.show_bank_section
+              ? 1
+              : 0
+            : existing.show_bank_section,
+          data.show_upi !== undefined ? (data.show_upi ? 1 : 0) : existing.show_upi,
+          data.show_tds_section !== undefined
+            ? data.show_tds_section
+              ? 1
+              : 0
+            : existing.show_tds_section,
+          data.show_sac_code !== undefined
+            ? data.show_sac_code
+              ? 1
+              : 0
+            : existing.show_sac_code,
+          data.show_place_of_supply !== undefined
+            ? data.show_place_of_supply
+              ? 1
+              : 0
+            : existing.show_place_of_supply,
+          data.show_rounding_adjustment !== undefined
+            ? data.show_rounding_adjustment
+              ? 1
+              : 0
+            : existing.show_rounding_adjustment,
+          data.show_amount_in_words !== undefined
+            ? data.show_amount_in_words
+              ? 1
+              : 0
+            : existing.show_amount_in_words,
+          data.show_signature !== undefined
+            ? data.show_signature
+              ? 1
+              : 0
+            : existing.show_signature,
+          data.show_qr_code !== undefined
+            ? data.show_qr_code
+              ? 1
+              : 0
+            : existing.show_qr_code,
+          data.footer_notes !== undefined ? data.footer_notes : existing.footer_notes,
+          data.is_default !== undefined ? (data.is_default ? 1 : 0) : existing.is_default,
+          templateId,
+          businessId
+        );
+        return db.prepare('SELECT * FROM invoice_templates WHERE id = ?').get(templateId);
+      });
+      res.json({ template });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+}

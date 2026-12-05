@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bank,
   Buildings,
+  CaretLeft,
+  CaretRight,
   ChartBar,
   FileText,
   FolderOpen,
@@ -53,7 +55,6 @@ import { Alert } from './components/ui/alert';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card';
-import { Dialog, DialogBody, DialogFooter, DialogHeader } from './components/ui/dialog';
 import { Input, Label } from './components/ui/input';
 import { useTheme } from './lib/theme';
 import { ToastProvider, useToast } from './lib/toast';
@@ -152,6 +153,27 @@ function AppShell() {
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
   const [pdfPreview, setPdfPreview] = useState<PdfPreviewItem | null>(null);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('lekhyra_sidebar_collapsed');
+      if (saved !== null) return saved === '1';
+      return window.innerWidth < 1120;
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('lekhyra_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const loadWorkspace = useCallback(async () => {
     const [bRes, sRes] = await Promise.allSettled([
@@ -498,25 +520,53 @@ function AppShell() {
       </a>
 
       {/* Left Navigation Sidebar */}
-      <aside className="w-64 bg-[var(--sidebar-bg)] text-slate-100 border-r border-[var(--sidebar-border)] flex flex-col shrink-0">
-        <div className="px-4 py-4 border-b border-[var(--sidebar-border)] flex items-center gap-3">
-          <div className="rounded-xl bg-white/10 p-1 ring-1 ring-white/15 shrink-0">
-            <img src="/logo.png" alt={APP_NAME} className="h-8 w-8 rounded-lg block" />
-          </div>
-          <div className="min-w-0">
-            <div className="font-bold text-base tracking-tight leading-tight text-white">
-              {APP_NAME}
+      <aside
+        className={`${
+          sidebarCollapsed ? 'w-[68px]' : 'w-64'
+        } bg-[var(--sidebar-bg)] text-slate-100 border-r border-[var(--sidebar-border)] flex flex-col shrink-0 transition-[width] duration-150 motion-reduce:transition-none`}
+      >
+        <div
+          className={`px-3 py-3.5 border-b border-[var(--sidebar-border)] flex items-center ${
+            sidebarCollapsed ? 'justify-center flex-col gap-2' : 'justify-between gap-2'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="rounded-xl bg-white/10 p-1 ring-1 ring-white/15 shrink-0">
+              <img src="/logo.png" alt={APP_NAME} className="h-8 w-8 rounded-lg block" />
             </div>
-            <div className="text-[11px] text-indigo-300 truncate">GST, TDS &amp; Banking Suite</div>
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="font-bold text-base tracking-tight leading-tight text-white">
+                  {APP_NAME}
+                </div>
+                <div className="text-[11px] text-indigo-300 truncate">GST, TDS &amp; Banking Suite</div>
+              </div>
+            )}
           </div>
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 shrink-0"
+          >
+            {sidebarCollapsed ? (
+              <CaretRight className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <CaretLeft className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
         </div>
 
-        <nav aria-label="Primary Sidebar Navigation" className="flex-1 p-3 space-y-4 overflow-y-auto">
+        <nav aria-label="Primary Sidebar Navigation" className="flex-1 p-2.5 space-y-4 overflow-y-auto">
           {NAV_GROUPS.map((group) => (
             <div key={group.label} className="space-y-1">
-              <div className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                {group.label}
-              </div>
+              {!sidebarCollapsed && (
+                <div className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  {group.label}
+                </div>
+              )}
               {group.items.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -524,9 +574,13 @@ function AppShell() {
                   <button
                     key={item.id}
                     type="button"
+                    title={sidebarCollapsed ? item.label : undefined}
+                    aria-label={item.label}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setActiveTab(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+                    className={`w-full flex items-center ${
+                      sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
+                    } rounded-lg text-[13px] font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
                       active
                         ? 'bg-[var(--accent-primary)] text-white shadow-sm'
                         : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
@@ -537,7 +591,7 @@ function AppShell() {
                       weight={active ? 'duotone' : 'regular'}
                       aria-hidden="true"
                     />
-                    <span className="truncate">{item.label}</span>
+                    {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                   </button>
                 );
               })}
@@ -545,23 +599,29 @@ function AppShell() {
           ))}
         </nav>
 
-        <div className="p-3 border-t border-[var(--sidebar-border)] space-y-2.5">
-          <div className="rounded-xl bg-slate-800/70 border border-slate-700/60 p-2.5 text-xs">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="font-semibold text-white truncate">{user.fullName}</span>
-              <span className="px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 text-[10px] font-semibold uppercase">
-                {user.role}
-              </span>
+        <div className="p-2.5 border-t border-[var(--sidebar-border)] space-y-2">
+          {!sidebarCollapsed && (
+            <div className="rounded-xl bg-slate-800/70 border border-slate-700/60 p-2.5 text-xs">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="font-semibold text-white truncate">{user.fullName}</span>
+                <span className="px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 text-[10px] font-semibold uppercase">
+                  {user.role}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">@{user.username}</div>
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">@{user.username}</div>
-          </div>
+          )}
           <button
             type="button"
-            className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+            title={sidebarCollapsed ? `Sign Out (@${user.username})` : undefined}
+            aria-label="Sign Out"
+            className={`w-full flex items-center ${
+              sidebarCollapsed ? 'justify-center px-2 py-2' : 'gap-2 px-3 py-2'
+            } rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400`}
             onClick={() => void handleLogout()}
           >
-            <SignOut className="h-4 w-4" aria-hidden="true" />
-            <span>Sign Out</span>
+            <SignOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {!sidebarCollapsed && <span>Sign Out</span>}
           </button>
         </div>
       </aside>

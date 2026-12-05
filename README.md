@@ -17,10 +17,18 @@ Lekhyra is **dual-licensed** by **Sanjyot Agureddy**:
 - **Open Source:** GNU Affero General Public License v3.0 or later ([LICENSE](./LICENSE)) — free for personal, freelancer, and open-source use with attribution preserved.
 - **Commercial License:** Required for proprietary/closed-source embedding, white-labeling, commercial resale without full source disclosure, or proprietary SaaS hosting ([COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md)).
 
+## Architecture Overview
+- **`electron/`** — Desktop shell (`main.ts`, `preload.cts`) managing loopback API, Windows DPAPI (`safeStorage`) master-key sealing, and native file/folder dialogs.
+- **`server/`** — Offline Express 5 API (`server/routes/`) backed by built-in `node:sqlite`, exact integer-paise GST/TDS calculator (`server/engine/`), Ed25519 signing & vector PDFKit rendering (`server/services/`).
+- **`shared/`** — Isomorphic types, GST state codes, INR number-to-words formatter, and legal/compliance notices.
+- **`src/`** — React 19 + Tailwind CSS + Phosphor Icons frontend with collapsible navigation, live invoice calculations, and accessible modals.
+
 ## Development & Build
 ```bash
 pnpm install
+pnpm run dev:web       # Web mode: API (3001) + Vite HMR (5173)
 pnpm run typecheck
+pnpm run lint
 pnpm test
 pnpm run build
 pnpm run electron:start

@@ -1,0 +1,13 @@
+dist/
+dist-server/
+dist-electron/
+release/
+node_modules/
+.data/
+.agents/
+pnpm-lock.yaml
+package-lock.json
+build/
+public/
+LICENSE
+*.html

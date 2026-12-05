@@ -27,6 +27,16 @@ import {
   type DbContext,
 } from '../services/backupService.js';
 import { getAppSettings, updateAppSettings } from '../services/settingsService.js';
+import { checkLatestRelease, getCurrentAppVersion } from '../services/updateService.js';
+import {
+  beginPasskeyAuthentication,
+  beginPasskeyRegistration,
+  finishPasskeyAuthentication,
+  finishPasskeyRegistration,
+  getPasskeyStatus,
+  listUserPasskeys,
+  removeUserPasskey,
+} from '../services/webauthnService.js';
 import { isMasterKeyProtectedOnDisk } from '../utils/crypto.js';
 import { requireAdmin, requireAuth } from './middleware.js';
 
@@ -125,6 +135,89 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     }
   });
 
+  // WebAuthn / Biometric Passkey routes
+  router.get('/auth/webauthn/status', (req, res) => {
+    const username = typeof req.query.username === 'string' ? req.query.username : undefined;
+    res.json(getPasskeyStatus(ctx.db, username));
+  });
+
+  router.post('/auth/webauthn/login/options', async (req, res) => {
+    try {
+      const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
+      const payload = await beginPasskeyAuthentication(ctx.db, req, username);
+      res.json(payload);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/auth/webauthn/login/verify', async (req, res) => {
+    try {
+      const challengeId = String(req.body?.challengeId || '');
+      const response = req.body?.response;
+      if (!challengeId || !response) {
+        return res.status(400).json({ error: 'challengeId and WebAuthn response are required.' });
+      }
+      const { user, token } = await finishPasskeyAuthentication(ctx.db, challengeId, response);
+      let autoBackup = null;
+      if (user.role === 'admin') {
+        try {
+          autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
+        } catch {
+          // Do not block login if configured backup directory is temporarily unavailable
+        }
+      }
+      res.json({ user, token, autoBackup });
+    } catch (err: any) {
+      res.status(401).json({ error: err.message });
+    }
+  });
+
+  router.get('/auth/webauthn/credentials', requireAuth, (req, res) => {
+    res.json({ credentials: listUserPasskeys(ctx.db, req.authUser!.id) });
+  });
+
+  router.post('/auth/webauthn/register/options', requireAuth, async (req, res) => {
+    try {
+      const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req);
+      res.json(payload);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/auth/webauthn/register/verify', requireAuth, async (req, res) => {
+    try {
+      const challengeId = String(req.body?.challengeId || '');
+      const response = req.body?.response;
+      const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined;
+      if (!challengeId || !response) {
+        return res.status(400).json({ error: 'challengeId and WebAuthn response are required.' });
+      }
+      const credential = await finishPasskeyRegistration(
+        ctx.db,
+        req.authUser!,
+        challengeId,
+        response,
+        deviceName
+      );
+      res.status(201).json({ credential });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/auth/webauthn/credentials/:credentialId', requireAuth, (req, res) => {
+    const rawId = Array.isArray(req.params.credentialId)
+      ? req.params.credentialId[0]
+      : req.params.credentialId;
+    const removed = removeUserPasskey(ctx.db, req.authUser!, rawId);
+    if (!removed) {
+      return res.status(404).json({ error: 'Biometric credential not found.' });
+    }
+    res.json({ ok: true });
+  });
+
   router.post('/demo/load', requireAdmin, (_req, res) => {
     try {
       const bizCount = (
@@ -187,6 +280,89 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
+  });
+
+  // WebAuthn / Biometric Passkey routes
+  router.get('/auth/webauthn/status', (req, res) => {
+    const username = typeof req.query.username === 'string' ? req.query.username : undefined;
+    res.json(getPasskeyStatus(ctx.db, username));
+  });
+
+  router.post('/auth/webauthn/login/options', async (req, res) => {
+    try {
+      const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
+      const payload = await beginPasskeyAuthentication(ctx.db, req, username);
+      res.json(payload);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/auth/webauthn/login/verify', async (req, res) => {
+    try {
+      const challengeId = String(req.body?.challengeId || '');
+      const response = req.body?.response;
+      if (!challengeId || !response) {
+        return res.status(400).json({ error: 'challengeId and WebAuthn response are required.' });
+      }
+      const { user, token } = await finishPasskeyAuthentication(ctx.db, challengeId, response);
+      let autoBackup = null;
+      if (user.role === 'admin') {
+        try {
+          autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
+        } catch {
+          // Do not block login if configured backup directory is temporarily unavailable
+        }
+      }
+      res.json({ user, token, autoBackup });
+    } catch (err: any) {
+      res.status(401).json({ error: err.message });
+    }
+  });
+
+  router.get('/auth/webauthn/credentials', requireAuth, (req, res) => {
+    res.json({ credentials: listUserPasskeys(ctx.db, req.authUser!.id) });
+  });
+
+  router.post('/auth/webauthn/register/options', requireAuth, async (req, res) => {
+    try {
+      const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req);
+      res.json(payload);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/auth/webauthn/register/verify', requireAuth, async (req, res) => {
+    try {
+      const challengeId = String(req.body?.challengeId || '');
+      const response = req.body?.response;
+      const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined;
+      if (!challengeId || !response) {
+        return res.status(400).json({ error: 'challengeId and WebAuthn response are required.' });
+      }
+      const credential = await finishPasskeyRegistration(
+        ctx.db,
+        req.authUser!,
+        challengeId,
+        response,
+        deviceName
+      );
+      res.status(201).json({ credential });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/auth/webauthn/credentials/:credentialId', requireAuth, (req, res) => {
+    const rawId = Array.isArray(req.params.credentialId)
+      ? req.params.credentialId[0]
+      : req.params.credentialId;
+    const removed = removeUserPasskey(ctx.db, req.authUser!, rawId);
+    if (!removed) {
+      return res.status(404).json({ error: 'Biometric credential not found.' });
+    }
+    res.json({ ok: true });
   });
 
   // =========================================================================
@@ -297,6 +473,15 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
       .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT 200')
       .all();
     res.json({ logs });
+  });
+
+  router.get('/updates/check', requireAuth, async (_req, res) => {
+    const result = await checkLatestRelease();
+    res.json({ update: result });
+  });
+
+  router.get('/updates/version', (_req, res) => {
+    res.json({ currentVersion: getCurrentAppVersion() });
   });
 
   return router;

@@ -600,16 +600,14 @@ export function calculateInvoiceFinancials(
         ? tdsInput.rateBps
         : tdsRule?.rate_bps ?? 0;
 
-  let deductionBase = 0n;
-  if (resolvedDeductionMode === 'EXCLUSIVE_OF_GST') {
-    deductionBase = sumTaxableValue;
-  } else if (resolvedDeductionMode === 'INCLUSIVE_OF_GST') {
-    deductionBase = grossInvoiceAmount;
-  } else if (resolvedDeductionMode === 'CUSTOM_BASE') {
-    deductionBase = BigInt(Math.max(0, tdsInput.customBasePaise ?? 0));
-  } else {
-    deductionBase = 0n;
-  }
+  const deductionBase =
+    resolvedDeductionMode === 'EXCLUSIVE_OF_GST'
+      ? sumTaxableValue
+      : resolvedDeductionMode === 'INCLUSIVE_OF_GST'
+        ? grossInvoiceAmount
+        : resolvedDeductionMode === 'CUSTOM_BASE'
+          ? BigInt(Math.max(0, tdsInput.customBasePaise ?? 0))
+          : 0n;
 
   // Compute cumulative FY taxable base for this client for threshold awareness
   const prevFyRow = db

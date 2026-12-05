@@ -107,6 +107,37 @@ export function changeOwnPassword(
   return toUserDTO(updated);
 }
 
+export function issueUserSession(
+  db: DatabaseSync,
+  userRow: Record<string, any>,
+  action = 'AUTH_LOGIN_SUCCESS'
+): { user: UserDTO; token: string } {
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const token = generateSessionToken();
+
+  db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, userRow.id);
+  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
+    token,
+    userRow.id,
+    now,
+    expiresAt
+  );
+
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: userRow.id,
+    action,
+    changedBy: userRow.username,
+  });
+
+  return {
+    user: toUserDTO({ ...userRow, last_login_at: now }),
+    token,
+  };
+}
+
 export function authenticateUser(
   db: DatabaseSync,
   username: string,
@@ -153,30 +184,7 @@ export function authenticateUser(
     throw new Error('Invalid username or password.');
   }
 
-  const now = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-  const token = generateSessionToken();
-
-  db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, row.id);
-  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-    token,
-    row.id,
-    now,
-    expiresAt
-  );
-
-  logAudit(db, {
-    businessId: null,
-    entityType: 'user',
-    entityId: row.id,
-    action: 'AUTH_LOGIN_SUCCESS',
-    changedBy: row.username,
-  });
-
-  return {
-    user: toUserDTO({ ...row, last_login_at: now }),
-    token,
-  };
+  return issueUserSession(db, row, 'AUTH_LOGIN_SUCCESS');
 }
 
 export function getSessionUser(db: DatabaseSync, token?: string | null): UserDTO | null {

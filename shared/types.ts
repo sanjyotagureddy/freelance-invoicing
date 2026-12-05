@@ -362,6 +362,28 @@ export const APP_TAGLINE = 'Indian GST, TDS & Banking Invoicing Suite';
 export const APP_AUTHOR = 'Sanjyot Agureddy';
 export const APP_AUTHOR_GITHUB_HANDLE = 'sanjyotagureddy';
 export const APP_AUTHOR_GITHUB_URL = 'https://github.com/sanjyotagureddy';
+export const APP_REPO_SLUG = 'sanjyotagureddy/freelance-invoicing';
+export const APP_RELEASES_URL = 'https://github.com/sanjyotagureddy/freelance-invoicing/releases';
+
+export type UpdateCheckStatus =
+  | 'up_to_date'
+  | 'update_available'
+  | 'no_releases_yet'
+  | 'offline'
+  | 'error';
+
+export interface UpdateCheckResultDTO {
+  currentVersion: string;
+  latestVersion: string | null;
+  status: UpdateCheckStatus;
+  message: string;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  checkedAt: string;
+}
 
 export const STATUTORY_DISCLAIMER =
   'Notice: Lekhyra is NOT accredited or approved by GSTN, CBIC, CBDT, ICAI, or any statutory tax authority. All GST, TDS & invoice outputs are for internal bookkeeping only — consult a Chartered Accountant (CA) or qualified tax/legal authority before filing.';

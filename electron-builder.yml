@@ -1,5 +1,9 @@
 appId: com.lekhyra.invoicing
 productName: Lekhyra
+publish:
+  provider: github
+  owner: sanjyotagureddy
+  repo: freelance-invoicing
 directories:
   output: release
 files:

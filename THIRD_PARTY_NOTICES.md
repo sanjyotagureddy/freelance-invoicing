@@ -11,7 +11,7 @@
 | **PDFKit** | MIT | Vector PDF tax invoice generation |
 | **qrcode** | MIT | Vector UPI & invoice verification QR code generation |
 | **@phosphor-icons/react** | MIT | UI iconography |
-| **lucide-react** | ISC | Listed package dependency |
+| **@simplewebauthn/server & @simplewebauthn/browser** | MIT | WebAuthn / passkey biometric authentication |
 | **Zod** | MIT | Runtime request schema validation |
 | **clsx & tailwind-merge** | MIT | CSS class composition helpers |
 | **Tailwind CSS** | MIT | Utility styling framework |

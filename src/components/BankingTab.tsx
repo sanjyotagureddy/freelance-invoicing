@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bank, Eye, EyeSlash, PlusCircle, ShieldCheck, Star } from '@phosphor-icons/react';
+import { Bank, Eye, EyeSlash, PlusCircle, Star } from '@phosphor-icons/react';
 import type { BankAccountPublic, BankAccountType } from '../../shared/types';
 import { apiRequest } from '../api';
 import { Alert } from './ui/alert';

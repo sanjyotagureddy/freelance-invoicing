@@ -1,13 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
+  browserSupportsWebAuthn,
+  platformAuthenticatorIsAvailable,
+  startRegistration,
+} from '@simplewebauthn/browser';
+import {
+  ArrowsClockwise,
   Check,
   Clock,
+  Fingerprint,
   FolderOpen,
   HardDrive,
   Info,
   Key,
   Power,
   ShieldCheck,
+  Trash,
   UserPlus,
   Users,
 } from '@phosphor-icons/react';
@@ -19,6 +27,7 @@ import {
   APP_NAME,
   APP_TAGLINE,
   type AppSettingsDTO,
+  type UpdateCheckResultDTO,
   type UserDTO,
   type UserRole,
 } from '../../shared/types';
@@ -59,8 +68,16 @@ export const SettingsPage: React.FC<Props> = ({
 }) => {
   const { notify } = useToast();
   const isAdmin = currentUser.role === 'admin';
-  const [subTab, setSubTab] = useState<'backup' | 'users' | 'audit' | 'about'>('backup');
+  const [subTab, setSubTab] = useState<'backup' | 'biometrics' | 'users' | 'audit' | 'about'>('backup');
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
+
+  // WebAuthn biometric passkeys state
+  const [hwSupported, setHwSupported] = useState(false);
+  const [passkeys, setPasskeys] = useState<
+    Array<{ id: string; deviceName: string; createdAt: string; lastUsedAt: string | null }>
+  >([]);
+  const [deviceLabel, setDeviceLabel] = useState('This Device Fingerprint');
+  const [enrollingPasskey, setEnrollingPasskey] = useState(false);
 
   const [draft, setDraft] = useState<AppSettingsDTO>(settings);
   const [users, setUsers] = useState<UserDTO[]>([]);
@@ -79,6 +96,26 @@ export const SettingsPage: React.FC<Props> = ({
   // Password reset modal
   const [resetUser, setResetUser] = useState<UserDTO | null>(null);
   const [resetPass, setResetPass] = useState('');
+
+  // On-demand release/update checker
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResultDTO | null>(null);
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await apiRequest<{ update: UpdateCheckResultDTO }>('/updates/check');
+      setUpdateResult(res.update);
+    } catch (err: any) {
+      notify({
+        type: 'error',
+        title: 'Update Check Failed',
+        description: err?.message || 'Unable to check releases.',
+      });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     setDraft(settings);
@@ -112,6 +149,85 @@ export const SettingsPage: React.FC<Props> = ({
   useEffect(() => {
     void loadAdminData();
   }, [isAdmin]);
+
+  const loadBiometrics = async () => {
+    try {
+      if (browserSupportsWebAuthn()) {
+        setHwSupported(await platformAuthenticatorIsAvailable());
+      } else {
+        setHwSupported(false);
+      }
+      const res = await apiRequest<{
+        credentials: Array<{
+          id: string;
+          deviceName: string;
+          createdAt: string;
+          lastUsedAt: string | null;
+        }>;
+      }>('/auth/webauthn/credentials');
+      setPasskeys(res.credentials);
+    } catch {
+      // Ignore quietly when biometrics endpoint unavailable
+    }
+  };
+
+  useEffect(() => {
+    void loadBiometrics();
+  }, [currentUser.id]);
+
+  const handleEnrollPasskey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEnrollingPasskey(true);
+    try {
+      const optRes = await apiRequest<{ challengeId: string; options: any }>(
+        '/auth/webauthn/register/options',
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      const regResp = await startRegistration({ optionsJSON: optRes.options });
+      await apiRequest('/auth/webauthn/register/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: optRes.challengeId,
+          response: regResp,
+          deviceName: deviceLabel.trim() || 'Biometric Device',
+        }),
+      });
+      notify({
+        type: 'success',
+        title: 'Biometric Device Registered',
+        description: `Fingerprint / biometric sign-in enabled for @${currentUser.username}.`,
+      });
+      await loadBiometrics();
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError') {
+        notify({
+          type: 'info',
+          title: 'Biometric Prompt Cancelled',
+          description: 'No credential was saved.',
+        });
+      } else {
+        notify({
+          type: 'error',
+          title: 'Biometric Enrollment Failed',
+          description: err?.message || 'Unable to register biometric device.',
+        });
+      }
+    } finally {
+      setEnrollingPasskey(false);
+    }
+  };
+
+  const handleRemovePasskey = async (id: string) => {
+    try {
+      await apiRequest(`/auth/webauthn/credentials/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      notify({ type: 'info', title: 'Biometric Credential Removed' });
+      await loadBiometrics();
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Remove Failed', description: err.message });
+    }
+  };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -220,6 +336,12 @@ export const SettingsPage: React.FC<Props> = ({
       id: 'backup' as const,
       label: 'Auto-Backup Preferences',
       icon: <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />,
+    },
+    {
+      id: 'biometrics' as const,
+      label: 'Fingerprint & Biometrics',
+      icon: <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />,
+      badge: passkeys.length,
     },
     ...(isAdmin
       ? [
@@ -394,6 +516,106 @@ export const SettingsPage: React.FC<Props> = ({
         </Card>
       )}
 
+      {subTab === 'biometrics' && (
+        <div className="space-y-4 max-w-2xl">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2">
+                    <Fingerprint
+                      className="h-5 w-5 text-[var(--accent-primary)]"
+                      weight="duotone"
+                      aria-hidden="true"
+                    />
+                    <span>Fingerprint &amp; Biometric Sign-In (WebAuthn Passkeys)</span>
+                  </CardTitle>
+                  <CardDescription>
+                    Unlock Lekhyra using Windows Hello Fingerprint/PIN, macOS Touch ID, or device
+                    biometrics for @{currentUser.username}
+                  </CardDescription>
+                </div>
+                <Badge variant={hwSupported ? 'success' : 'neutral'}>
+                  {hwSupported ? 'Supported on This Device' : 'Not Available in This Window'}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {!hwSupported ? (
+                <Alert variant="info" title="Biometric Hardware / Browser Support">
+                  Platform biometrics (Windows Hello Fingerprint / Touch ID) are not exposed in this
+                  runtime window. Open Lekhyra on{' '}
+                  <code className="font-mono">localhost</code> in Chrome, Edge, or Safari on a
+                  device with Windows Hello or Touch ID configured to enroll and sign in with your
+                  fingerprint.
+                </Alert>
+              ) : (
+                <form onSubmit={handleEnrollPasskey} className="flex flex-wrap items-end gap-3">
+                  <div className="flex-1 min-w-[220px]">
+                    <Label htmlFor="passkey-device-name">Device Name</Label>
+                    <Input
+                      id="passkey-device-name"
+                      value={deviceLabel}
+                      onChange={(e) => setDeviceLabel(e.target.value)}
+                      placeholder="e.g. ThinkPad Fingerprint / Mac Touch ID"
+                      required
+                    />
+                  </div>
+                  <Button type="submit" variant="primary" disabled={enrollingPasskey}>
+                    <Fingerprint className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {enrollingPasskey
+                        ? 'Waiting for Biometric...'
+                        : 'Enroll Fingerprint / Biometric'}
+                    </span>
+                  </Button>
+                </form>
+              )}
+
+              <div className="space-y-2 pt-2">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  Enrolled Devices ({passkeys.length})
+                </div>
+                {passkeys.length === 0 ? (
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    No biometric devices registered for this user yet.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                    {passkeys.map((pk) => (
+                      <div
+                        key={pk.id}
+                        className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            {pk.deviceName}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)]">
+                            Registered {pk.createdAt.slice(0, 10)}
+                            {pk.lastUsedAt
+                              ? ` • Last used ${pk.lastUsedAt.slice(0, 19).replace('T', ' ')}`
+                              : ' • Never used yet'}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => void handleRemovePasskey(pk.id)}
+                        >
+                          <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
       {subTab === 'about' && (
         <div className="space-y-4 max-w-2xl">
           <Card>
@@ -439,6 +661,85 @@ export const SettingsPage: React.FC<Props> = ({
                 <strong>Chartered Accountant (CA)</strong> or qualified legal/tax authority before
                 statutory reliance or return filing.
               </Alert>
+
+              <div className="space-y-2 pt-2 border-t border-[var(--border-default)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      App Updates (GitHub Releases)
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      Checks only when you click — Lekhyra makes zero automatic background calls
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={checkingUpdate}
+                    onClick={() => void handleCheckUpdates()}
+                  >
+                    <ArrowsClockwise
+                      className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
+                  </Button>
+                </div>
+
+                {updateResult && (
+                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 p-3 text-xs space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Badge
+                        variant={
+                          updateResult.status === 'update_available'
+                            ? 'amber'
+                            : updateResult.status === 'up_to_date'
+                              ? 'success'
+                              : updateResult.status === 'no_releases_yet'
+                                ? 'info'
+                                : 'neutral'
+                        }
+                      >
+                        {updateResult.status === 'update_available'
+                          ? `Update Available: v${updateResult.latestVersion}`
+                          : updateResult.status === 'up_to_date'
+                            ? `Up to Date (v${updateResult.currentVersion})`
+                            : updateResult.status === 'no_releases_yet'
+                              ? `v${updateResult.currentVersion} · No Releases Yet`
+                              : updateResult.status === 'offline'
+                                ? 'Offline / Feed Unreachable'
+                                : 'Check Failed'}
+                      </Badge>
+                      <div className="flex items-center gap-2">
+                        {updateResult.downloadUrl && (
+                          <a
+                            href={updateResult.downloadUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-[var(--accent-primary)] hover:underline underline-offset-2"
+                          >
+                            Download Release &rarr;
+                          </a>
+                        )}
+                        <a
+                          href={updateResult.releaseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2"
+                        >
+                          Releases Page
+                        </a>
+                      </div>
+                    </div>
+                    <p className="text-[var(--text-secondary)]">{updateResult.message}</p>
+                    {updateResult.releaseNotes && (
+                      <p className="text-[11px] text-[var(--text-muted)] whitespace-pre-wrap border-t border-[var(--border-default)] pt-1.5">
+                        {updateResult.releaseNotes}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
 
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-[var(--text-primary)]">

@@ -1,8 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import {
+  browserSupportsWebAuthn,
+  platformAuthenticatorIsAvailable,
+  startAuthentication,
+} from '@simplewebauthn/browser';
 import {
   CurrencyInr,
   Eye,
   EyeSlash,
+  Fingerprint,
   HardDrive,
   Lock,
   Moon,
@@ -32,7 +38,62 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const detectBiometrics = async () => {
+      try {
+        if (!browserSupportsWebAuthn()) return;
+        const hwSupported = await platformAuthenticatorIsAvailable();
+        if (!hwSupported || !active) return;
+        const st = await apiRequest<{ enrolledCount: number }>('/auth/webauthn/status');
+        if (active && st.enrolledCount > 0) {
+          setBiometricAvailable(true);
+        }
+      } catch {
+        // Hide biometric button silently if unsupported or uninitialized
+      }
+    };
+    void detectBiometrics();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleBiometricLogin = async () => {
+    setErrorMsg(null);
+    setBiometricBusy(true);
+    try {
+      const optRes = await apiRequest<{ challengeId: string; options: any }>(
+        '/auth/webauthn/login/options',
+        {
+          method: 'POST',
+          body: JSON.stringify(username.trim() ? { username: username.trim() } : {}),
+        }
+      );
+      const authResponse = await startAuthentication({ optionsJSON: optRes.options });
+      const verifyRes = await apiRequest<{ user: UserDTO; token: string }>(
+        '/auth/webauthn/login/verify',
+        {
+          method: 'POST',
+          body: JSON.stringify({ challengeId: optRes.challengeId, response: authResponse }),
+        }
+      );
+      setAuthToken(verifyRes.token);
+      onLogin(verifyRes.user);
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError') {
+        setErrorMsg('Biometric verification was cancelled or timed out.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Biometric sign-in failed.');
+      }
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,9 +232,31 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
               </div>
             </div>
 
-            <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy}>
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              className="w-full"
+              disabled={busy || biometricBusy}
+            >
               {busy ? 'Signing In...' : 'Sign In Locally'}
             </Button>
+
+            {biometricAvailable && (
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="w-full"
+                disabled={busy || biometricBusy}
+                onClick={() => void handleBiometricLogin()}
+              >
+                <Fingerprint className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+                <span>
+                  {biometricBusy ? 'Verifying Biometrics...' : 'Sign in with Fingerprint / Device'}
+                </span>
+              </Button>
+            )}
 
             <p className="text-[11px] text-center text-[var(--text-muted)] pt-1">
               Local accounts are stored solely on this workstation. Not an accredited tax platform —

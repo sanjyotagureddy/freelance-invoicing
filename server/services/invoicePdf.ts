@@ -1,5 +1,4 @@
 import PDFDocument from 'pdfkit';
-import QRCode from 'qrcode';
 import type { DatabaseSync } from 'node:sqlite';
 import { paiseToIndianWords } from '../../shared/amountInWords.js';
 import {
@@ -7,136 +6,7 @@ import {
 } from '../../shared/types.js';
 import { bpsToPercentString, formatInrPaise, paiseToDecimalString } from '../engine/money.js';
 import { decryptSensitiveText } from '../utils/crypto.js';
-
-interface StylePalette {
-  style: InvoiceTemplateLayoutStyle;
-  primary: string;
-  secondary: string;
-  softFill: string;
-  softBorder: string;
-  headerBg: string;
-  headerText: string;
-  headerBorder: string;
-  tableHeaderBg: string;
-  tableHeaderText: string;
-  zebraBg: string;
-  border: string;
-  cardHeaderFill: string;
-  verticalGrid: boolean;
-  fullFrame: boolean;
-  minimalOpen: boolean;
-  inkSaver: boolean;
-}
-
-function getPalette(style: InvoiceTemplateLayoutStyle): StylePalette {
-  if (style === 'PRINTER_FRIENDLY') {
-    return {
-      style,
-      primary: '#111827',
-      secondary: '#4b5563',
-      softFill: '#ffffff',
-      softBorder: '#9ca3af',
-      headerBg: '#ffffff',
-      headerText: '#111827',
-      headerBorder: '#4b5563',
-      tableHeaderBg: '#ffffff',
-      tableHeaderText: '#111827',
-      zebraBg: '#ffffff',
-      border: '#6b7280',
-      cardHeaderFill: '#ffffff',
-      verticalGrid: false,
-      fullFrame: false,
-      minimalOpen: true,
-      inkSaver: true,
-    };
-  }
-  if (style === 'CLASSIC_LEDGER') {
-    return {
-      style,
-      primary: '#1e293b',
-      secondary: '#475569',
-      softFill: '#f8fafc',
-      softBorder: '#cbd5e1',
-      headerBg: '#f8fafc',
-      headerText: '#0f172a',
-      headerBorder: '#64748b',
-      tableHeaderBg: '#f1f5f9',
-      tableHeaderText: '#0f172a',
-      zebraBg: '#ffffff',
-      border: '#64748b',
-      cardHeaderFill: '#f1f5f9',
-      verticalGrid: true,
-      fullFrame: true,
-      minimalOpen: false,
-      inkSaver: false,
-    };
-  }
-  if (style === 'MINIMAL_SLATE') {
-    return {
-      style,
-      primary: '#0f766e',
-      secondary: '#14b8a6',
-      softFill: '#f0fdfa',
-      softBorder: '#99f6e4',
-      headerBg: '#f0fdfa',
-      headerText: '#0f766e',
-      headerBorder: '#99f6e4',
-      tableHeaderBg: '#f8fafc',
-      tableHeaderText: '#0f172a',
-      zebraBg: '#fafafa',
-      border: '#cbd5e1',
-      cardHeaderFill: '#f8fafc',
-      verticalGrid: false,
-      fullFrame: false,
-      minimalOpen: true,
-      inkSaver: false,
-    };
-  }
-  // EXECUTIVE_BAND (Light Paper Edition — zero dark filled banners)
-  return {
-    style: 'EXECUTIVE_BAND',
-    primary: '#1d4ed8',
-    secondary: '#60a5fa',
-    softFill: '#eff6ff',
-    softBorder: '#bfdbfe',
-    headerBg: '#eff6ff',
-    headerText: '#1e40af',
-    headerBorder: '#93c5fd',
-    tableHeaderBg: '#eff6ff',
-    tableHeaderText: '#1e3a8a',
-    zebraBg: '#f8fafc',
-    border: '#cbd5e1',
-    cardHeaderFill: '#f8fafc',
-    verticalGrid: false,
-    fullFrame: false,
-    minimalOpen: false,
-    inkSaver: false,
-  };
-}
-
-function drawVectorQr(
-  doc: PDFKit.PDFDocument,
-  payload: string,
-  x: number,
-  y: number,
-  size: number,
-  color = '#0f172a'
-): void {
-  const qr = QRCode.create(payload, { errorCorrectionLevel: 'M' });
-  const count = qr.modules.size;
-  const modSize = size / count;
-
-  doc.save();
-  doc.rect(x - 3, y - 3, size + 6, size + 6).fill('#ffffff');
-  for (let row = 0; row < count; row++) {
-    for (let col = 0; col < count; col++) {
-      if (qr.modules.get(row, col)) {
-        doc.rect(x + col * modSize, y + row * modSize, modSize + 0.05, modSize + 0.05).fill(color);
-      }
-    }
-  }
-  doc.restore();
-}
+import { drawVectorQr, getPalette } from './invoicePdfStyles.js';
 
 export interface InvoicePdfOptions {
   templateIdOverride?: number | null;
@@ -262,30 +132,40 @@ export function generateInvoicePdfBuffer(
 
     const revisionNum = Number(invoice.revision_number || 0);
     const revSuffix = revisionNum > 0 ? ` (Rev ${revisionNum})` : '';
+    const statusText = String(invoice.status || '').replace(/_/g, ' ');
+    const showStatus = statusText !== '' && statusText !== 'ISSUED';
     const metaLines: Array<[string, string]> = [
       ['Invoice No:', String(invoice.invoice_number)],
       ...(revisionNum > 0 ? ([['Revision:', `Rev ${revisionNum}`]] as Array<[string, string]>) : []),
       ['Invoice Date:', String(invoice.invoice_date)],
-      ['Financial Year:', String(invoice.financial_year)],
-      ...(invoice.due_date ? ([['Due Date:', String(invoice.due_date)]] as Array<[string, string]>) : []),
-      ['Status:', String(invoice.status).replace(/_/g, ' ')],
+      ['Due Date:', String(invoice.due_date || 'On Receipt')],
+      ...(showStatus ? ([['Status:', statusText]] as Array<[string, string]>) : []),
     ];
 
     const bizTaxLineParts: string[] = [];
     if (showTax && taxDetails?.gstin) {
       bizTaxLineParts.push(`GSTIN: ${taxDetails.gstin}`);
     }
-    bizTaxLineParts.push(`PAN: ${invoice.biz_pan || 'Not Provided'}`);
+    if (invoice.biz_pan) {
+      bizTaxLineParts.push(`PAN: ${invoice.biz_pan}`);
+    }
     bizTaxLineParts.push(`State: ${invoice.biz_state_name} (${invoice.biz_state_code})`);
 
+    const clientTaxIdParts: string[] = [
+      `GSTIN: ${invoice.client_gstin || 'Unregistered'}`,
+      ...(invoice.client_pan ? [`PAN: ${invoice.client_pan}`] : []),
+    ];
+    const clientTaxIdLine = clientTaxIdParts.join('   |   ');
+
+    const billingPeriodText =
+      invoice.billing_period_label ||
+      [invoice.billing_period_from, invoice.billing_period_to].filter(Boolean).join(' to ');
+
     const supplyRows: Array<[string, string]> = [];
-    if (invoice.billing_period_label || invoice.billing_period_from || invoice.billing_period_to) {
-      const periodText =
-        invoice.billing_period_label ||
-        [invoice.billing_period_from, invoice.billing_period_to].filter(Boolean).join(' to ');
-      supplyRows.push(['Billing Period', String(periodText)]);
+    if (billingPeriodText) {
+      supplyRows.push(['Billing Period', String(billingPeriodText)]);
     }
-    if (invoice.duration_months) {
+    if (invoice.duration_months && !invoice.billing_period_label) {
       supplyRows.push([
         'Duration',
         `${invoice.duration_months} Month${Number(invoice.duration_months) === 1 ? '' : 's'}`,
@@ -299,10 +179,11 @@ export function generateInvoicePdfBuffer(
     }
     if (showTax && taxDetails) {
       supplyRows.push(['Supply Type', String(taxDetails.supply_type).replace(/_/g, ' ')]);
-      supplyRows.push(['Tax Pricing', String(taxDetails.pricing_mode)]);
     }
-    supplyRows.push(['Currency', String(invoice.currency || 'INR')]);
-    if (showTds && tdsDetails?.tds_section) {
+    if (invoice.currency && String(invoice.currency).toUpperCase() !== 'INR') {
+      supplyRows.push(['Currency', String(invoice.currency).toUpperCase()]);
+    }
+    if (showTds && tdsDetails?.tds_applicable === 1 && tdsDetails?.tds_section) {
       supplyRows.push([
         'TDS Section',
         `${tdsDetails.tds_section} @ ${bpsToPercentString(tdsDetails.rate_bps)}`,
@@ -312,7 +193,7 @@ export function generateInvoicePdfBuffer(
     // =========================================================================
     // TOP HEADER & PARTNER BLOCKS (Per Template Layout Style)
     // =========================================================================
-    let afterPartnerY = 0;
+    let afterPartnerY: number;
 
     if (palette.style === 'CLASSIC_LEDGER') {
       // Classic Indian CA Statutory Boxed Ledger Header
@@ -398,7 +279,7 @@ export function generateInvoicePdfBuffer(
         .fontSize(7.8)
         .fillColor('#334155')
         .text(
-          `State: ${invoice.client_state_name} (${invoice.client_state_code})   |   GSTIN: ${invoice.client_gstin || 'Unregistered'}   |   PAN: ${invoice.client_pan || '-'}`,
+          `State: ${invoice.client_state_name} (${invoice.client_state_code})   |   ${clientTaxIdLine}`,
           left + 9,
           doc.y + 3,
           { width: leftW - 18 }
@@ -451,29 +332,29 @@ export function generateInvoicePdfBuffer(
           width: 190,
           align: 'right',
         });
-      doc
-        .font('Helvetica')
-        .fontSize(8.2)
-        .fillColor('#475569')
-        .text(`Status: ${String(invoice.status).replace(/_/g, ' ')}`, rightEdge - 190, headerY + 39, {
-          width: 190,
-          align: 'right',
-        });
+      if (showStatus) {
+        doc
+          .font('Helvetica')
+          .fontSize(8.2)
+          .fillColor('#475569')
+          .text(`Status: ${statusText}`, rightEdge - 190, headerY + 39, {
+            width: 190,
+            align: 'right',
+          });
+      }
 
       // Soft Mint Metadata Strip
-      const stripY = Math.max(leftBottomY, headerY + 56) + 10;
+      const stripY = Math.max(leftBottomY, headerY + (showStatus ? 56 : 44)) + 10;
       doc.roundedRect(left, stripY, pageWidth, 34, 4).fillAndStroke(palette.softFill, palette.softBorder);
+      const minimalPeriod =
+        billingPeriodText ||
+        (invoice.duration_months
+          ? `${invoice.duration_months} Month${Number(invoice.duration_months) === 1 ? '' : 's'}`
+          : '');
       const stripItems: Array<[string, string]> = [
         ['INVOICE DATE', String(invoice.invoice_date)],
         ['DUE DATE', String(invoice.due_date || 'On Receipt')],
-        ['FINANCIAL YEAR', String(invoice.financial_year)],
-        [
-          'BILLING PERIOD',
-          String(
-            invoice.billing_period_label ||
-              (invoice.duration_months ? `${invoice.duration_months} Month(s)` : 'Standard')
-          ),
-        ],
+        ...(minimalPeriod ? ([['BILLING PERIOD', String(minimalPeriod)]] as Array<[string, string]>) : []),
       ];
       const cellW = pageWidth / stripItems.length;
       stripItems.forEach(([lbl, val], idx) => {
@@ -508,7 +389,7 @@ export function generateInvoicePdfBuffer(
         .fontSize(8)
         .fillColor('#334155')
         .text(
-          `State: ${invoice.client_state_name} (${invoice.client_state_code}) • GSTIN: ${invoice.client_gstin || 'Unregistered'} • PAN: ${invoice.client_pan || '-'}`,
+          `State: ${invoice.client_state_name} (${invoice.client_state_code}) • ${clientTaxIdLine.replace(/\s+\|\s+/g, ' • ')}`,
           left,
           doc.y + 3,
           { width: colW }
@@ -643,12 +524,7 @@ export function generateInvoicePdfBuffer(
         .font('Helvetica-Bold')
         .fontSize(8)
         .fillColor('#1e293b')
-        .text(
-          `GSTIN: ${invoice.client_gstin || 'Unregistered'}   |   PAN: ${invoice.client_pan || '-'}`,
-          left + 10,
-          doc.y + 2,
-          { width: cardW - 20 }
-        );
+        .text(clientTaxIdLine, left + 10, doc.y + 2, { width: cardW - 20 });
 
       // Right Card: SUPPLY & COMPLIANCE DETAILS
       doc.roundedRect(rightCardX, partnerY, cardW, cardH, 4).fillAndStroke('#ffffff', palette.border);

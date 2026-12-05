@@ -78,7 +78,7 @@ export function listBackups(ctx: DbContext): BackupEntryDTO[] {
 
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
-    let names: string[] = [];
+    let names: string[];
     try {
       names = fs.readdirSync(dir);
     } catch {
