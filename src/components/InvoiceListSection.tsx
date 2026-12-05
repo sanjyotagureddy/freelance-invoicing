@@ -193,7 +193,7 @@ export const InvoiceListSection: React.FC<Props> = ({
   const totals = useMemo(
     () =>
       invoices
-        .filter((i) => i.status !== 'CANCELLED')
+        .filter((i) => i.status !== 'CANCELLED' && i.status !== 'DRAFT')
         .reduce(
           (acc, i) => ({
             gross: acc.gross + i.gross_invoice_amount_paise,
@@ -447,7 +447,9 @@ export const InvoiceListSection: React.FC<Props> = ({
                             {formatStatusLabel(inv.status)}
                           </Badge>
                           <div className="flex items-center gap-1 whitespace-nowrap">
-                            {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && (
+                            {inv.status !== 'PAID' &&
+                              inv.status !== 'CANCELLED' &&
+                              inv.status !== 'DRAFT' && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -645,7 +647,7 @@ export const InvoiceListSection: React.FC<Props> = ({
                 onModifyInvoice(id);
               }}
             >
-              Modify / Revise
+              {actionMenu.inv.status === 'DRAFT' ? 'Edit / Issue Draft' : 'Modify / Revise'}
             </button>
           )}
         </div>

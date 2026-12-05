@@ -663,39 +663,72 @@ export const InvoicesTab: React.FC<Props> = ({
     }
   };
 
-  const createInvoice = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitInvoice = async (targetStatus: 'DRAFT' | 'ISSUED') => {
     setMsg(null);
     setBusyCreate(true);
     try {
       if (editingInvoice) {
-        const nextRev = editingInvoice.revision_number + 1;
-        await apiRequest(`/businesses/${businessId}/invoices/${editingInvoice.id}`, {
-          method: 'PUT',
+        const isEditingDraft = editingInvoice.status === 'DRAFT';
+        if (isEditingDraft) {
+          const res = await apiRequest<{ invoice: any }>(
+            `/businesses/${businessId}/invoices/${editingInvoice.id}`,
+            {
+              method: 'PUT',
+              body: JSON.stringify({
+                ...buildPayload(),
+                status: targetStatus,
+              }),
+            }
+          );
+          setShowBuilder(false);
+          setEditingInvoice(null);
+          setRevisionReason('');
+          setPreview(null);
+          setMsg({
+            type: 'success',
+            text:
+              targetStatus === 'ISSUED'
+                ? `Issued invoice ${res.invoice.invoice_number} and updated GST/TDS ledgers.`
+                : `Saved draft changes for ${res.invoice.invoice_number}.`,
+          });
+        } else {
+          const nextRev = editingInvoice.revision_number + 1;
+          await apiRequest(`/businesses/${businessId}/invoices/${editingInvoice.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              ...buildPayload(),
+              status: 'ISSUED',
+              revisionReason: revisionReason.trim() || `Modified invoice (Rev ${nextRev})`,
+            }),
+          });
+          setShowBuilder(false);
+          setEditingInvoice(null);
+          setRevisionReason('');
+          setPreview(null);
+          setMsg({
+            type: 'success',
+            text: `Saved Revision Rev ${nextRev} for ${editingInvoice.invoice_number} and updated GST/TDS ledgers.`,
+          });
+        }
+      } else {
+        const res = await apiRequest<{ invoice: any }>(`/businesses/${businessId}/invoices`, {
+          method: 'POST',
           body: JSON.stringify({
             ...buildPayload(),
-            status: editingInvoice.status === 'DRAFT' ? 'DRAFT' : 'ISSUED',
-            revisionReason: revisionReason.trim() || `Modified invoice (Rev ${nextRev})`,
+            status: targetStatus,
           }),
-        });
-        setShowBuilder(false);
-        setEditingInvoice(null);
-        setRevisionReason('');
-        setPreview(null);
-        setMsg({
-          type: 'success',
-          text: `Saved Revision Rev ${nextRev} for ${editingInvoice.invoice_number} and updated GST/TDS ledgers.`,
-        });
-      } else {
-        await apiRequest(`/businesses/${businessId}/invoices`, {
-          method: 'POST',
-          body: JSON.stringify(buildPayload()),
         });
         setShowBuilder(false);
         setPreview(null);
         setNotes('');
         setDigitallySign(false);
-        setMsg({ type: 'success', text: 'Invoice created and GST/TDS ledgers updated.' });
+        setMsg({
+          type: 'success',
+          text:
+            targetStatus === 'DRAFT'
+              ? `Saved as draft (${res.invoice.invoice_number}). Issue it later with zero revision.`
+              : `Issued invoice ${res.invoice.invoice_number} and updated GST/TDS ledgers.`,
+        });
       }
       await loadInvoices();
       onRefresh();
@@ -704,6 +737,11 @@ export const InvoicesTab: React.FC<Props> = ({
     } finally {
       setBusyCreate(false);
     }
+  };
+
+  const createInvoice = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitInvoice('ISSUED');
   };
 
   const openPaymentModal = (inv: InvoiceSummaryRow) => {
@@ -750,13 +788,17 @@ export const InvoicesTab: React.FC<Props> = ({
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
                 {editingInvoice
-                  ? `Modify Invoice ${editingInvoice.invoice_number} (Creates Rev ${editingInvoice.revision_number + 1})`
+                  ? editingInvoice.status === 'DRAFT'
+                    ? `Edit Draft ${editingInvoice.invoice_number}`
+                    : `Modify Invoice ${editingInvoice.invoice_number} (Creates Rev ${editingInvoice.revision_number + 1})`
                   : 'New Tax Invoice'}
               </h1>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 {editingInvoice
-                  ? 'Prior revision is archived automatically in revision history; cancelled invoices cannot be modified.'
-                  : 'Configure billing duration, GST place-of-supply, line items, and TDS settings'}
+                  ? editingInvoice.status === 'DRAFT'
+                    ? 'Drafts do not consume an invoice sequence number or create revisions until issued.'
+                    : 'Prior revision is archived automatically in revision history; cancelled invoices cannot be modified.'
+                  : 'Configure billing duration, GST place-of-supply, line items, and save as draft or issue'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -790,11 +832,11 @@ export const InvoicesTab: React.FC<Props> = ({
             className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start"
           >
             {/* Left 8 Columns: Structured Sections */}
-            <div className="xl:col-span-8 space-y-6">
-              {/* Section 1: Client, Schedule & Billing Period */}
+            <div className="xl:col-span-8 space-y-5">
+              {/* Section 1: Compact Client, Dates & Billing Period */}
               <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="flex items-center gap-2 text-base">
+                <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-2.5">
+                  <CardTitle className="flex items-center gap-2 text-sm font-semibold">
                     <CalendarBlank
                       className="h-4 w-4 text-[var(--accent-primary)]"
                       weight="duotone"
@@ -802,16 +844,22 @@ export const InvoicesTab: React.FC<Props> = ({
                     />
                     <span>1. Client, Dates &amp; Billing Period</span>
                   </CardTitle>
-                  <CardDescription>
-                    Select the recipient client, invoice date, place of supply, and billing duration in months
-                  </CardDescription>
+                  {resolvedPeriod.label && (
+                    <Badge variant="info">
+                      {resolvedPeriod.label}
+                      {resolvedPeriod.from && resolvedPeriod.to
+                        ? ` • ${resolvedPeriod.from} to ${resolvedPeriod.to}`
+                        : ''}
+                    </Badge>
+                  )}
                 </CardHeader>
-                <CardContent className="space-y-5">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <Label htmlFor="inv-client">Client</Label>
+                <CardContent className="pt-0 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="md:col-span-7">
+                      <Label htmlFor="inv-client" className="text-[11px] mb-1">Client</Label>
                       <Select
                         id="inv-client"
+                        className="h-8 py-1 text-xs"
                         value={clientId}
                         onChange={(e) => handleClientChange(e.target.value)}
                         required
@@ -826,10 +874,11 @@ export const InvoicesTab: React.FC<Props> = ({
                           ))}
                       </Select>
                     </div>
-                    <div>
-                      <Label htmlFor="inv-pos">Place of Supply (GST State)</Label>
+                    <div className="md:col-span-5">
+                      <Label htmlFor="inv-pos" className="text-[11px] mb-1">Place of Supply (GST State)</Label>
                       <Select
                         id="inv-pos"
+                        className="h-8 py-1 text-xs"
                         value={posStateCode}
                         onChange={(e) => setPosStateCode(e.target.value)}
                       >
@@ -842,163 +891,123 @@ export const InvoicesTab: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <Label htmlFor="inv-date">Invoice Date</Label>
+                  <div className="flex flex-wrap items-end gap-2.5">
+                    <div className="w-36">
+                      <Label htmlFor="inv-date" className="text-[11px] mb-1">Invoice Date</Label>
                       <Input
                         id="inv-date"
                         type="date"
+                        className="h-8 py-1 text-xs"
                         value={invoiceDate}
                         onChange={(e) => setInvoiceDate(e.target.value)}
                         required
                       />
                     </div>
-                    <div>
-                      <Label htmlFor="inv-due-date">Payment Due Date (Optional)</Label>
+                    <div className="w-36">
+                      <Label htmlFor="inv-due-date" className="text-[11px] mb-1">Due Date (Opt.)</Label>
                       <Input
                         id="inv-due-date"
                         type="date"
+                        className="h-8 py-1 text-xs"
                         value={dueDate}
                         onChange={(e) => setDueDate(e.target.value)}
                       />
                     </div>
-                  </div>
-
-                  {/* Single Clean Billing Duration & Period Box */}
-                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-4 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                        Billing Duration &amp; Period
-                      </span>
-                      {resolvedPeriod.label && (
-                        <Badge variant="info">
-                          {resolvedPeriod.label}
-                          {resolvedPeriod.from && resolvedPeriod.to
-                            ? ` • ${resolvedPeriod.from} to ${resolvedPeriod.to}`
-                            : ''}
-                        </Badge>
-                      )}
+                    <div className="w-40">
+                      <Label htmlFor="inv-dur-mode" className="text-[11px] mb-1">Billing Period</Label>
+                      <Select
+                        id="inv-dur-mode"
+                        className="h-8 py-1 text-xs"
+                        value={durationMode}
+                        onChange={(e) =>
+                          setDurationMode(e.target.value as 'MONTHS' | 'CUSTOM_DATES' | 'ONE_TIME')
+                        }
+                      >
+                        <option value="MONTHS">Monthly / Months</option>
+                        <option value="CUSTOM_DATES">Custom Dates</option>
+                        <option value="ONE_TIME">One-Time / Milestone</option>
+                      </Select>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <Label htmlFor="inv-dur-mode">Duration Type</Label>
-                        <Select
-                          id="inv-dur-mode"
-                          value={durationMode}
-                          onChange={(e) =>
-                            setDurationMode(e.target.value as 'MONTHS' | 'CUSTOM_DATES' | 'ONE_TIME')
-                          }
-                        >
-                          <option value="MONTHS">Monthly / Fixed Months</option>
-                          <option value="CUSTOM_DATES">Custom Date Range</option>
-                          <option value="ONE_TIME">One-Time / Milestone</option>
-                        </Select>
-                      </div>
-
-                      {durationMode === 'MONTHS' && (
-                        <div>
-                          <Label htmlFor="inv-start-month">Start Month</Label>
+                    {durationMode === 'MONTHS' && (
+                      <>
+                        <div className="w-40">
+                          <Label htmlFor="inv-start-month" className="text-[11px] mb-1">Start Month</Label>
                           <Input
                             id="inv-start-month"
                             type="month"
+                            className="h-8 py-1 text-xs"
                             value={startMonth}
                             onChange={(e) => setStartMonth(e.target.value)}
                             required
                           />
                         </div>
-                      )}
-                    </div>
-
-                    {durationMode === 'MONTHS' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-                        <div>
-                          <Label htmlFor="inv-dur-months">Duration Preset</Label>
-                          <Select
-                            id="inv-dur-months"
-                            value={
-                              ['1', '2', '3', '6', '12'].includes(durationMonths)
-                                ? durationMonths
-                                : 'CUSTOM'
-                            }
-                            onChange={(e) => {
-                              if (e.target.value !== 'CUSTOM') {
-                                setDurationMonths(e.target.value);
-                              }
-                            }}
-                          >
-                            <option value="1">1 Month</option>
-                            <option value="2">2 Months</option>
-                            <option value="3">3 Months (Quarter)</option>
-                            <option value="6">6 Months (Half-Year)</option>
-                            <option value="12">12 Months (Annual)</option>
-                            <option value="CUSTOM">Other Months...</option>
-                          </Select>
-                        </div>
-                        <div>
-                          <Label htmlFor="inv-months-num">Exact Months (1–60)</Label>
+                        <div className="w-20">
+                          <Label htmlFor="inv-months-num" className="text-[11px] mb-1">Months</Label>
                           <Input
                             id="inv-months-num"
                             type="number"
                             min={1}
                             max={60}
+                            className="h-8 py-1 text-xs"
                             value={durationMonths}
                             onChange={(e) => setDurationMonths(e.target.value)}
                           />
                         </div>
-                        <div>
-                          {computedDurationMonths > 1 && (
-                            <Button
-                              size="md"
-                              variant="outline"
-                              className="w-full"
-                              title="Set all line item quantities to match selected months"
-                              onClick={() =>
-                                setLines((prev) =>
-                                  prev.map((l) => ({ ...l, qty: String(computedDurationMonths) }))
-                                )
-                              }
-                            >
-                              Sync Qty to {computedDurationMonths} Months
-                            </Button>
-                          )}
-                        </div>
-                      </div>
+                        {computedDurationMonths > 1 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs"
+                            title="Set all line item quantities to match selected months"
+                            onClick={() =>
+                              setLines((prev) =>
+                                prev.map((l) => ({ ...l, qty: String(computedDurationMonths) }))
+                              )
+                            }
+                          >
+                            Sync Qty ({computedDurationMonths}m)
+                          </Button>
+                        )}
+                      </>
                     )}
 
                     {durationMode === 'CUSTOM_DATES' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                          <Label htmlFor="inv-period-from">Period From</Label>
+                      <>
+                        <div className="w-36">
+                          <Label htmlFor="inv-period-from" className="text-[11px] mb-1">Period From</Label>
                           <Input
                             id="inv-period-from"
                             type="date"
+                            className="h-8 py-1 text-xs"
                             value={customFromDate}
                             onChange={(e) => setCustomFromDate(e.target.value)}
                           />
                         </div>
-                        <div>
-                          <Label htmlFor="inv-period-to">Period To</Label>
+                        <div className="w-36">
+                          <Label htmlFor="inv-period-to" className="text-[11px] mb-1">Period To</Label>
                           <Input
                             id="inv-period-to"
                             type="date"
+                            className="h-8 py-1 text-xs"
                             value={customToDate}
                             onChange={(e) => setCustomToDate(e.target.value)}
                           />
                         </div>
-                      </div>
+                      </>
                     )}
                   </div>
                 </CardContent>
               </Card>
 
-              {/* Section 2: Pricing, Remittance & Line Items */}
+              {/* Section 2: Highlighted Line Items Card */}
               <Card>
                 <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-3">
                   <div>
-                    <CardTitle className="text-base">2. Line Items, Pricing &amp; Bank Details</CardTitle>
+                    <CardTitle className="text-base">2. Invoice Line Items ({lines.length})</CardTitle>
                     <CardDescription>
-                      Add services or custom charges; quantities and unit prices support exact paise
+                      Add consulting services or reimbursable expenses; quantities and prices support exact paise
                     </CardDescription>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1008,7 +1017,7 @@ export const InvoicesTab: React.FC<Props> = ({
                     </Button>
                     <Button
                       size="sm"
-                      variant="outline"
+                      variant="primary"
                       onClick={() =>
                         setLines((prev) => [
                           ...prev,
@@ -1032,106 +1041,34 @@ export const InvoicesTab: React.FC<Props> = ({
                     </Button>
                   </div>
                 </CardHeader>
-                <CardContent className="space-y-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <Label htmlFor="inv-bank">Receiving Bank Account (for PDF)</Label>
-                      <Select
-                        id="inv-bank"
-                        value={bankAccountId}
-                        onChange={(e) => setBankAccountId(e.target.value)}
-                      >
-                        <option value="">Client Preferred / Default</option>
-                        {bankAccounts
-                          .filter((b) => b.is_active === 1)
-                          .map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.bank_name} ({b.masked_account_number})
-                            </option>
-                          ))}
-                      </Select>
-                    </div>
-                    <div>
-                      <Label htmlFor="inv-template">Invoice PDF Template</Label>
-                      <Select
-                        id="inv-template"
-                        value={templateId}
-                        onChange={(e) => setTemplateId(e.target.value)}
-                      >
-                        <option value="">
-                          Business Default (
-                          {templates.find((t) => t.is_default === 1)?.name || 'Executive Clean'})
-                        </option>
-                        {templates.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                            {t.is_default === 1 ? ' (Default)' : ''}
-                          </option>
-                        ))}
-                      </Select>
-                    </div>
-                  </div>
+                <CardContent className="space-y-4">
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <Label htmlFor="inv-pricing">Pricing Mode</Label>
-                      <Select
-                        id="inv-pricing"
-                        value={pricingMode}
-                        onChange={(e) => setPricingMode(e.target.value as PricingMode)}
-                      >
-                        <option value="EXCLUSIVE">Exclusive GST</option>
-                        <option value="INCLUSIVE">Inclusive GST</option>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label htmlFor="inv-rounding">Rounding Rule</Label>
-                      <Select
-                        id="inv-rounding"
-                        value={roundingMode}
-                        onChange={(e) => setRoundingMode(e.target.value as RoundingMode)}
-                      >
-                        <option value="NEAREST_RUPEE">Nearest Rupee (₹)</option>
-                        <option value="UP_RUPEE">Round Up Rupee (₹)</option>
-                        <option value="DOWN_RUPEE">Round Down Rupee (₹)</option>
-                        <option value="NONE">Exact Paise (No Rounding)</option>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label htmlFor="inv-discount-type">Invoice-Level Discount</Label>
-                      <div className="flex gap-2">
-                        <Select
-                          id="inv-discount-type"
-                          value={discountType}
-                          onChange={(e) => setDiscountType(e.target.value as DiscountType)}
-                        >
-                          <option value="NONE">None</option>
-                          <option value="PERCENTAGE">% Off</option>
-                          <option value="FIXED">Fixed ₹</option>
-                        </Select>
-                        {discountType !== 'NONE' && (
-                          <Input
-                            aria-label="Discount Value"
-                            value={discountInput}
-                            onChange={(e) => setDiscountInput(e.target.value)}
-                            placeholder={discountType === 'PERCENTAGE' ? '10' : '1000'}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Spacious 2-Row Line Item Cards */}
-                  <div className="space-y-3">
+                  {/* Spacious Separated Line Item Cards */}
+                  <div className="space-y-4">
                     {lines.map((line, idx) => (
                       <div
                         key={idx}
-                        className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 p-4 space-y-3"
+                        className={`rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-sm overflow-hidden border-l-4 ${
+                          line.itemKind === 'EXPENSE'
+                            ? 'border-l-amber-500'
+                            : 'border-l-[var(--accent-primary)]'
+                        }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                            Line Item #{idx + 1}
-                          </span>
+                        <div
+                          className={`flex items-center justify-between gap-2 px-4 py-2.5 border-b ${
+                            line.itemKind === 'EXPENSE'
+                              ? 'bg-amber-50 border-amber-200 dark:bg-amber-950/35 dark:border-amber-900/60'
+                              : 'bg-blue-50 border-blue-200 dark:bg-blue-950/35 dark:border-blue-900/60'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-[var(--text-primary)]">
+                              Line Item #{idx + 1}
+                            </span>
+                            <Badge variant={line.itemKind === 'EXPENSE' ? 'amber' : 'info'}>
+                              {line.itemKind === 'EXPENSE' ? 'Expense' : 'Service'}
+                            </Badge>
+                          </div>
                           {lines.length > 1 && (
                             <Button
                               size="sm"
@@ -1143,6 +1080,7 @@ export const InvoicesTab: React.FC<Props> = ({
                             </Button>
                           )}
                         </div>
+                        <div className="p-4 space-y-3.5">
 
                         <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
                           <div className="md:col-span-4">
@@ -1302,7 +1240,7 @@ export const InvoicesTab: React.FC<Props> = ({
 
                         {/* Item Date & Repeatable Sub-items List (Expenses Only) */}
                         {line.itemKind === 'EXPENSE' && (
-                          <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/70 p-3 space-y-2.5">
+                          <div className="rounded-lg border border-amber-200 dark:border-amber-900/50 bg-[var(--bg-surface)] p-3 space-y-2.5">
                             <div className="flex flex-wrap items-center justify-between gap-3">
                               <div className="flex flex-wrap items-center gap-2">
                                 <Label htmlFor={`l-date-${idx}`} className="mb-0 text-[11px]">
@@ -1566,13 +1504,128 @@ export const InvoicesTab: React.FC<Props> = ({
                             </Select>
                           </div>
                         </div>
+                        </div>
                       </div>
                     ))}
                   </div>
                 </CardContent>
               </Card>
 
-              {/* Section 3: Audited Tax Overrides */}
+              {/* Section 3: Bank Account, Template & Pricing Options */}
+              <Card>
+                <CardHeader className="pb-2.5">
+                  <CardTitle className="text-sm font-semibold">
+                    3. Receiving Bank, PDF Template &amp; Pricing Options
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="pt-0 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <Label htmlFor="inv-bank" className="text-[11px] mb-1">
+                        Receiving Bank Account (for PDF)
+                      </Label>
+                      <Select
+                        id="inv-bank"
+                        className="h-8 py-1 text-xs"
+                        value={bankAccountId}
+                        onChange={(e) => setBankAccountId(e.target.value)}
+                      >
+                        <option value="">Client Preferred / Default</option>
+                        {bankAccounts
+                          .filter((b) => b.is_active === 1)
+                          .map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.bank_name} ({b.masked_account_number})
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-template" className="text-[11px] mb-1">
+                        Invoice PDF Template
+                      </Label>
+                      <Select
+                        id="inv-template"
+                        className="h-8 py-1 text-xs"
+                        value={templateId}
+                        onChange={(e) => setTemplateId(e.target.value)}
+                      >
+                        <option value="">
+                          Business Default (
+                          {templates.find((t) => t.is_default === 1)?.name || 'Executive Clean'})
+                        </option>
+                        {templates.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                            {t.is_default === 1 ? ' (Default)' : ''}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <Label htmlFor="inv-pricing" className="text-[11px] mb-1">
+                        Pricing Mode
+                      </Label>
+                      <Select
+                        id="inv-pricing"
+                        className="h-8 py-1 text-xs"
+                        value={pricingMode}
+                        onChange={(e) => setPricingMode(e.target.value as PricingMode)}
+                      >
+                        <option value="EXCLUSIVE">Exclusive GST</option>
+                        <option value="INCLUSIVE">Inclusive GST</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-rounding" className="text-[11px] mb-1">
+                        Rounding Rule
+                      </Label>
+                      <Select
+                        id="inv-rounding"
+                        className="h-8 py-1 text-xs"
+                        value={roundingMode}
+                        onChange={(e) => setRoundingMode(e.target.value as RoundingMode)}
+                      >
+                        <option value="NEAREST_RUPEE">Nearest Rupee (₹)</option>
+                        <option value="UP_RUPEE">Round Up Rupee (₹)</option>
+                        <option value="DOWN_RUPEE">Round Down Rupee (₹)</option>
+                        <option value="NONE">Exact Paise (No Rounding)</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor="inv-discount-type" className="text-[11px] mb-1">
+                        Invoice-Level Discount
+                      </Label>
+                      <div className="flex gap-2">
+                        <Select
+                          id="inv-discount-type"
+                          className="h-8 py-1 text-xs"
+                          value={discountType}
+                          onChange={(e) => setDiscountType(e.target.value as DiscountType)}
+                        >
+                          <option value="NONE">None</option>
+                          <option value="PERCENTAGE">% Off</option>
+                          <option value="FIXED">Fixed ₹</option>
+                        </Select>
+                        {discountType !== 'NONE' && (
+                          <Input
+                            aria-label="Discount Value"
+                            className="h-8 py-1 text-xs"
+                            value={discountInput}
+                            onChange={(e) => setDiscountInput(e.target.value)}
+                            placeholder={discountType === 'PERCENTAGE' ? '10' : '1000'}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Section 4: Audited Tax Overrides */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <Card className="p-5 space-y-3.5">
                   <div>
@@ -1843,7 +1896,7 @@ export const InvoicesTab: React.FC<Props> = ({
                 )}
 
                 <div className="flex flex-col gap-2.5 pt-2">
-                  {editingInvoice && (
+                  {editingInvoice && editingInvoice.status !== 'DRAFT' && (
                     <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 dark:bg-amber-950/20 p-2.5 space-y-1.5">
                       <Label htmlFor="rev-reason" className="text-[11px] font-semibold">
                         Revision Reason (for Rev {editingInvoice.revision_number + 1}) *
@@ -1892,13 +1945,35 @@ export const InvoicesTab: React.FC<Props> = ({
                     />
                     <span>
                       <strong className="text-[var(--text-primary)]">
-                        {editingInvoice
+                        {editingInvoice && editingInvoice.status !== 'DRAFT'
                           ? `Digitally sign Rev ${editingInvoice.revision_number + 1} by Tenant`
                           : 'Digitally sign by Tenant upon issue'}
                       </strong>{' '}
                       (Ed25519 key seal)
                     </span>
                   </label>
+                  {(!editingInvoice || editingInvoice.status === 'DRAFT') && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-full"
+                      disabled={busyCreate || !clientId}
+                      onClick={(e) => {
+                        const form = e.currentTarget.form;
+                        if (form && !form.reportValidity()) return;
+                        void submitInvoice('DRAFT');
+                      }}
+                    >
+                      <PencilSimple className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {busyCreate
+                          ? 'Saving Draft...'
+                          : editingInvoice
+                            ? 'Save Draft Changes'
+                            : 'Save as Draft'}
+                      </span>
+                    </Button>
+                  )}
                   <Button
                     type="submit"
                     variant="primary"
@@ -1912,11 +1987,13 @@ export const InvoicesTab: React.FC<Props> = ({
                     )}
                     <span>
                       {busyCreate
-                        ? editingInvoice
+                        ? editingInvoice && editingInvoice.status !== 'DRAFT'
                           ? 'Saving Revision...'
-                          : 'Creating...'
+                          : 'Issuing...'
                         : editingInvoice
-                          ? `Save Revision (Rev ${editingInvoice.revision_number + 1})`
+                          ? editingInvoice.status === 'DRAFT'
+                            ? 'Issue Invoice Now'
+                            : `Save Revision (Rev ${editingInvoice.revision_number + 1})`
                           : 'Create & Issue Invoice'}
                     </span>
                   </Button>

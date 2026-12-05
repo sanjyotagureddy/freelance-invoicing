@@ -355,6 +355,11 @@ function runMigrations(db: DatabaseSync): void {
   if (!userColNames.has('must_change_password')) {
     db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
   }
+  if (!userColNames.has('access_scope')) {
+    db.exec(
+      "ALTER TABLE users ADD COLUMN access_scope TEXT NOT NULL DEFAULT 'SELECTED'"
+    );
+  }
 
   // One-time migration for fail-closed business access: preserve existing non-admin operators
   // who had zero rows under the previous open default so upgrades never lock them out.

@@ -653,7 +653,7 @@ export function calculateInvoiceFinancials(
     .prepare(
       `SELECT COALESCE(SUM(taxable_value_paise), 0) AS total_base
        FROM invoices
-       WHERE business_id = ? AND client_id = ? AND financial_year = ? AND status != 'CANCELLED'
+       WHERE business_id = ? AND client_id = ? AND financial_year = ? AND status NOT IN ('CANCELLED', 'DRAFT')
          AND (? IS NULL OR id != ?)`
     )
     .get(

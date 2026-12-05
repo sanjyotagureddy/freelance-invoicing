@@ -560,7 +560,7 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       const fy = req.query.financialYear as string | undefined;
       const status = req.query.status as string | undefined;
 
-      const clauses = ['t.business_id = ?', "i.status != 'CANCELLED'"];
+      const clauses = ['t.business_id = ?', "i.status NOT IN ('CANCELLED', 'DRAFT')"];
       const params: (string | number)[] = [businessId];
       if (fy) {
         clauses.push('t.financial_year = ?');

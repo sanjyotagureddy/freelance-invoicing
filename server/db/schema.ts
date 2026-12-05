@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
   full_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'accountant' CHECK (role IN ('admin', 'accountant', 'viewer')),
+  access_scope TEXT NOT NULL DEFAULT 'SELECTED' CHECK (access_scope IN ('ALL', 'SELECTED')),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
   must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now')),

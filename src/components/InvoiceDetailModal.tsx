@@ -551,7 +551,9 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                   onClick={() => onModifyInvoice(detail.invoice.id)}
                 >
                   <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Modify / Revise</span>
+                  <span>
+                    {detail.invoice.status === 'DRAFT' ? 'Edit / Issue Draft' : 'Modify / Revise'}
+                  </span>
                 </Button>
               )}
             </>

@@ -248,16 +248,35 @@ export interface TdsCertificate {
 }
 
 export type UserRole = 'admin' | 'accountant' | 'viewer';
+export type UserAccessScope = 'ALL' | 'SELECTED';
 
 export interface UserDTO {
   id: number;
   username: string;
   fullName: string;
   role: UserRole;
+  accessScope: UserAccessScope;
   isActive: boolean;
   mustChangePassword: boolean;
   createdAt: string;
   lastLoginAt: string | null;
+  businessCount?: number;
+  passkeyCount?: number;
+}
+
+export interface BusinessSearchHitDTO {
+  id: number;
+  name: string;
+  legal_name: string;
+  state_name: string;
+  pan: string | null;
+  is_default: number;
+}
+
+export interface UserTenantAssignmentDTO {
+  businessId: number;
+  businessName: string;
+  role: UserRole | 'none';
 }
 
 export interface UserBusinessAccessDTO {

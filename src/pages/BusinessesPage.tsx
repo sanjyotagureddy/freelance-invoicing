@@ -287,8 +287,8 @@ export const BusinessesPage: React.FC<Props> = ({
               key={biz.id}
               className={`p-5 transition-all ${
                 isCurrent
-                  ? 'border-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]/30'
-                  : ''
+                  ? 'border-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]/30 shadow-sm'
+                  : 'border-[var(--border-strong)] hover:border-[var(--accent-primary)]/60'
               }`}
             >
               <div className="flex items-start justify-between gap-3">
@@ -324,6 +324,17 @@ export const BusinessesPage: React.FC<Props> = ({
                     <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">{biz.address}</div>
                   </div>
                 </div>
+                {!isCurrent && biz.is_active === 1 && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="shrink-0"
+                    onClick={() => void handleActivate(biz)}
+                  >
+                    <CheckCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Switch Workspace</span>
+                  </Button>
+                )}
               </div>
 
               <div className="grid grid-cols-4 gap-2 mt-4 pt-3 border-t border-[var(--border-default)] text-xs">
@@ -361,62 +372,72 @@ export const BusinessesPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 mt-4 pt-3 border-t border-[var(--border-default)]">
-                <div className="flex flex-wrap gap-2">
-                  {!isCurrent && biz.is_active === 1 && (
-                    <Button size="sm" variant="primary" onClick={() => void handleActivate(biz)}>
-                      <CheckCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Switch to Business</span>
-                    </Button>
-                  )}
-                  {isAdmin && (
-                    <Button size="sm" variant="outline" onClick={() => openModal(biz)}>
-                      <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Edit Tenant</span>
-                    </Button>
-                  )}
-                  {canWrite && (
-                    <Button size="sm" variant="outline" onClick={() => setServicesBiz(biz)}>
-                      <CurrencyInr className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Default Service Rates</span>
-                    </Button>
-                  )}
-                  {onNavigateTab && biz.is_active === 1 && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          if (!isCurrent) await handleActivate(biz);
-                          onNavigateTab('setup');
-                        }}
-                      >
-                        <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Manage Clients</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          if (!isCurrent) await handleActivate(biz);
-                          onNavigateTab('banking');
-                        }}
-                      >
-                        <Bank className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Bank Accounts</span>
-                      </Button>
-                    </>
-                  )}
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-[var(--border-default)]">
                 {isAdmin && (
-                  <div className="flex items-center gap-2">
-                    <Button size="sm" variant="outline" onClick={() => void openAccessModal(biz)}>
-                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full justify-center border-blue-200 dark:border-blue-800/70 hover:border-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/40"
+                    onClick={() => openModal(biz)}
+                  >
+                    <PencilSimple className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                    <span>Edit Tenant</span>
+                  </Button>
+                )}
+                {canWrite && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full justify-center border-emerald-200 dark:border-emerald-800/70 hover:border-emerald-400 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/40"
+                    onClick={() => setServicesBiz(biz)}
+                  >
+                    <CurrencyInr className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>Service Rates</span>
+                  </Button>
+                )}
+                {onNavigateTab && biz.is_active === 1 && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full justify-center border-indigo-200 dark:border-indigo-800/70 hover:border-indigo-400 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40"
+                      onClick={async () => {
+                        if (!isCurrent) await handleActivate(biz);
+                        onNavigateTab('setup');
+                      }}
+                    >
+                      <Users className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                      <span>Manage Clients</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full justify-center border-cyan-200 dark:border-cyan-800/70 hover:border-cyan-400 hover:bg-cyan-50/70 dark:hover:bg-cyan-950/40"
+                      onClick={async () => {
+                        if (!isCurrent) await handleActivate(biz);
+                        onNavigateTab('banking');
+                      }}
+                    >
+                      <Bank className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" aria-hidden="true" />
+                      <span>Bank Accounts</span>
+                    </Button>
+                  </>
+                )}
+                {isAdmin && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full justify-center border-violet-200 dark:border-violet-800/70 hover:border-violet-400 hover:bg-violet-50/70 dark:hover:bg-violet-950/40"
+                      onClick={() => void openAccessModal(biz)}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" aria-hidden="true" />
                       <span>User Access</span>
                     </Button>
                     <Button
                       size="sm"
                       variant="danger"
+                      className="w-full justify-center border-rose-300 dark:border-rose-800 hover:border-rose-400"
                       disabled={businesses.length <= 1}
                       title={
                         businesses.length <= 1
@@ -431,7 +452,7 @@ export const BusinessesPage: React.FC<Props> = ({
                       <Trash className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Delete</span>
                     </Button>
-                  </div>
+                  </>
                 )}
               </div>
             </Card>

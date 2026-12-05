@@ -454,6 +454,90 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     ).data.invoices.length;
     assert.equal(afterPreviewCount, beforePreviewCount);
 
+    // Draft lifecycle: create as DRAFT, update without revision, reject payment while DRAFT, issue without Rev 1
+    const draftRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-08-14',
+        status: 'DRAFT',
+        items: [
+          {
+            serviceId: consultantPreset.id,
+            itemKind: 'SERVICE',
+            description: 'Draft Advisory',
+            quantityMilli: 1000,
+            unitPricePaise: 1000000,
+          },
+        ],
+      },
+      token
+    );
+    assert.equal(draftRes.status, 201);
+    assert.equal(draftRes.data.invoice.status, 'DRAFT');
+    assert.ok(String(draftRes.data.invoice.invoice_number).startsWith('DRAFT-'));
+
+    const draftPayErr = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${draftRes.data.invoice.id}/payments`,
+      'POST',
+      { paymentDate: '2026-08-14', amountPaise: 500000, paymentMode: 'NEFT' },
+      token
+    );
+    assert.equal(draftPayErr.status, 400);
+
+    const draftUpdRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${draftRes.data.invoice.id}`,
+      'PUT',
+      {
+        clientId,
+        invoiceDate: '2026-08-14',
+        status: 'DRAFT',
+        items: [
+          {
+            serviceId: consultantPreset.id,
+            itemKind: 'SERVICE',
+            description: 'Updated Draft Advisory',
+            quantityMilli: 1000,
+            unitPricePaise: 1200000,
+          },
+        ],
+      },
+      token
+    );
+    assert.equal(draftUpdRes.status, 200);
+    assert.equal(draftUpdRes.data.invoice.status, 'DRAFT');
+    assert.equal(draftUpdRes.data.invoice.revision_number, 0);
+    assert.equal(draftUpdRes.data.revisions.length, 0);
+
+    const draftIssueRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${draftRes.data.invoice.id}`,
+      'PUT',
+      {
+        clientId,
+        invoiceDate: '2026-08-14',
+        status: 'ISSUED',
+        items: [
+          {
+            serviceId: consultantPreset.id,
+            itemKind: 'SERVICE',
+            description: 'Issued From Draft',
+            quantityMilli: 1000,
+            unitPricePaise: 1200000,
+          },
+        ],
+      },
+      token
+    );
+    assert.equal(draftIssueRes.status, 200);
+    assert.equal(draftIssueRes.data.invoice.status, 'ISSUED');
+    assert.equal(draftIssueRes.data.invoice.revision_number, 0);
+    assert.ok(String(draftIssueRes.data.invoice.invoice_number).startsWith('ALP-'));
+
     // Expense-only structured sub-items with per-item prices + SERVICE ignores subItems cleanly
     const travelInvRes = await jsonReq(
       srv.baseUrl,
@@ -782,6 +866,132 @@ test('User management, RBAC, and fail-closed per-tenant access control', async (
       adminToken
     );
     assert.equal(demoteLast.status, 400);
+
+    // Scalable tenant search (limit + total)
+    const searchLimitRes = await jsonReq(
+      srv.baseUrl,
+      '/businesses/search?q=&limit=1',
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(searchLimitRes.status, 200);
+    assert.equal(searchLimitRes.data.businesses.length, 1);
+    assert.ok(searchLimitRes.data.total >= 2);
+
+    // Edit user (full name, role, mustChangePassword), manage per-user tenant access, revoke sessions, and delete
+    const accId = accCreate.data.user.id;
+    assert.equal(accCreate.data.user.accessScope, 'SELECTED');
+
+    // Grant ALL-tenant access scope without per-tenant join rows
+    const grantAllRes = await jsonReq(
+      srv.baseUrl,
+      `/users/${accId}/access`,
+      'PUT',
+      { accessScope: 'ALL', assignments: [] },
+      adminToken
+    );
+    assert.equal(grantAllRes.status, 200);
+    assert.equal(grantAllRes.data.accessScope, 'ALL');
+
+    const accAllBusinesses = await jsonReq(srv.baseUrl, '/businesses', 'GET', undefined, accToken);
+    assert.equal(accAllBusinesses.status, 200);
+    assert.ok(accAllBusinesses.data.businesses.some((b: any) => b.id === b1Id));
+    assert.ok(accAllBusinesses.data.businesses.some((b: any) => b.id === b2Id));
+
+    const accEditRes = await jsonReq(
+      srv.baseUrl,
+      `/users/${accId}`,
+      'PUT',
+      { fullName: 'Senior Accountant', role: 'viewer', mustChangePassword: true },
+      adminToken
+    );
+    assert.equal(accEditRes.status, 200);
+    assert.equal(accEditRes.data.user.fullName, 'Senior Accountant');
+    assert.equal(accEditRes.data.user.role, 'viewer');
+    assert.equal(accEditRes.data.user.mustChangePassword, true);
+
+    // Toggle back to SELECTED with explicit b2Id assignment -> fail-closed on b1Id
+    const userAccessPut = await jsonReq(
+      srv.baseUrl,
+      `/users/${accId}/access`,
+      'PUT',
+      { accessScope: 'SELECTED', assignments: [{ businessId: b2Id, role: 'accountant' }] },
+      adminToken
+    );
+    assert.equal(userAccessPut.status, 200);
+    assert.equal(userAccessPut.data.accessScope, 'SELECTED');
+    assert.equal(userAccessPut.data.assignments.length, 1);
+    assert.equal(
+      userAccessPut.data.assignments.find((a: any) => a.businessId === b2Id)?.role,
+      'accountant'
+    );
+
+    const accSelectedBusinesses = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'GET',
+      undefined,
+      accToken
+    );
+    assert.equal(accSelectedBusinesses.status, 200);
+    assert.ok(!accSelectedBusinesses.data.businesses.some((b: any) => b.id === b1Id));
+    assert.ok(accSelectedBusinesses.data.businesses.some((b: any) => b.id === b2Id));
+
+    const revokeRes = await jsonReq(
+      srv.baseUrl,
+      `/users/${viewerId}/revoke-sessions`,
+      'POST',
+      {},
+      adminToken
+    );
+    assert.equal(revokeRes.status, 200);
+    assert.ok(revokeRes.data.revokedCount >= 1);
+    const revokedRead = await jsonReq(srv.baseUrl, '/businesses', 'GET', undefined, viewerToken);
+    assert.equal(revokedRead.status, 401);
+
+    const selfDeleteErr = await jsonReq(
+      srv.baseUrl,
+      `/users/${adminUser.id}`,
+      'DELETE',
+      undefined,
+      adminToken
+    );
+    assert.equal(selfDeleteErr.status, 400);
+
+    const deleteAccRes = await jsonReq(
+      srv.baseUrl,
+      `/users/${accId}`,
+      'DELETE',
+      undefined,
+      adminToken
+    );
+    assert.equal(deleteAccRes.status, 200);
+    assert.equal(deleteAccRes.data.ok, true);
+
+    // Paginated & searchable audit trail
+    const auditPage1 = await jsonReq(
+      srv.baseUrl,
+      '/audit-logs?page=1&pageSize=3',
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(auditPage1.status, 200);
+    assert.equal(auditPage1.data.page, 1);
+    assert.equal(auditPage1.data.pageSize, 3);
+    assert.ok(auditPage1.data.logs.length <= 3);
+    assert.ok(auditPage1.data.total >= 4);
+
+    const auditFiltered = await jsonReq(
+      srv.baseUrl,
+      '/audit-logs?page=1&pageSize=10&search=USER_DELETED',
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(auditFiltered.status, 200);
+    assert.ok(auditFiltered.data.logs.some((l: any) => l.action === 'USER_DELETED'));
   } finally {
     await srv.close();
   }
