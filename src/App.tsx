@@ -34,6 +34,7 @@ import {
   type TdsConfiguration,
   type TdsRule,
   type UserDTO,
+  type UpdateCheckResultDTO,
 } from '../shared/types';
 import {
   apiRequest,
@@ -134,6 +135,16 @@ function AppShell() {
   const [selectedBusinessId, setSelectedBusinessId] = useState<number | null>(null);
   const [settings, setSettings] = useState<AppSettingsDTO | null>(null);
   const [backupBannerDismissed, setBackupBannerDismissed] = useState(false);
+  const [updateBanner, setUpdateBanner] = useState<UpdateCheckResultDTO | null>(() => {
+    try {
+      const saved = window.localStorage.getItem('lekhyra_update_available');
+      if (!saved) return null;
+      const parsed = JSON.parse(saved) as UpdateCheckResultDTO;
+      return parsed.status === 'update_available' ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
 
   // Scoped state for selected business
   const [gstConfig, setGstConfig] = useState<GstConfiguration | null>(null);
@@ -174,6 +185,15 @@ function AppShell() {
       return next;
     });
   };
+
+  useEffect(() => {
+    const handleUpdateResult = (event: Event) => {
+      const detail = (event as CustomEvent<UpdateCheckResultDTO | null>).detail;
+      setUpdateBanner(detail?.status === 'update_available' ? detail : null);
+    };
+    window.addEventListener('lekhyra-update-result', handleUpdateResult);
+    return () => window.removeEventListener('lekhyra-update-result', handleUpdateResult);
+  }, []);
 
   const loadWorkspace = useCallback(async () => {
     const [bRes, sRes] = await Promise.allSettled([
@@ -660,7 +680,7 @@ function AppShell() {
           <div className="flex items-center gap-2.5">
             <Badge variant="success" className="hidden sm:inline-flex">
               <ShieldCheck className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
-              <span>100% Offline &bull; SQLite</span>
+              <span>Offline-First &bull; SQLite</span>
             </Badge>
 
             {activeTab !== 'invoices' && (
@@ -685,6 +705,45 @@ function AppShell() {
             </Button>
           </div>
         </header>
+
+        {updateBanner && (
+          <div className="bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800/70 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
+            <span>
+              <strong className="text-amber-700 dark:text-amber-300">Update Available:</strong>{' '}
+              Lekhyra v{updateBanner.latestVersion} is available. You are currently running v
+              {updateBanner.currentVersion}.
+            </span>
+            <div className="flex items-center gap-2">
+              {updateBanner.downloadUrl && (
+                <a
+                  href={updateBanner.downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center rounded-md border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-2.5 py-1.5 text-xs font-semibold text-white hover:brightness-95"
+                >
+                  Download Update
+                </a>
+              )}
+              <Button size="sm" variant="outline" onClick={() => setActiveTab('settings')}>
+                View Details
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setUpdateBanner(null);
+                  try {
+                    window.localStorage.removeItem('lekhyra_update_available');
+                  } catch {
+                    // ignore storage errors
+                  }
+                }}
+              >
+                Dismiss
+              </Button>
+            </div>
+          </div>
+        )}
 
         {/* Backup Folder Reminder Banner */}
         {user.role === 'admin' && !settings.backupFolderConfigured && !backupBannerDismissed && (

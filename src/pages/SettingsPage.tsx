@@ -106,6 +106,20 @@ export const SettingsPage: React.FC<Props> = ({
     try {
       const res = await apiRequest<{ update: UpdateCheckResultDTO }>('/updates/check');
       setUpdateResult(res.update);
+      try {
+        if (res.update.status === 'update_available') {
+          window.localStorage.setItem('lekhyra_update_available', JSON.stringify(res.update));
+        } else {
+          window.localStorage.removeItem('lekhyra_update_available');
+        }
+        window.dispatchEvent(
+          new CustomEvent('lekhyra-update-result', {
+            detail: res.update.status === 'update_available' ? res.update : null,
+          })
+        );
+      } catch {
+        // Update checks still work when browser storage is unavailable.
+      }
     } catch (err: any) {
       notify({
         type: 'error',

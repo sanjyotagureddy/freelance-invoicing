@@ -133,7 +133,7 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
         <div className="text-white space-y-5 p-2">
           <div className="inline-flex items-center gap-2 rounded-full bg-indigo-500/15 border border-indigo-400/30 px-3 py-1 text-xs font-medium text-indigo-200">
             <HardDrive className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
-            <span>100% Offline Local Windows Desktop</span>
+            <span>Offline-First Local Windows Desktop</span>
           </div>
 
           <div className="flex items-center gap-4">

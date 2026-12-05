@@ -11,6 +11,7 @@
 - **Local Privacy & Bank Encryption:** Runs 100% locally on SQLite with AES-256-GCM encrypted bank accounts sealed via Windows DPAPI (`safeStorage`) and master key rotation.
 - **Professional Vector PDFs:** 4 selectable light & Printer-Friendly (B&W) invoice layouts with Indian Rupees in words, Tenant & Client PAN/GSTIN, UPI QR codes, Authorized Signatory / Stamp boxes, and Tenant Ed25519 digital signature notices.
 - **Disaster Recovery:** Hot `VACUUM INTO` backups, integrity checks (`PRAGMA integrity_check`), pre-restore safety snapshots, and optional custom sync folders (e.g., OneDrive).
+- **Manual Update Checks:** Lekhyra never checks GitHub Releases automatically. An update check occurs only when you select **Check for Updates** in Settings & Users; if a newer release is found, a small update banner appears until dismissed.
 
 ## Licensing (Open-Source + Commercial)
 Lekhyra is **dual-licensed** by **Sanjyot Agureddy**:

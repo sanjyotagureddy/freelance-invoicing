@@ -3,11 +3,12 @@
 **Software:** Lekhyra (`v1.0.0`)  
 **Author:** Sanjyot Agureddy (https://github.com/sanjyotagureddy)
 
-## 1. 100% Offline, Local-First Architecture
+## 1. Offline-First, Local-First Architecture
 Lekhyra runs entirely on your local computer:
 - **Zero Telemetry & Zero Analytics:** Lekhyra does not collect usage telemetry, crash analytics, advertisements, or behavioral metrics.
 - **No Cloud Storage:** Your businesses, client lists, invoices, TDS records, bank account numbers, audit logs, and passwords are never transmitted to servers operated by the author.
 - **Local Network Loopback Only:** When running as a desktop app, the local API binds exclusively to loopback (`127.0.0.1`) on your machine.
+- **Manual Update Checks Only:** Lekhyra does not make automatic background internet calls to check for updates. The app contacts GitHub Releases only after you explicitly select **Settings & Users -> App Updates -> Check for Updates**. That check may send the app version and standard network metadata to GitHub, but it does not upload your local business or accounting data.
 
 ## 2. Where Your Data Lives
 - **Database:** Local SQLite database (`*.db`) stored in your application data directory (`%APPDATA%\Lekhyra\data\` on Windows or configured `DATA_DIR`).
