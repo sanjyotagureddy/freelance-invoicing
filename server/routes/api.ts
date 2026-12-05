@@ -348,6 +348,90 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
     }
   });
 
+  router.delete('/businesses/:businessId', requireAdmin, (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const oldBiz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as
+        | Record<string, any>
+        | undefined;
+      if (!oldBiz) {
+        return res.status(404).json({ error: `Business ${businessId} not found` });
+      }
+
+      const total = (
+        db.prepare('SELECT COUNT(*) AS cnt FROM businesses').get() as { cnt: number }
+      ).cnt;
+      if (total <= 1) {
+        return res
+          .status(400)
+          .json({ error: 'Cannot delete the last remaining business entity.' });
+      }
+
+      const reason =
+        typeof req.body?.reason === 'string' && req.body.reason.trim()
+          ? req.body.reason.trim()
+          : 'Tenant deleted via administrator console';
+
+      withTransaction(db, () => {
+        const childTables = [
+          'payments',
+          'tds_transactions',
+          'tds_certificates',
+          'invoice_tds_details',
+          'invoice_tax_details',
+          'invoice_items',
+          'invoices',
+          'clients',
+          'services',
+          'invoice_templates',
+          'bank_accounts',
+          'gst_configurations',
+          'gst_rates',
+          'tds_configurations',
+          'tds_rules',
+          'user_business_access',
+          'audit_logs',
+        ];
+        for (const table of childTables) {
+          db.prepare(`DELETE FROM ${table} WHERE business_id = ?`).run(businessId);
+        }
+        db.prepare('DELETE FROM businesses WHERE id = ?').run(businessId);
+
+        if (oldBiz.is_default === 1) {
+          const fallback = db
+            .prepare(
+              'SELECT id FROM businesses ORDER BY is_active DESC, id ASC LIMIT 1'
+            )
+            .get() as { id: number } | undefined;
+          if (fallback) {
+            db.prepare(
+              "UPDATE businesses SET is_default = 1, is_active = 1, updated_at = datetime('now') WHERE id = ?"
+            ).run(fallback.id);
+          }
+        }
+
+        logAudit(db, {
+          businessId: null,
+          entityType: 'business',
+          entityId: businessId,
+          action: 'DELETE',
+          changedBy: req.authUser!.username,
+          reason,
+          oldValues: {
+            name: oldBiz.name,
+            legal_name: oldBiz.legal_name,
+            state_code: oldBiz.state_code,
+          },
+        });
+      });
+
+      res.json({ deletedBusinessId: businessId });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   router.get('/businesses/:businessId/access', requireAdmin, (req, res) => {
     try {
       const businessId = parseId(req.params.businessId);

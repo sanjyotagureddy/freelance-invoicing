@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileText } from 'lucide-react';
+import { ChartBar, FileCsv, FilePdf } from '@phosphor-icons/react';
 import type { Client } from '../../shared/types';
 import { apiRequest, downloadAuthenticatedFile } from '../api';
+import { Alert } from './ui/alert';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
+import { EmptyState } from './ui/empty-state';
+import { Input, Label, Select } from './ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 
 interface ReportColumn {
   key: string;
@@ -109,161 +116,194 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
   };
 
   return (
-    <div>
+    <div className="space-y-5">
       {error && (
-        <div className="alert alert-error flex items-center justify-between gap-3">
-          <span>{error}</span>
-          <button type="button" className="btn btn-sm" onClick={() => void loadReport()}>
-            Retry
-          </button>
-        </div>
+        <Alert variant="danger" title="Report Load Issue" onRetry={() => void loadReport()}>
+          {error}
+        </Alert>
       )}
 
-      <div className="card">
-        <div className="card-header">
-          <h2 className="card-title">Tax, TDS &amp; Banking Reports</h2>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn btn-sm" onClick={() => void handleExport('csv')}>
-              <Download size={14} /> Export CSV
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => void handleExport('pdf')}
-            >
-              <FileText size={14} /> Export PDF
-            </button>
-          </div>
-        </div>
-
-        <div className="grid-4" style={{ marginBottom: 14 }}>
-          <div className="field">
-            <label>Report Type</label>
-            <select value={reportType} onChange={(e) => setReportType(e.target.value)}>
-              {REPORTS.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label>Financial Year</label>
-            <input
-              placeholder="e.g. 2026-27"
-              value={financialYear}
-              onChange={(e) => setFinancialYear(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label>From / To Date</label>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <ChartBar
+                className="h-4 w-4 text-[var(--accent-primary)]"
+                weight="duotone"
+                aria-hidden="true"
               />
-              <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
-            </div>
+              <span>Tax, TDS &amp; Banking Reports</span>
+            </CardTitle>
+            <CardDescription>Filter by Financial Year, Date Range, or Client and export offline</CardDescription>
           </div>
-          <div className="field">
-            <label>Client Filter</label>
-            <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
-              <option value="">All Clients</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => void handleExport('csv')}>
+              <FileCsv className="h-4 w-4 text-emerald-600" weight="duotone" aria-hidden="true" />
+              <span>Export CSV</span>
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => void handleExport('pdf')}>
+              <FilePdf className="h-4 w-4" aria-hidden="true" />
+              <span>Export PDF</span>
+            </Button>
           </div>
-        </div>
-
-        {report && (
-          <>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    {report.columns.map((c) => (
-                      <th key={c.key} className={c.align === 'right' ? 'num' : undefined}>
-                        {c.label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.rows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={report.columns.length}
-                        style={{ textAlign: 'center', color: 'var(--muted)', padding: 20 }}
-                      >
-                        No records found for selected filters.
-                      </td>
-                    </tr>
-                  ) : (
-                    report.rows.map((row, idx) => (
-                      <tr key={idx}>
-                        {report.columns.map((c) => (
-                          <td key={c.key} className={c.align === 'right' ? 'num' : undefined}>
-                            {row[c.key]}
-                          </td>
-                        ))}
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div>
+              <Label htmlFor="rep-type">Report Type</Label>
+              <Select
+                id="rep-type"
+                value={reportType}
+                onChange={(e) => setReportType(e.target.value)}
+              >
+                {REPORTS.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+              </Select>
             </div>
-
-            {Object.keys(report.totals).length > 0 && (
-              <div className="summary-box" style={{ marginTop: 14 }}>
-                <strong style={{ fontSize: '0.84rem' }}>Report Totals: </strong>
-                <span style={{ fontSize: '0.84rem', color: 'var(--muted)' }}>
-                  {Object.entries(report.totals)
-                    .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`)
-                    .join('  •  ')}
-                </span>
+            <div>
+              <Label htmlFor="rep-fy">Financial Year</Label>
+              <Input
+                id="rep-fy"
+                placeholder="e.g. 2026-27"
+                value={financialYear}
+                onChange={(e) => setFinancialYear(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="rep-from">From / To Date</Label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Input
+                  id="rep-from"
+                  type="date"
+                  aria-label="From Date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                />
+                <Input
+                  type="date"
+                  aria-label="To Date"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                />
               </div>
-            )}
-          </>
-        )}
-      </div>
+            </div>
+            <div>
+              <Label htmlFor="rep-client">Client Filter</Label>
+              <Select
+                id="rep-client"
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+              >
+                <option value="">All Clients</option>
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
 
-      <div className="card">
-        <div className="card-header">
-          <h2 className="card-title">Recent Audit History (Overrides, Config &amp; Reveal Logs)</h2>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
+          {report && (
+            <>
+              {report.rows.length === 0 ? (
+                <EmptyState
+                  icon={<ChartBar className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+                  title="No records found for selected filters"
+                  description="Adjust the Financial Year, date range, or client filter above."
+                />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <tr>
+                      {report.columns.map((c) => (
+                        <TableHead
+                          key={c.key}
+                          className={c.align === 'right' ? 'text-right' : undefined}
+                        >
+                          {c.label}
+                        </TableHead>
+                      ))}
+                    </tr>
+                  </TableHeader>
+                  <TableBody>
+                    {report.rows.map((row, idx) => (
+                      <TableRow key={idx}>
+                        {report.columns.map((c) => (
+                          <TableCell
+                            key={c.key}
+                            className={c.align === 'right' ? 'text-right tabular-nums' : undefined}
+                          >
+                            {row[c.key]}
+                          </TableCell>
+                        ))}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+
+              {Object.keys(report.totals).length > 0 && (
+                <div className="summary-box">
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+                    <strong className="text-[var(--text-primary)] uppercase tracking-wider">
+                      Report Totals:
+                    </strong>
+                    {Object.entries(report.totals).map(([k, v]) => (
+                      <span key={k} className="text-[var(--text-secondary)] tabular-nums">
+                        <span className="capitalize">{k.replace(/_/g, ' ')}:</span>{' '}
+                        <strong className="text-[var(--text-primary)]">{v}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Recent Audit History</CardTitle>
+          <CardDescription>Overrides, tax configuration edits &amp; audited bank reveal events</CardDescription>
+        </CardHeader>
+        <CardContent className="pt-0">
+          <Table>
+            <TableHeader>
               <tr>
-                <th>Timestamp</th>
-                <th>Entity</th>
-                <th>Action</th>
-                <th>Actor</th>
-                <th>Reason</th>
+                <TableHead>Timestamp</TableHead>
+                <TableHead>Entity</TableHead>
+                <TableHead>Action</TableHead>
+                <TableHead>Actor</TableHead>
+                <TableHead>Reason</TableHead>
               </tr>
-            </thead>
-            <tbody>
+            </TableHeader>
+            <TableBody>
               {auditLogs.slice(0, 20).map((log) => (
-                <tr key={log.id}>
-                  <td>{log.created_at}</td>
-                  <td>
+                <TableRow key={log.id}>
+                  <TableCell className="text-xs tabular-nums text-[var(--text-secondary)]">
+                    {log.created_at}
+                  </TableCell>
+                  <TableCell className="text-xs">
                     {log.entity_type} #{log.entity_id}
-                  </td>
-                  <td>
-                    <span className="badge badge-blue">{log.action}</span>
-                  </td>
-                  <td>{log.changed_by}</td>
-                  <td>{log.reason || '-'}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="info">{log.action}</Badge>
+                  </TableCell>
+                  <TableCell className="text-xs font-semibold">{log.changed_by}</TableCell>
+                  <TableCell className="text-xs text-[var(--text-secondary)]">
+                    {log.reason || '-'}
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
     </div>
   );
 };

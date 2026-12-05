@@ -1,8 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, History, KeyRound, Power, Save, Shield, UserPlus } from 'lucide-react';
+import {
+  Check,
+  Clock,
+  FolderOpen,
+  HardDrive,
+  Key,
+  Power,
+  ShieldCheck,
+  UserPlus,
+  Users,
+} from '@phosphor-icons/react';
 import type { AppSettingsDTO, UserDTO, UserRole } from '../../shared/types';
 import { apiRequest } from '../api';
 import { useToast } from '../lib/toast';
+import { Alert } from '../components/ui/alert';
+import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../components/ui/dialog';
+import { Input, Label, Select, Switch } from '../components/ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import { TabsList } from '../components/ui/tabs';
 
 interface AuditRow {
   id: number;
@@ -176,396 +194,416 @@ export const SettingsPage: React.FC<Props> = ({
     }
   };
 
+  const tabItems = [
+    {
+      id: 'backup' as const,
+      label: 'Auto-Backup Preferences',
+      icon: <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />,
+    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'users' as const,
+            label: 'Users & Roles',
+            icon: <Users className="h-3.5 w-3.5" aria-hidden="true" />,
+            badge: users.length,
+          },
+          {
+            id: 'audit' as const,
+            label: 'Security & Audit Trail',
+            icon: <Clock className="h-3.5 w-3.5" aria-hidden="true" />,
+            badge: auditLogs.length,
+          },
+        ]
+      : []),
+  ];
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Settings, Users &amp; Security
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Configure auto-backup schedule, manage local operator accounts, and inspect audit logs
-          </p>
-        </div>
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+          Settings, Users &amp; Security
+        </h1>
+        <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+          Configure auto-backup schedule, manage local operator accounts, and inspect audit logs
+        </p>
       </div>
 
       {adminLoadError && (
-        <div className="alert alert-error flex items-center justify-between gap-3">
-          <span>{adminLoadError}</span>
-          <button type="button" className="btn btn-sm" onClick={() => void loadAdminData()}>
-            Retry
-          </button>
-        </div>
+        <Alert variant="danger" title="Admin Data Load Issue" onRetry={() => void loadAdminData()}>
+          {adminLoadError}
+        </Alert>
       )}
 
       {!isAdmin && (
-        <div className="alert alert-warning">
+        <Alert variant="warning">
           Signed in as <strong>{currentUser.role.toUpperCase()}</strong>. Settings and user
           management require Administrator privileges.
-        </div>
+        </Alert>
       )}
 
-      <div className="flex gap-2 border-b border-slate-200 pb-2">
-        <button
-          type="button"
-          className={`btn btn-sm ${subTab === 'backup' ? 'btn-primary' : ''}`}
-          onClick={() => setSubTab('backup')}
-        >
-          Auto-Backup Preferences
-        </button>
-        {isAdmin && (
-          <>
-            <button
-              type="button"
-              className={`btn btn-sm ${subTab === 'users' ? 'btn-primary' : ''}`}
-              onClick={() => setSubTab('users')}
-            >
-              Users &amp; Roles
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${subTab === 'audit' ? 'btn-primary' : ''}`}
-              onClick={() => setSubTab('audit')}
-            >
-              Security &amp; Audit Trail
-            </button>
-          </>
-        )}
-      </div>
+      <TabsList
+        ariaLabel="Settings Categories"
+        value={subTab}
+        onChange={setSubTab}
+        items={tabItems}
+      />
 
       {subTab === 'backup' && (
-        <form onSubmit={handleSaveSettings} className="card max-w-2xl mb-0 space-y-4">
-          <div className="card-header mb-0">
-            <h2 className="card-title">Automatic Backup Configuration</h2>
-          </div>
+        <Card className="max-w-2xl">
+          <CardHeader>
+            <CardTitle>Automatic Backup Configuration</CardTitle>
+            <CardDescription>
+              Schedule automated local SQLite &amp; encrypted master key backups
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleSaveSettings} className="space-y-4">
+              <div>
+                <Label htmlFor="set-dir">Backup Storage Directory</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="set-dir"
+                    className="flex-1 font-mono text-xs"
+                    disabled={!isAdmin}
+                    value={draft.backupDirectory}
+                    onChange={(e) => setDraft({ ...draft, backupDirectory: e.target.value })}
+                  />
+                  {isAdmin && (
+                    <Button variant="outline" onClick={() => void handleBrowseBackupDir()}>
+                      <FolderOpen className="h-4 w-4" aria-hidden="true" />
+                      <span>Browse</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
 
-          <div className="field">
-            <label>Backup Storage Directory</label>
-            <div className="flex gap-2">
-              <input
-                className="flex-1 font-mono text-xs"
-                disabled={!isAdmin}
-                value={draft.backupDirectory}
-                onChange={(e) => setDraft({ ...draft, backupDirectory: e.target.value })}
-              />
+              <div className="flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-3.5">
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text-primary)]">
+                    Enable Automatic Local Backups
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    Creates verified SQLite snapshots automatically on schedule
+                  </div>
+                </div>
+                <Switch
+                  aria-label="Enable Automatic Local Backups"
+                  disabled={!isAdmin}
+                  checked={draft.autoBackupEnabled}
+                  onCheckedChange={(checked) => setDraft({ ...draft, autoBackupEnabled: checked })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-3.5">
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text-primary)]">
+                    Include Encrypted Bank Master Key
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    Copies <code className="font-mono">master.key.bak</code> for cross-PC disaster recovery
+                  </div>
+                </div>
+                <Switch
+                  aria-label="Include Encrypted Bank Master Key"
+                  disabled={!isAdmin}
+                  checked={draft.includeKeyInBackup}
+                  onCheckedChange={(checked) =>
+                    setDraft({ ...draft, includeKeyInBackup: checked })
+                  }
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <Label htmlFor="set-freq">Auto-Backup Frequency</Label>
+                  <Select
+                    id="set-freq"
+                    disabled={!isAdmin}
+                    value={draft.autoBackupFrequency}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        autoBackupFrequency: e.target.value as 'daily' | 'weekly' | 'on_close',
+                      })
+                    }
+                  >
+                    <option value="daily">Daily (on login)</option>
+                    <option value="weekly">Weekly (on login)</option>
+                    <option value="on_close">Every Application Close</option>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="set-retain">Automatic Backups Retention Count</Label>
+                  <Input
+                    id="set-retain"
+                    type="number"
+                    min={1}
+                    max={100}
+                    disabled={!isAdmin}
+                    value={draft.maxBackupsToKeep}
+                    onChange={(e) =>
+                      setDraft({ ...draft, maxBackupsToKeep: Number(e.target.value) || 10 })
+                    }
+                  />
+                </div>
+              </div>
+
               {isAdmin && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void handleBrowseBackupDir()}
-                >
-                  <FolderOpen className="h-4 w-4" /> Browse
-                </button>
+                <Button type="submit" variant="primary" disabled={saving}>
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  <span>{saving ? 'Saving...' : 'Save Configuration'}</span>
+                </Button>
               )}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between border border-slate-200 rounded-lg p-3">
-            <div>
-              <div className="text-sm font-semibold text-slate-900">
-                Enable Automatic Local Backups
-              </div>
-              <div className="text-xs text-slate-500">
-                Creates verified SQLite snapshots automatically on schedule
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              className="h-4 w-4"
-              disabled={!isAdmin}
-              checked={draft.autoBackupEnabled}
-              onChange={(e) => setDraft({ ...draft, autoBackupEnabled: e.target.checked })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between border border-slate-200 rounded-lg p-3">
-            <div>
-              <div className="text-sm font-semibold text-slate-900">
-                Include Encrypted Bank Master Key
-              </div>
-              <div className="text-xs text-slate-500">
-                Copies <code className="font-mono">master.key.bak</code> for cross-PC disaster recovery
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              className="h-4 w-4"
-              disabled={!isAdmin}
-              checked={draft.includeKeyInBackup}
-              onChange={(e) => setDraft({ ...draft, includeKeyInBackup: e.target.checked })}
-            />
-          </div>
-
-          <div className="grid-2">
-            <div className="field">
-              <label>Auto-Backup Frequency</label>
-              <select
-                disabled={!isAdmin}
-                value={draft.autoBackupFrequency}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    autoBackupFrequency: e.target.value as 'daily' | 'weekly' | 'on_close',
-                  })
-                }
-              >
-                <option value="daily">Daily (on login)</option>
-                <option value="weekly">Weekly (on login)</option>
-                <option value="on_close">Every Application Close</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>Automatic Backups Retention Count</label>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                disabled={!isAdmin}
-                value={draft.maxBackupsToKeep}
-                onChange={(e) =>
-                  setDraft({ ...draft, maxBackupsToKeep: Number(e.target.value) || 10 })
-                }
-              />
-            </div>
-          </div>
-
-          {isAdmin && (
-            <button type="submit" className="btn btn-primary" disabled={saving}>
-              <Save className="h-4 w-4" /> {saving ? 'Saving...' : 'Save Configuration'}
-            </button>
-          )}
-        </form>
+            </form>
+          </CardContent>
+        </Card>
       )}
 
       {subTab === 'users' && isAdmin && (
         <div className="space-y-4">
-          <div className="flex justify-between items-center">
-            <div className="text-sm font-semibold flex items-center gap-2 text-slate-800">
-              <Shield className="h-4 w-4 text-blue-700" /> Local Operator &amp; Admin Accounts
+          <div className="flex flex-wrap justify-between items-center gap-2">
+            <div className="text-sm font-semibold flex items-center gap-2 text-[var(--text-primary)]">
+              <ShieldCheck
+                className="h-4 w-4 text-[var(--accent-primary)]"
+                weight="duotone"
+                aria-hidden="true"
+              />
+              <span>Local Operator &amp; Admin Accounts</span>
             </div>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setUserModalOpen(true)}
-            >
-              <UserPlus className="h-4 w-4" /> Add Local User
-            </button>
+            <Button variant="primary" size="sm" onClick={() => setUserModalOpen(true)}>
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+              <span>Add Local User</span>
+            </Button>
           </div>
 
-          <div className="card p-0 overflow-hidden mb-0">
-            <div className="table-wrap border-0">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Username</th>
-                    <th>Full Name</th>
-                    <th>Role</th>
-                    <th>Status</th>
-                    <th>Last Login</th>
-                    <th className="num">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => (
-                    <tr key={u.id}>
-                      <td className="font-mono text-xs font-semibold">{u.username}</td>
-                      <td>{u.fullName}</td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            u.role === 'admin'
-                              ? 'badge-blue'
-                              : u.role === 'accountant'
-                                ? 'badge-green'
-                                : 'badge-gray'
-                          }`}
-                        >
-                          {u.role.toUpperCase()}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`badge ${u.isActive ? 'badge-green' : 'badge-red'}`}>
-                          {u.isActive ? 'Active' : 'Disabled'}
-                        </span>
-                      </td>
-                      <td className="text-xs text-slate-500">
-                        {u.lastLoginAt ? u.lastLoginAt.slice(0, 16).replace('T', ' ') : 'Never'}
-                      </td>
-                      <td className="num">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => {
-                              setResetUser(u);
-                              setResetPass('');
-                            }}
-                          >
-                            <KeyRound className="h-3.5 w-3.5" /> Reset Password
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => void handleToggleUser(u)}
-                            title={u.isActive ? 'Deactivate user' : 'Activate user'}
-                          >
-                            <Power className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <Table>
+            <TableHeader>
+              <tr>
+                <TableHead>Username</TableHead>
+                <TableHead>Full Name</TableHead>
+                <TableHead>Role</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Last Login</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </tr>
+            </TableHeader>
+            <TableBody>
+              {users.map((u) => (
+                <TableRow key={u.id}>
+                  <TableCell className="font-mono text-xs font-semibold">{u.username}</TableCell>
+                  <TableCell>{u.fullName}</TableCell>
+                  <TableCell>
+                    <Badge
+                      variant={
+                        u.role === 'admin'
+                          ? 'info'
+                          : u.role === 'accountant'
+                            ? 'success'
+                            : 'neutral'
+                      }
+                    >
+                      {u.role.toUpperCase()}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={u.isActive ? 'success' : 'danger'}>
+                      {u.isActive ? 'Active' : 'Disabled'}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-xs tabular-nums text-[var(--text-secondary)]">
+                    {u.lastLoginAt ? u.lastLoginAt.slice(0, 16).replace('T', ' ') : 'Never'}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="inline-flex gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setResetUser(u);
+                          setResetPass('');
+                        }}
+                      >
+                        <Key className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Reset Password</span>
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="outline"
+                        onClick={() => void handleToggleUser(u)}
+                        aria-label={u.isActive ? `Deactivate ${u.username}` : `Activate ${u.username}`}
+                        title={u.isActive ? 'Deactivate user' : 'Activate user'}
+                      >
+                        <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </div>
       )}
 
       {subTab === 'audit' && isAdmin && (
-        <div className="card mb-0">
-          <div className="card-header">
-            <h2 className="card-title flex items-center gap-2">
-              <History className="h-4 w-4 text-blue-700" /> System &amp; Tax Audit Trail
-            </h2>
-            <button type="button" className="btn btn-sm" onClick={() => void loadAdminData()}>
+        <Card>
+          <CardHeader className="flex-row items-center justify-between gap-2 pb-3">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Clock
+                  className="h-4 w-4 text-[var(--accent-primary)]"
+                  weight="duotone"
+                  aria-hidden="true"
+                />
+                <span>System &amp; Tax Audit Trail</span>
+              </CardTitle>
+              <CardDescription>Immutable log of authentication, backups, bank reveals, and overrides</CardDescription>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => void loadAdminData()}>
               Refresh
-            </button>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
+            </Button>
+          </CardHeader>
+          <CardContent className="pt-0">
+            <Table>
+              <TableHeader>
                 <tr>
-                  <th>Timestamp</th>
-                  <th>User</th>
-                  <th>Action</th>
-                  <th>Entity</th>
-                  <th>Reason / Details</th>
+                  <TableHead>Timestamp</TableHead>
+                  <TableHead>User</TableHead>
+                  <TableHead>Action</TableHead>
+                  <TableHead>Entity</TableHead>
+                  <TableHead>Reason / Details</TableHead>
                 </tr>
-              </thead>
-              <tbody>
+              </TableHeader>
+              <TableBody>
                 {auditLogs.map((log) => (
-                  <tr key={log.id}>
-                    <td className="text-xs text-slate-500 whitespace-nowrap">
+                  <TableRow key={log.id}>
+                    <TableCell className="text-xs tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
                       {log.created_at.slice(0, 19).replace('T', ' ')}
-                    </td>
-                    <td className="text-xs font-semibold">{log.changed_by}</td>
-                    <td>
-                      <span className="badge badge-blue">{log.action}</span>
-                    </td>
-                    <td className="text-xs">
+                    </TableCell>
+                    <TableCell className="text-xs font-semibold">{log.changed_by}</TableCell>
+                    <TableCell>
+                      <Badge variant="info">{log.action}</Badge>
+                    </TableCell>
+                    <TableCell className="text-xs">
                       {log.entity_type}
                       {log.entity_id ? ` #${log.entity_id}` : ''}
-                    </td>
-                    <td className="text-[11px] font-mono text-slate-600 max-w-md truncate">
+                    </TableCell>
+                    <TableCell className="text-[11px] font-mono text-[var(--text-secondary)] max-w-md truncate">
                       {log.reason || log.new_values_json || '-'}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
       )}
 
-      {/* Add User Modal */}
-      {userModalOpen && (
-        <div className="modal-backdrop">
-          <div className="modal-panel max-w-md">
-            <div className="card-header">
-              <h3 className="card-title">Create Local User Account</h3>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setUserModalOpen(false)}
+      {/* Add User Dialog */}
+      <Dialog
+        open={userModalOpen}
+        onOpenChange={setUserModalOpen}
+        labelledBy="add-user-title"
+        maxWidthClassName="max-w-md"
+      >
+        <DialogHeader
+          titleId="add-user-title"
+          title="Create Local User Account"
+          onClose={() => setUserModalOpen(false)}
+        />
+        <form onSubmit={handleCreateUser}>
+          <DialogBody className="space-y-3.5">
+            <div>
+              <Label htmlFor="nu-user">Username *</Label>
+              <Input
+                id="nu-user"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="nu-name">Full Name *</Label>
+              <Input
+                id="nu-name"
+                value={newFullName}
+                onChange={(e) => setNewFullName(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="nu-pass">Password (min 6 chars) *</Label>
+              <Input
+                id="nu-pass"
+                type="password"
+                minLength={6}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="nu-role">Role</Label>
+              <Select
+                id="nu-role"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as UserRole)}
               >
-                Close
-              </button>
+                <option value="accountant">Accountant (Invoices, Tax &amp; Banking)</option>
+                <option value="viewer">Viewer (Read-Only Reports)</option>
+                <option value="admin">Administrator (Full Control)</option>
+              </Select>
             </div>
-            <form onSubmit={handleCreateUser} className="space-y-3">
-              <div className="field">
-                <label>Username *</label>
-                <input
-                  value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label>Full Name *</label>
-                <input
-                  value={newFullName}
-                  onChange={(e) => setNewFullName(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label>Password (min 6 chars) *</label>
-                <input
-                  type="password"
-                  minLength={6}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label>Role</label>
-                <select
-                  value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as UserRole)}
-                >
-                  <option value="accountant">Accountant (Invoices, Tax &amp; Banking)</option>
-                  <option value="viewer">Viewer (Read-Only Reports)</option>
-                  <option value="admin">Administrator (Full Control)</option>
-                </select>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" className="btn" onClick={() => setUserModalOpen(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  Create Account
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setUserModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Create Account
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
 
-      {/* Reset Password Modal */}
-      {resetUser && (
-        <div className="modal-backdrop">
-          <div className="modal-panel max-w-sm">
-            <div className="card-header">
-              <h3 className="card-title">Reset Password: {resetUser.username}</h3>
-              <button type="button" className="btn btn-sm" onClick={() => setResetUser(null)}>
-                Close
-              </button>
+      {/* Reset Password Dialog */}
+      <Dialog
+        open={Boolean(resetUser)}
+        onOpenChange={(open) => {
+          if (!open) setResetUser(null);
+        }}
+        labelledBy="reset-pw-title"
+        maxWidthClassName="max-w-sm"
+      >
+        <DialogHeader
+          titleId="reset-pw-title"
+          title={resetUser ? `Reset Password: ${resetUser.username}` : 'Reset Password'}
+          onClose={() => setResetUser(null)}
+        />
+        <form onSubmit={handleResetPassword}>
+          <DialogBody>
+            <div>
+              <Label htmlFor="rp-pass">New Password (min 6 chars) *</Label>
+              <Input
+                id="rp-pass"
+                type="password"
+                minLength={6}
+                value={resetPass}
+                onChange={(e) => setResetPass(e.target.value)}
+                required
+              />
             </div>
-            <form onSubmit={handleResetPassword} className="space-y-3">
-              <div className="field">
-                <label>New Password (min 6 chars) *</label>
-                <input
-                  type="password"
-                  minLength={6}
-                  value={resetPass}
-                  onChange={(e) => setResetPass(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button type="button" className="btn" onClick={() => setResetUser(null)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  Update Password
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setResetUser(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Update Password
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
     </div>
   );
 };

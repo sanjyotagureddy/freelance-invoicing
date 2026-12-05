@@ -1,16 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
-  CheckCircle2,
+  ArrowCounterClockwise,
+  ArrowsClockwise,
+  CheckCircle,
   Clock,
   Database,
+  DownloadSimple,
   FolderOpen,
-  FolderSync,
-  HardDriveDownload,
-  RefreshCw,
-  RotateCcw,
   ShieldCheck,
-} from 'lucide-react';
+  Warning,
+} from '@phosphor-icons/react';
 import type {
   AppSettingsDTO,
   BackupEntryDTO,
@@ -22,6 +21,13 @@ import type {
 import { apiRequest, downloadAuthenticatedFile } from '../api';
 import { useToast } from '../lib/toast';
 import { fmtBytes } from '../utils/format';
+import { Alert } from '../components/ui/alert';
+import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../components/ui/dialog';
+import { Switch } from '../components/ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 
 interface Props {
   currentUser: UserDTO;
@@ -296,230 +302,241 @@ export const BackupPage: React.FC<Props> = ({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
             Backup, Auto-Backup &amp; Recovery
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-[var(--text-secondary)] mt-0.5">
             Save verified SQLite hot backups to a local drive, USB, or OneDrive/Google Drive synced folder
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn btn-sm" onClick={() => void load()}>
-            <RefreshCw className="h-4 w-4" /> Refresh
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => void handleCheckIntegrity()}>
-            <ShieldCheck className="h-4 w-4" /> Check DB Integrity
-          </button>
+          <Button size="sm" variant="outline" onClick={() => void load()}>
+            <ArrowsClockwise className="h-4 w-4" aria-hidden="true" />
+            <span>Refresh</span>
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => void handleCheckIntegrity()}>
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            <span>Check DB Integrity</span>
+          </Button>
           {isAdmin && (
             <>
-              <button
-                type="button"
-                className="btn btn-sm"
+              <Button
+                size="sm"
+                variant="outline"
                 onClick={() => void handleSaveToCustomFolder()}
                 disabled={busy}
               >
-                <FolderSync className="h-4 w-4" /> Backup to Folder...
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={handleBackupClick}
-                disabled={busy}
-              >
-                <HardDriveDownload className="h-4 w-4" /> {busy ? 'Backing up...' : 'Backup Now'}
-              </button>
+                <FolderOpen className="h-4 w-4" aria-hidden="true" />
+                <span>Backup to Folder...</span>
+              </Button>
+              <Button size="sm" variant="primary" onClick={handleBackupClick} disabled={busy}>
+                <DownloadSimple className="h-4 w-4" aria-hidden="true" />
+                <span>{busy ? 'Backing up...' : 'Backup Now'}</span>
+              </Button>
             </>
           )}
         </div>
       </div>
 
       {loadError && (
-        <div className="alert alert-error flex items-center justify-between gap-3">
-          <span>
-            <strong>Failed to load backup status:</strong> {loadError}
-          </span>
-          <button type="button" className="btn btn-sm" onClick={() => void load()}>
-            Retry
-          </button>
-        </div>
+        <Alert variant="danger" title="Failed to Load Backup Status" onRetry={() => void load()}>
+          {loadError}
+        </Alert>
       )}
 
-      {/* Prominent Last Successful Backup & Folder Health Banner */}
+      {/* Prominent Last Successful Backup & Folder Health */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div
-          className={`rounded-xl border p-4 flex items-start gap-3 ${
+        <Card
+          className={`p-4 flex items-start gap-3.5 ${
             lastBackup
-              ? 'bg-emerald-50/70 border-emerald-200'
-              : 'bg-amber-50/80 border-amber-200'
+              ? 'border-[var(--status-success-border)] bg-[var(--status-success-bg)]/50'
+              : 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)]/60'
           }`}
         >
-          {lastBackup ? (
-            <CheckCircle2 className="h-5 w-5 text-emerald-700 shrink-0 mt-0.5" />
-          ) : (
-            <Clock className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
-          )}
+          <div
+            className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
+              lastBackup
+                ? 'bg-[var(--status-success-bg)] text-[var(--status-success)]'
+                : 'bg-[var(--status-warning-bg)] text-[var(--status-warning)]'
+            }`}
+          >
+            {lastBackup ? (
+              <CheckCircle className="h-5 w-5" weight="duotone" aria-hidden="true" />
+            ) : (
+              <Clock className="h-5 w-5" weight="duotone" aria-hidden="true" />
+            )}
+          </div>
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-600">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               Last Successful Backup
             </div>
             {lastBackup ? (
               <>
-                <div className="text-sm font-bold text-slate-900 mt-0.5">
+                <div className="text-sm font-bold text-[var(--text-primary)] mt-0.5 tabular-nums">
                   {formatTimeAgo(lastBackup.createdAt)} &bull;{' '}
                   {lastBackup.createdAt.slice(0, 19).replace('T', ' ')} (
                   {lastBackup.isAutomatic ? 'Automatic' : 'Manual'})
                 </div>
-                <div className="font-mono text-[11px] text-slate-600 truncate mt-0.5">
+                <div className="font-mono text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
                   {lastBackup.filePath} ({fmtBytes(lastBackup.sizeBytes)})
                 </div>
               </>
             ) : (
-              <div className="text-xs text-amber-900 mt-1">
+              <div className="text-xs text-[var(--status-warning)] mt-1">
                 No backup snapshot found yet. Click <strong>Backup Now</strong> to create your
                 first verified SQLite snapshot.
               </div>
             )}
           </div>
-        </div>
+        </Card>
 
-        <div
-          className={`rounded-xl border p-4 flex items-start gap-3 ${
+        <Card
+          className={`p-4 flex items-start gap-3.5 ${
             status && !status.directoryAccessible
-              ? 'bg-red-50 border-red-300'
-              : 'bg-white border-slate-200'
+              ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)]/50'
+              : ''
           }`}
         >
-          {status && !status.directoryAccessible ? (
-            <AlertTriangle className="h-5 w-5 text-red-700 shrink-0 mt-0.5" />
-          ) : (
-            <FolderSync className="h-5 w-5 text-blue-700 shrink-0 mt-0.5" />
-          )}
+          <div
+            className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
+              status && !status.directoryAccessible
+                ? 'bg-[var(--status-danger-bg)] text-[var(--status-danger)]'
+                : 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+            }`}
+          >
+            {status && !status.directoryAccessible ? (
+              <Warning className="h-5 w-5" weight="duotone" aria-hidden="true" />
+            ) : (
+              <FolderOpen className="h-5 w-5" weight="duotone" aria-hidden="true" />
+            )}
+          </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-600">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                 Backup Folder Health
               </div>
-              <span
-                className={`badge ${
+              <Badge
+                variant={
                   status && !status.directoryAccessible
-                    ? 'badge-red'
+                    ? 'danger'
                     : settings.backupFolderConfigured
-                      ? 'badge-green'
-                      : 'badge-amber'
-                }`}
+                      ? 'success'
+                      : 'amber'
+                }
               >
                 {status && !status.directoryAccessible
                   ? 'Folder Unavailable'
                   : settings.backupFolderConfigured
                     ? 'Accessible & Configured'
                     : 'Default Local Folder'}
-              </span>
+              </Badge>
             </div>
             {status && !status.directoryAccessible ? (
-              <div className="text-xs text-red-900 mt-1">
+              <div className="text-xs text-[var(--status-danger)] mt-1 space-y-1.5">
                 <div>
                   <strong>Configured folder is unreachable or not writable:</strong>{' '}
                   <code className="font-mono">{status.backupDirectory}</code>
                 </div>
                 {status.directoryError && (
-                  <div className="text-[11px] text-red-700 mt-0.5">{status.directoryError}</div>
+                  <div className="text-[11px] opacity-90">{status.directoryError}</div>
                 )}
                 {isAdmin && (
-                  <button
-                    type="button"
-                    className="btn btn-sm mt-2"
+                  <Button
+                    size="sm"
+                    variant="outline"
                     onClick={() => void handleChoosePersistentDir(false)}
                   >
                     Select Available Backup Folder...
-                  </button>
+                  </Button>
                 )}
               </div>
             ) : (
-              <div className="text-xs text-slate-600 mt-1">
+              <div className="text-xs text-[var(--text-secondary)] mt-1">
                 Auto-backup:{' '}
-                <strong>
+                <strong className="text-[var(--text-primary)]">
                   {settings.autoBackupEnabled
                     ? `Enabled (${settings.autoBackupFrequency}, keep ${settings.maxBackupsToKeep})`
                     : 'Disabled'}
                 </strong>
-                <div className="font-mono text-[11px] text-slate-500 truncate mt-0.5">
+                <div className="font-mono text-[11px] text-[var(--text-muted)] truncate mt-0.5">
                   {settings.backupDirectory}
                 </div>
               </div>
             )}
           </div>
-        </div>
+        </Card>
       </div>
 
       {/* Backup Destination & Key Sync Controls */}
-      <div className="card border-blue-200 bg-blue-50/40 mb-0">
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-semibold text-slate-500 uppercase">
-                Configured Destination Directory
-              </div>
-              <div className="font-mono text-xs text-slate-900 truncate mt-0.5">
-                {settings.backupDirectory}
-              </div>
+      <Card className="border-indigo-200 dark:border-indigo-900/70 bg-[var(--accent-primary-soft)]/40 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5">
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
+              Configured Destination Directory
             </div>
-            <div className="flex gap-2 shrink-0">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void openInExplorer(settings.backupDirectory)}
+            <div className="font-mono text-xs text-[var(--text-primary)] truncate mt-0.5">
+              {settings.backupDirectory}
+            </div>
+          </div>
+          <div className="flex gap-2 shrink-0">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void openInExplorer(settings.backupDirectory)}
+            >
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Open</span>
+            </Button>
+            {isAdmin && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => void handleChoosePersistentDir(false)}
               >
-                <FolderOpen className="h-3.5 w-3.5" /> Open
-              </button>
-              {isAdmin && (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => void handleChoosePersistentDir(false)}
-                >
-                  Change Backup Folder (OneDrive / Custom)...
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2.5 gap-4">
-            <div>
-              <div className="text-xs font-semibold text-slate-800">
-                Include Encrypted Bank Master Key (
-                <code className="font-mono">BharatLedger-Keys/master.key.bak</code>)
-              </div>
-              <div className="text-[11px] text-slate-500">
-                Required if restoring backups onto another computer so saved bank accounts decrypt cleanly.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              className="h-4 w-4"
-              disabled={!isAdmin}
-              checked={settings.includeKeyInBackup}
-              onChange={(e) => void handleToggleIncludeKey(e.target.checked)}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Local Paths & Disaster Recovery */}
-      <div className="grid-2">
-        <div className="card mb-0">
-          <div className="card-header">
-            <h2 className="card-title flex items-center gap-2">
-              <Database className="h-4 w-4 text-blue-700" /> Local Storage Paths
-            </h2>
-            {integrity?.ok ? (
-              <span className="badge badge-green">PRAGMA integrity_check = OK</span>
-            ) : (
-              <span className="badge badge-red">Integrity Issue</span>
+                Change Backup Folder (OneDrive / Custom)...
+              </Button>
             )}
           </div>
-          {paths && (
-            <div className="space-y-2 text-xs">
-              {(
+        </div>
+
+        <div className="flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 gap-4">
+          <div>
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              Include Encrypted Bank Master Key (
+              <code className="font-mono">BharatLedger-Keys/master.key.bak</code>)
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+              Required if restoring backups onto another computer so saved bank accounts decrypt cleanly.
+            </div>
+          </div>
+          <Switch
+            aria-label="Include Encrypted Bank Master Key in Backups"
+            disabled={!isAdmin}
+            checked={settings.includeKeyInBackup}
+            onCheckedChange={(checked) => void handleToggleIncludeKey(checked)}
+          />
+        </div>
+      </Card>
+
+      {/* Local Paths & Guided Disaster Recovery */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card>
+          <CardHeader className="flex-row items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2">
+              <Database
+                className="h-4 w-4 text-[var(--accent-primary)]"
+                weight="duotone"
+                aria-hidden="true"
+              />
+              <span>Local Storage Paths</span>
+            </CardTitle>
+            <Badge variant={integrity?.ok ? 'success' : 'danger'}>
+              {integrity?.ok ? 'PRAGMA integrity_check = OK' : 'Integrity Issue'}
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            {paths &&
+              (
                 [
                   ['Data Directory', paths.dataDir],
                   ['SQLite Database', paths.databasePath],
@@ -529,307 +546,309 @@ export const BackupPage: React.FC<Props> = ({
               ).map(([label, p]) => (
                 <div
                   key={label}
-                  className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5 last:border-0"
+                  className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] pb-2 last:border-0 last:pb-0"
                 >
                   <div className="min-w-0">
-                    <div className="font-semibold text-slate-700">{label}</div>
-                    <div className="font-mono text-[11px] text-slate-500 truncate">{p}</div>
+                    <div className="font-semibold text-[var(--text-primary)]">{label}</div>
+                    <div className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                      {p}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
+                  <Button
+                    size="icon"
+                    variant="outline"
                     onClick={() => void openInExplorer(p)}
+                    aria-label={`Open ${label}`}
                     title="Open location"
                   >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                  </button>
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
                 </div>
               ))}
-            </div>
-          )}
-        </div>
+          </CardContent>
+        </Card>
 
-        <div className="card mb-0">
-          <div className="card-header">
-            <h2 className="card-title">Snapshot Export &amp; Guided Restore</h2>
-          </div>
-          <p className="text-xs text-slate-500 mb-4">
-            Before replacing live data, restores verify SQLite integrity and display a side-by-side
-            record comparison, then save a <code className="font-mono">pre-restore</code> snapshot automatically.
-          </p>
-          {isAdmin ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button type="button" className="btn" onClick={() => void handleExportDb()}>
-                <Database className="h-4 w-4" /> Export SQLite (.db)
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void startRestoreFlow(undefined)}
-                disabled={busy || verifying}
-              >
-                <RotateCcw className="h-4 w-4" />{' '}
-                {verifying ? 'Verifying...' : 'Verify & Restore from File...'}
-              </button>
-            </div>
-          ) : (
-            <div className="alert alert-warning mb-0">
-              Administrator role is required to export or restore full database backups.
-            </div>
-          )}
-        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle>Snapshot Export &amp; Guided Restore</CardTitle>
+            <CardDescription>
+              Verifies SQLite integrity and displays a side-by-side record summary before replacing data, saving a{' '}
+              <code className="font-mono">pre-restore</code> safety copy automatically.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {isAdmin ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Button variant="outline" onClick={() => void handleExportDb()}>
+                  <Database className="h-4 w-4" aria-hidden="true" />
+                  <span>Export SQLite (.db)</span>
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => void startRestoreFlow(undefined)}
+                  disabled={busy || verifying}
+                >
+                  <ArrowCounterClockwise className="h-4 w-4" aria-hidden="true" />
+                  <span>{verifying ? 'Verifying...' : 'Verify & Restore from File...'}</span>
+                </Button>
+              </div>
+            ) : (
+              <Alert variant="warning">
+                Administrator role is required to export or restore full database backups.
+              </Alert>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       {/* Backups Table */}
-      <div className="card mb-0">
-        <div className="card-header">
-          <h2 className="card-title">Available Backups ({backups.length})</h2>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
+      <Card>
+        <CardHeader>
+          <CardTitle>Available Backups ({backups.length})</CardTitle>
+          <CardDescription>Verified SQLite hot backups saved in your destination folder</CardDescription>
+        </CardHeader>
+        <CardContent className="pt-0">
+          <Table>
+            <TableHeader>
               <tr>
-                <th>Backup File</th>
-                <th>Type</th>
-                <th>Created At</th>
-                <th className="num">Size</th>
-                <th className="num">Actions</th>
+                <TableHead>Backup File</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Created At</TableHead>
+                <TableHead className="text-right">Size</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
               </tr>
-            </thead>
-            <tbody>
+            </TableHeader>
+            <TableBody>
               {backups.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="text-center py-8 text-slate-400">
+                <TableRow>
+                  <TableCell colSpan={5} className="text-center py-8 text-[var(--text-muted)]">
                     No backups created yet. Click &quot;Backup Now&quot; to create your first snapshot.
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ) : (
                 backups.map((b) => (
-                  <tr key={b.filePath}>
-                    <td className="font-mono text-xs font-medium">{b.fileName}</td>
-                    <td>
-                      <span
-                        className={`badge ${
+                  <TableRow key={b.filePath}>
+                    <TableCell className="font-mono text-xs font-medium">{b.fileName}</TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={
                           b.fileName.startsWith('pre-restore-')
-                            ? 'badge-amber'
+                            ? 'amber'
                             : b.isAutomatic
-                              ? 'badge-blue'
-                              : 'badge-gray'
-                        }`}
+                              ? 'info'
+                              : 'neutral'
+                        }
                       >
                         {b.fileName.startsWith('pre-restore-')
                           ? 'Pre-Restore Safety'
                           : b.isAutomatic
                             ? 'Automatic'
                             : 'Manual'}
-                      </span>
-                    </td>
-                    <td className="text-xs text-slate-600">
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-xs tabular-nums text-[var(--text-secondary)]">
                       {b.createdAt.slice(0, 19).replace('T', ' ')}
-                    </td>
-                    <td className="num text-xs">{fmtBytes(b.sizeBytes)}</td>
-                    <td className="num">
+                    </TableCell>
+                    <TableCell className="text-right text-xs tabular-nums">
+                      {fmtBytes(b.sizeBytes)}
+                    </TableCell>
+                    <TableCell className="text-right">
                       <div className="inline-flex gap-1.5">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
+                        <Button
+                          size="sm"
+                          variant="outline"
                           onClick={() => void openInExplorer(b.filePath)}
+                          aria-label={`Open ${b.fileName}`}
                           title="Open file location"
                         >
-                          <FolderOpen className="h-3.5 w-3.5" />
-                        </button>
+                          <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
                         {isAdmin && (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
+                          <Button
+                            size="sm"
+                            variant="outline"
                             onClick={() => void startRestoreFlow(b.filePath)}
                             disabled={busy || verifying}
                           >
-                            <RotateCcw className="h-3.5 w-3.5" /> Verify &amp; Restore
-                          </button>
+                            <ArrowCounterClockwise className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Verify &amp; Restore</span>
+                          </Button>
                         )}
                       </div>
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
 
-      {/* Guided Restore Verification Modal */}
-      {restoreCandidate && (
-        <div className="modal-backdrop">
-          <div className="modal-panel max-w-2xl">
-            <div className="card-header">
-              <div>
-                <h3 className="card-title text-lg">Verify Backup Before Restoring</h3>
-                <div className="font-mono text-[11px] text-slate-500 mt-0.5">
-                  {restoreCandidate.filePath}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setRestoreCandidate(null)}
-              >
-                Cancel
-              </button>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              <div className="grid-3">
-                <div className="rounded-lg border border-slate-200 p-3 bg-slate-50">
-                  <div className="text-slate-500 font-semibold">SQLite Integrity</div>
-                  <div className="mt-1">
-                    <span
-                      className={`badge ${restoreCandidate.integrityOk ? 'badge-green' : 'badge-red'}`}
-                    >
+      {/* Guided Restore Verification Dialog */}
+      <Dialog
+        open={Boolean(restoreCandidate)}
+        onOpenChange={(open) => {
+          if (!open) setRestoreCandidate(null);
+        }}
+        labelledBy="restore-modal-title"
+        maxWidthClassName="max-w-2xl"
+      >
+        <DialogHeader
+          titleId="restore-modal-title"
+          title="Verify Backup Before Restoring"
+          subtitle={
+            restoreCandidate ? (
+              <span className="font-mono">{restoreCandidate.filePath}</span>
+            ) : undefined
+          }
+          onClose={() => setRestoreCandidate(null)}
+        />
+        {restoreCandidate && (
+          <>
+            <DialogBody className="text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-xl border border-[var(--border-default)] p-3 bg-[var(--bg-surface-muted)]/50">
+                  <div className="text-[var(--text-secondary)] font-semibold">SQLite Integrity</div>
+                  <div className="mt-1.5">
+                    <Badge variant={restoreCandidate.integrityOk ? 'success' : 'danger'}>
                       {restoreCandidate.integrityOk ? 'PASSED (ok)' : 'FAILED'}
-                    </span>
+                    </Badge>
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 p-3 bg-slate-50">
-                  <div className="text-slate-500 font-semibold">File Size &amp; Timestamp</div>
-                  <div className="font-semibold text-slate-800 mt-1">
+                <div className="rounded-xl border border-[var(--border-default)] p-3 bg-[var(--bg-surface-muted)]/50">
+                  <div className="text-[var(--text-secondary)] font-semibold">
+                    File Size &amp; Timestamp
+                  </div>
+                  <div className="font-semibold text-[var(--text-primary)] mt-1.5 tabular-nums">
                     {fmtBytes(restoreCandidate.sizeBytes)} &bull;{' '}
                     {restoreCandidate.modifiedAt.slice(0, 16).replace('T', ' ')}
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 p-3 bg-slate-50">
-                  <div className="text-slate-500 font-semibold">Paired AES Bank Key</div>
-                  <div className="mt-1">
-                    <span
-                      className={`badge ${restoreCandidate.hasPairedKey ? 'badge-green' : 'badge-amber'}`}
-                    >
+                <div className="rounded-xl border border-[var(--border-default)] p-3 bg-[var(--bg-surface-muted)]/50">
+                  <div className="text-[var(--text-secondary)] font-semibold">
+                    Paired AES Bank Key
+                  </div>
+                  <div className="mt-1.5">
+                    <Badge variant={restoreCandidate.hasPairedKey ? 'success' : 'amber'}>
                       {restoreCandidate.hasPairedKey ? 'Found (master.key.bak)' : 'Not Paired'}
-                    </span>
+                    </Badge>
                   </div>
                 </div>
               </div>
 
               {!restoreCandidate.valid && (
-                <div className="alert alert-error mb-0">
-                  <strong>Backup cannot be restored:</strong>{' '}
+                <Alert variant="danger" title="Backup Cannot Be Restored">
                   {restoreCandidate.missingTables.length > 0
                     ? `Missing tables: ${restoreCandidate.missingTables.join(', ')}`
                     : restoreCandidate.integrityDetails.join(', ')}
-                </div>
+                </Alert>
               )}
 
               {restoreCandidate.backupSummary && (
-                <div>
-                  <div className="font-semibold text-slate-700 mb-1.5">
+                <div className="space-y-2">
+                  <div className="font-semibold text-[var(--text-primary)]">
                     What Will Be Replaced (Backup vs. Current Live Database)
                   </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Entity</th>
-                          <th className="num">Current Live DB</th>
-                          <th className="num">Backup Snapshot</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(
-                          [
-                            ['Businesses (Tenants)', 'businesses'],
-                            ['Clients', 'clients'],
-                            ['Invoices', 'invoices'],
-                            ['Payments', 'payments'],
-                            ['TDS Ledger Entries', 'tdsTransactions'],
-                            ['Bank Accounts', 'bankAccounts'],
-                            ['Local Users', 'users'],
-                          ] as const
-                        ).map(([label, key]) => (
-                          <tr key={key}>
-                            <td>{label}</td>
-                            <td className="num">{restoreCandidate.currentSummary[key]}</td>
-                            <td className="num font-semibold text-blue-700">
-                              {restoreCandidate.backupSummary![key]}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <Table>
+                    <TableHeader>
+                      <tr>
+                        <TableHead>Entity</TableHead>
+                        <TableHead className="text-right">Current Live DB</TableHead>
+                        <TableHead className="text-right">Backup Snapshot</TableHead>
+                      </tr>
+                    </TableHeader>
+                    <TableBody>
+                      {(
+                        [
+                          ['Businesses (Tenants)', 'businesses'],
+                          ['Clients', 'clients'],
+                          ['Invoices', 'invoices'],
+                          ['Payments', 'payments'],
+                          ['TDS Ledger Entries', 'tdsTransactions'],
+                          ['Bank Accounts', 'bankAccounts'],
+                          ['Local Users', 'users'],
+                        ] as const
+                      ).map(([label, key]) => (
+                        <TableRow key={key}>
+                          <TableCell>{label}</TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {restoreCandidate.currentSummary[key]}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums font-semibold text-[var(--accent-primary)]">
+                            {restoreCandidate.backupSummary![key]}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 </div>
               )}
 
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950 space-y-1">
-                <div className="font-semibold">Explicit Restore Steps:</div>
-                <div>1. Save an automatic <code className="font-mono">pre-restore</code> safety copy of your current live database.</div>
-                <div>2. Close the live SQLite connection and replace it with the verified backup file.</div>
+              <Alert variant="warning" title="Explicit Restore Steps">
+                <div>
+                  1. Save an automatic <code className="font-mono">pre-restore</code> safety copy of your current live database.
+                </div>
+                <div>
+                  2. Close the live SQLite connection and replace it with the verified backup file.
+                </div>
                 <div>
                   3.{' '}
                   {restoreCandidate.hasPairedKey
                     ? 'Restore the paired AES bank master key and reopen the workspace.'
                     : 'Keep your existing local AES bank master key and reopen the workspace.'}
                 </div>
-              </div>
+              </Alert>
+            </DialogBody>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setRestoreCandidate(null)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!restoreCandidate.valid || busy}
-                  onClick={() => void confirmRestore()}
-                >
-                  <RotateCcw className="h-4 w-4" />{' '}
-                  {busy ? 'Restoring...' : 'Confirm & Restore Database'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRestoreCandidate(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!restoreCandidate.valid || busy}
+                onClick={() => void confirmRestore()}
+              >
+                <ArrowCounterClockwise className="h-4 w-4" aria-hidden="true" />
+                <span>{busy ? 'Restoring...' : 'Confirm & Restore Database'}</span>
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </Dialog>
 
-      {/* Ask Backup Destination Modal */}
-      {askFolderOpen && (
-        <div className="modal-backdrop">
-          <div className="modal-panel max-w-lg">
-            <div className="card-header">
-              <h3 className="card-title">Where would you like to save your backups?</h3>
-              <button type="button" className="btn btn-sm" onClick={() => setAskFolderOpen(false)}>
-                Close
-              </button>
-            </div>
-            <p className="text-xs text-slate-600 mb-3">
-              Select a folder inside your OneDrive, Google Drive, or external drive to automatically
-              back up your database and encryption key — or continue using the default local folder.
-            </p>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 mb-4">
-              <strong>Current Default:</strong>{' '}
-              <code className="font-mono">{settings.backupDirectory}</code>
-            </div>
-            <div className="flex flex-wrap justify-end gap-2">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void handleKeepDefaultAndBackup()}
-              >
-                Keep Default &amp; Backup Now
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void handleChoosePersistentDir(true)}
-              >
-                <FolderOpen className="h-4 w-4" /> Choose Folder (e.g. OneDrive) &amp; Backup
-              </button>
-            </div>
+      {/* Ask Backup Destination Dialog */}
+      <Dialog
+        open={askFolderOpen}
+        onOpenChange={setAskFolderOpen}
+        labelledBy="ask-folder-title"
+        maxWidthClassName="max-w-lg"
+      >
+        <DialogHeader
+          titleId="ask-folder-title"
+          title="Where would you like to save your backups?"
+          onClose={() => setAskFolderOpen(false)}
+        />
+        <DialogBody className="text-xs">
+          <p className="text-[var(--text-secondary)]">
+            Select a folder inside your OneDrive, Google Drive, or external drive to automatically
+            back up your database and encryption key — or continue using the default local folder.
+          </p>
+          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/60 p-3 text-[var(--text-secondary)]">
+            <strong className="text-[var(--text-primary)]">Current Default:</strong>{' '}
+            <code className="font-mono break-all">{settings.backupDirectory}</code>
           </div>
-        </div>
-      )}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => void handleKeepDefaultAndBackup()}>
+            Keep Default &amp; Backup Now
+          </Button>
+          <Button variant="primary" onClick={() => void handleChoosePersistentDir(true)}>
+            <FolderOpen className="h-4 w-4" aria-hidden="true" />
+            <span>Choose Folder (e.g. OneDrive) &amp; Backup</span>
+          </Button>
+        </DialogFooter>
+      </Dialog>
     </div>
   );
 };

@@ -2,22 +2,143 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================================
+   THREE-LAYER DESIGN TOKEN SYSTEM (Primitive -> Semantic -> Component)
+   ============================================================================ */
+:root {
+  /* Layer 1: Primitives */
+  --bl-navy-950: #0b1120;
+  --bl-navy-900: #0f172a;
+  --bl-navy-800: #1e293b;
+  --bl-slate-50: #f8fafc;
+  --bl-slate-100: #f1f5f9;
+  --bl-slate-200: #e2e8f0;
+  --bl-slate-300: #cbd5e1;
+  --bl-slate-500: #64748b;
+  --bl-slate-600: #475569;
+  --bl-slate-700: #334155;
+  --bl-slate-900: #0f172a;
+  --bl-blue-50: #eff6ff;
+  --bl-blue-500: #3b82f6;
+  --bl-blue-600: #2563eb;
+  --bl-blue-700: #1d4ed8;
+  --bl-blue-800: #1e40af;
+  --bl-amber-50: #fffbeb;
+  --bl-amber-500: #f59e0b;
+  --bl-amber-600: #d97706;
+  --bl-amber-700: #b45309;
+  --bl-emerald-50: #ecfdf5;
+  --bl-emerald-600: #059669;
+  --bl-emerald-700: #047857;
+  --bl-red-50: #fef2f2;
+  --bl-red-600: #dc2626;
+  --bl-red-700: #b91c1c;
+
+  --bl-space-1: 0.25rem;
+  --bl-space-2: 0.5rem;
+  --bl-space-3: 0.75rem;
+  --bl-space-4: 1rem;
+  --bl-space-5: 1.25rem;
+  --bl-space-6: 1.5rem;
+
+  --bl-radius-md: 0.5rem;
+  --bl-radius-lg: 0.75rem;
+  --bl-radius-xl: 1rem;
+
+  /* Layer 2: Semantic Tokens (Light Mode) */
+  --bg-canvas: var(--bl-slate-50);
+  --bg-surface: #ffffff;
+  --bg-surface-muted: var(--bl-slate-100);
+  --text-primary: var(--bl-slate-900);
+  --text-secondary: var(--bl-slate-700);
+  --text-muted: var(--bl-slate-600);
+  --border-default: var(--bl-slate-200);
+  --border-strong: var(--bl-slate-300);
+  --accent-primary: var(--bl-blue-700);
+  --accent-primary-hover: var(--bl-blue-800);
+  --accent-primary-soft: var(--bl-blue-50);
+  --accent-amber: var(--bl-amber-600);
+  --status-success: var(--bl-emerald-700);
+  --status-warning: var(--bl-amber-700);
+  --status-danger: var(--bl-red-700);
+  --focus-ring: var(--bl-blue-500);
+
+  /* Layer 3: Component Tokens */
+  --sidebar-bg: var(--bl-navy-950);
+  --sidebar-border: #1e293b;
+  --card-bg: var(--bg-surface);
+  --card-border: var(--border-default);
+  --card-radius: var(--bl-radius-lg);
+  --input-bg: var(--bg-surface);
+  --input-border: var(--border-strong);
+  --btn-radius: var(--bl-radius-md);
+}
+
+.dark {
+  --bg-canvas: #090e1a;
+  --bg-surface: #111827;
+  --bg-surface-muted: #1e293b;
+  --text-primary: #f8fafc;
+  --text-secondary: #e2e8f0;
+  --text-muted: #94a3b8;
+  --border-default: #1f2937;
+  --border-strong: #334155;
+  --accent-primary: #3b82f6;
+  --accent-primary-hover: #2563eb;
+  --accent-primary-soft: rgba(59, 130, 246, 0.14);
+  --accent-amber: #f59e0b;
+  --status-success: #34d399;
+  --status-warning: #fbbf24;
+  --status-danger: #f87171;
+  --focus-ring: #60a5fa;
+
+  --sidebar-bg: #050811;
+  --sidebar-border: #1e293b;
+  --card-bg: var(--bg-surface);
+  --card-border: var(--border-default);
+  --input-bg: #0f172a;
+  --input-border: #334155;
+}
+
 @layer base {
   body {
-    @apply bg-slate-50 text-slate-900 antialiased;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: 'Plus Jakarta Sans', 'Inter', 'Segoe UI', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
   }
 }
 
-/* Keep compatibility utility classes for inner tax/report components */
+/* Smooth consistent scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+/* Compatibility classes for token-aligned sections */
 .card {
-  @apply bg-white border border-slate-200 rounded-xl p-5 mb-4 shadow-sm;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--card-radius);
+  @apply p-5 mb-4 shadow-sm;
 }
 .card-header {
-  @apply flex items-center justify-between gap-3 mb-3.5 flex-wrap;
+  @apply flex items-center justify-between gap-3 mb-4 flex-wrap;
 }
 .card-title {
-  @apply text-base font-semibold text-slate-900 m-0;
+  color: var(--text-primary);
+  @apply text-base font-semibold tracking-tight m-0;
 }
 .grid-2 {
   @apply grid grid-cols-1 md:grid-cols-2 gap-4;
@@ -29,10 +150,14 @@
   @apply grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3;
 }
 .stat-card {
-  @apply bg-white border border-slate-200 rounded-xl p-4 shadow-sm;
+  background-color: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--card-radius);
+  @apply p-4 shadow-sm transition-shadow;
 }
 .stat-label {
-  @apply text-[11px] uppercase tracking-wider font-semibold text-slate-500;
+  color: var(--text-muted);
+  @apply text-[11px] uppercase tracking-wider font-semibold;
 }
 .stat-value {
   @apply text-xl font-bold mt-1 tabular-nums;
@@ -41,91 +166,112 @@
   @apply flex flex-col gap-1.5 mb-3;
 }
 .field label {
-  @apply text-xs font-semibold text-slate-600;
+  color: var(--text-secondary);
+  @apply text-xs font-semibold;
 }
 .field input,
 .field select,
 .field textarea {
-  @apply text-sm px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600;
+  background-color: var(--input-bg);
+  border: 1px solid var(--input-border);
+  color: var(--text-primary);
+  @apply text-sm px-3 py-2 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 transition-colors;
 }
 .btn {
-  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer;
+  border-radius: var(--btn-radius);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
 }
 .btn-primary {
-  @apply bg-blue-700 border-blue-700 text-white hover:bg-blue-800;
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #ffffff;
+  @apply hover:bg-blue-800 dark:hover:bg-blue-600;
 }
 .btn-sm {
   @apply px-2.5 py-1.5 text-xs;
 }
 .btn-danger {
-  @apply text-red-700 border-red-200 bg-red-50 hover:bg-red-100;
+  @apply text-red-700 dark:text-red-300 border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70;
 }
 .table-wrap {
-  @apply overflow-x-auto border border-slate-200 rounded-lg;
+  border: 1px solid var(--border-default);
+  @apply overflow-x-auto rounded-lg;
 }
 table {
   @apply w-full border-collapse text-sm;
 }
 th {
-  @apply text-left px-3 py-2.5 text-[11px] uppercase tracking-wider font-semibold text-slate-600 bg-slate-50 border-b border-slate-200;
+  background-color: var(--bg-surface-muted);
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-default);
+  @apply text-left px-3 py-2.5 text-[11px] uppercase tracking-wider font-semibold;
 }
 td {
-  @apply text-left px-3 py-2.5 border-b border-slate-100 align-middle;
+  border-bottom: 1px solid var(--border-default);
+  @apply text-left px-3 py-2.5 align-middle;
 }
 .num {
   @apply text-right tabular-nums;
 }
 .badge {
-  @apply inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold;
+  @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap;
 }
 .badge-blue {
-  @apply bg-blue-50 text-blue-700;
+  @apply bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300;
 }
 .badge-green {
-  @apply bg-emerald-50 text-emerald-700;
+  @apply bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300;
 }
 .badge-amber {
-  @apply bg-amber-50 text-amber-800;
+  @apply bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300;
 }
 .badge-red {
-  @apply bg-red-50 text-red-700;
+  @apply bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300;
 }
 .badge-gray {
-  @apply bg-slate-100 text-slate-600;
+  @apply bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300;
 }
 .alert {
   @apply px-3.5 py-2.5 rounded-lg text-xs mb-3.5 border;
 }
 .alert-info {
-  @apply bg-blue-50 border-blue-200 text-blue-900;
+  @apply bg-blue-50 border-blue-200 text-blue-900 dark:bg-blue-950/50 dark:border-blue-900 dark:text-blue-200;
 }
 .alert-warning {
-  @apply bg-amber-50 border-amber-200 text-amber-900;
+  @apply bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/50 dark:border-amber-900 dark:text-amber-200;
 }
 .alert-error {
-  @apply bg-red-50 border-red-200 text-red-900;
+  @apply bg-red-50 border-red-200 text-red-900 dark:bg-red-950/50 dark:border-red-900 dark:text-red-200;
 }
 .alert-success {
-  @apply bg-emerald-50 border-emerald-200 text-emerald-900;
+  @apply bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/50 dark:border-emerald-900 dark:text-emerald-200;
 }
 .summary-box {
-  @apply bg-slate-50 border border-slate-200 rounded-xl p-4;
+  background-color: var(--bg-surface-muted);
+  border: 1px solid var(--border-default);
+  @apply rounded-xl p-4;
 }
 .summary-row {
   @apply flex justify-between py-1 text-sm;
 }
 .summary-row.total {
-  @apply border-t border-slate-300 mt-1.5 pt-2 font-bold text-base;
+  border-top: 1px solid var(--border-strong);
+  @apply mt-1.5 pt-2 font-bold text-base;
 }
 .checkbox-row {
   @apply inline-flex items-center gap-2 text-sm cursor-pointer;
 }
 .checkbox-row input[type='checkbox'] {
-  @apply w-4 h-4 m-0 rounded border-slate-300;
+  @apply w-4 h-4 m-0 rounded border-slate-300 accent-blue-700;
 }
 .modal-backdrop {
-  @apply fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4;
+  @apply fixed inset-0 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center z-50 p-4;
 }
 .modal-panel {
-  @apply bg-white rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl border border-slate-200;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  @apply rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl;
 }

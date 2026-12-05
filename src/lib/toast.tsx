@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useState } from 'react';
-import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { CheckCircle, Warning, Info, X } from '@phosphor-icons/react';
 
 export interface ToastInput {
   type: 'success' | 'error' | 'info';
@@ -29,39 +29,58 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ notify }}>
       {children}
-      <div className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+      <div
+        aria-live="polite"
+        className="fixed bottom-4 right-4 z-[100] flex w-full max-w-sm flex-col gap-2 pointer-events-none"
+      >
         {items.map((item) => (
           <div
             key={item.id}
-            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border p-3.5 shadow-lg bg-white ${
+            role={item.type === 'error' ? 'alert' : 'status'}
+            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border p-3.5 shadow-lg bg-[var(--bg-surface)] ${
               item.type === 'success'
-                ? 'border-emerald-200'
+                ? 'border-[var(--status-success-border)]'
                 : item.type === 'error'
-                  ? 'border-red-200'
-                  : 'border-blue-200'
+                  ? 'border-[var(--status-danger-border)]'
+                  : 'border-indigo-200 dark:border-indigo-800/70'
             }`}
           >
             {item.type === 'success' && (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+              <CheckCircle
+                className="h-4 w-4 text-[var(--status-success)] shrink-0 mt-0.5"
+                weight="duotone"
+                aria-hidden="true"
+              />
             )}
             {item.type === 'error' && (
-              <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+              <Warning
+                className="h-4 w-4 text-[var(--status-danger)] shrink-0 mt-0.5"
+                weight="duotone"
+                aria-hidden="true"
+              />
             )}
-            {item.type === 'info' && <Info className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />}
+            {item.type === 'info' && (
+              <Info
+                className="h-4 w-4 text-[var(--accent-primary)] shrink-0 mt-0.5"
+                weight="duotone"
+                aria-hidden="true"
+              />
+            )}
             <div className="flex-1 min-w-0">
-              <div className="text-xs font-semibold text-slate-900">{item.title}</div>
+              <div className="text-xs font-semibold text-[var(--text-primary)]">{item.title}</div>
               {item.description && (
-                <div className="text-[11px] text-slate-500 mt-0.5 break-words">
+                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 break-words">
                   {item.description}
                 </div>
               )}
             </div>
             <button
               type="button"
-              className="text-slate-400 hover:text-slate-600"
+              aria-label="Dismiss notification"
+              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]"
               onClick={() => setItems((prev) => prev.filter((x) => x.id !== item.id))}
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         ))}

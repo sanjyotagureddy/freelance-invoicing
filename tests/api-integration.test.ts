@@ -575,3 +575,130 @@ test('Seeded defaults include Sandeep Pralhad Agureddy and client OM MHE TECH PV
   assert.equal(client.state_code, '27');
   db.close();
 });
+
+test('Tenant deletion removes scoped records, blocks deleting last tenant, and promotes fallback default', async () => {
+  const srv = await startTestServer(':memory:');
+  try {
+    const loginAdmin = await jsonReq(srv.baseUrl, '/auth/login', 'POST', {
+      username: 'admin',
+      password: 'admin123',
+    });
+    const adminToken = loginAdmin.data.token as string;
+
+    const loginAcc = await jsonReq(srv.baseUrl, '/auth/login', 'POST', {
+      username: 'accountant',
+      password: 'accountant123',
+    });
+    const accToken = loginAcc.data.token as string;
+
+    // Seed first default business with a client and invoice
+    const b1Res = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'POST',
+      {
+        name: 'Primary Tenant',
+        legal_name: 'Primary Tenant LLP',
+        state_code: '27',
+        address: 'Mumbai',
+        is_default: true,
+      },
+      adminToken
+    );
+    assert.equal(b1Res.status, 201);
+    const b1Id = b1Res.data.business.id as number;
+
+    // Non-admin cannot delete a tenant
+    const forbiddenRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}`,
+      'DELETE',
+      { reason: 'Should be forbidden' },
+      accToken
+    );
+    assert.equal(forbiddenRes.status, 403);
+
+    // Cannot delete the last remaining business
+    const lastRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}`,
+      'DELETE',
+      { reason: 'Last business check' },
+      adminToken
+    );
+    assert.equal(lastRes.status, 400);
+
+    // Create a client & invoice inside b1 to verify clean FK cleanup
+    const cRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}/clients`,
+      'POST',
+      {
+        name: 'Tenant Client',
+        billing_address: 'Pune',
+        state_code: '27',
+      },
+      adminToken
+    );
+    assert.equal(cRes.status, 201);
+
+    const invRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}/invoices`,
+      'POST',
+      {
+        clientId: cRes.data.client.id,
+        invoiceDate: '2026-04-15',
+        items: [
+          {
+            description: 'Audit Consulting',
+            quantityMilli: 1000,
+            unitPricePaise: 1000000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(invRes.status, 201);
+
+    // Create second business
+    const b2Res = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'POST',
+      {
+        name: 'Surviving Tenant',
+        legal_name: 'Surviving Tenant Pvt Ltd',
+        state_code: '29',
+        address: 'Bengaluru',
+      },
+      adminToken
+    );
+    assert.equal(b2Res.status, 201);
+    const b2Id = b2Res.data.business.id as number;
+
+    // Admin deletes the first (default) business
+    const delRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}`,
+      'DELETE',
+      { reason: 'Cleanup test tenant' },
+      adminToken
+    );
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.data.deletedBusinessId, b1Id);
+
+    // Remaining business becomes default and deleted business rows are gone
+    const listRes = await jsonReq(srv.baseUrl, '/businesses', 'GET', undefined, adminToken);
+    assert.equal(listRes.data.businesses.length, 1);
+    assert.equal(listRes.data.businesses[0].id, b2Id);
+    assert.equal(listRes.data.businesses[0].is_default, 1);
+
+    const orphanInvoices = srv.ctx.db
+      .prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE business_id = ?')
+      .get(b1Id) as { cnt: number };
+    assert.equal(orphanInvoices.cnt, 0);
+  } finally {
+    await srv.close();
+  }
+});

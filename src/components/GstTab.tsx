@@ -1,8 +1,22 @@
 import React, { useEffect, useState } from 'react';
+import { Check, Percent, PlusCircle } from '@phosphor-icons/react';
 import { INDIAN_STATES, extractStateCodeFromGstin } from '../../shared/indianStates';
-import type { GstConfiguration, GstRate, GstRegistrationType, GstTaxabilityType, PricingMode, RoundingMode } from '../../shared/types';
+import type {
+  GstConfiguration,
+  GstRate,
+  GstRegistrationType,
+  GstTaxabilityType,
+  PricingMode,
+  RoundingMode,
+} from '../../shared/types';
 import { apiRequest } from '../api';
 import { bpsToInput, formatBps, parsePercentToBps } from '../utils/format';
+import { Alert } from './ui/alert';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
+import { Input, Label, Select, Switch, Textarea } from './ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 
 interface Props {
   businessId: number;
@@ -130,274 +144,313 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
   };
 
   return (
-    <div>
-      {msg && (
-        <div className={`alert ${msg.type === 'success' ? 'alert-success' : 'alert-error'}`}>
-          {msg.text}
-        </div>
-      )}
+    <div className="space-y-5">
+      {msg && <Alert variant={msg.type === 'success' ? 'success' : 'danger'}>{msg.text}</Alert>}
 
-      <div className="grid-2">
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">Business GST Registration &amp; Defaults</h2>
-            <span className={`badge ${gstEnabled ? 'badge-green' : 'badge-gray'}`}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+        <Card>
+          <CardHeader className="flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle>Business GST Registration &amp; Defaults</CardTitle>
+              <CardDescription>Place-of-origin state code, GSTIN &amp; default tax calculation preferences</CardDescription>
+            </div>
+            <Badge variant={gstEnabled ? 'success' : 'neutral'}>
               {gstEnabled ? 'GST Enabled' : 'GST Disabled'}
-            </span>
-          </div>
-          <form onSubmit={saveConfig}>
-            <div className="field">
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
+            </Badge>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={saveConfig} className="space-y-4">
+              <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
+                <label htmlFor="gst-enabled-switch" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                  Enable GST calculation for this business
+                </label>
+                <Switch
+                  id="gst-enabled-switch"
                   checked={gstEnabled}
-                  onChange={(e) => setGstEnabled(e.target.checked)}
-                />
-                Enable GST calculation for this business
-              </label>
-            </div>
-            <div className="grid-2">
-              <div className="field">
-                <label>Registration Type</label>
-                <select
-                  value={registrationType}
-                  onChange={(e) => setRegistrationType(e.target.value as GstRegistrationType)}
-                >
-                  <option value="REGULAR">Regular</option>
-                  <option value="COMPOSITION">Composition</option>
-                  <option value="UNREGISTERED">Unregistered</option>
-                  <option value="SEZ">SEZ</option>
-                  <option value="EXPORT">Export / LUT</option>
-                </select>
-              </div>
-              <div className="field">
-                <label>GSTIN</label>
-                <input
-                  value={gstin}
-                  onChange={(e) => handleGstinChange(e.target.value)}
-                  placeholder="27AAFFA1234K1Z5"
+                  onCheckedChange={setGstEnabled}
                 />
               </div>
-            </div>
-            <div className="grid-2">
-              <div className="field">
-                <label>Registered State (Place of Origin)</label>
-                <select value={stateCode} onChange={(e) => setStateCode(e.target.value)}>
-                  {INDIAN_STATES.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.code} - {s.name}
-                    </option>
-                  ))}
-                </select>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <Label htmlFor="gst-reg-type">Registration Type</Label>
+                  <Select
+                    id="gst-reg-type"
+                    value={registrationType}
+                    onChange={(e) => setRegistrationType(e.target.value as GstRegistrationType)}
+                  >
+                    <option value="REGULAR">Regular</option>
+                    <option value="COMPOSITION">Composition</option>
+                    <option value="UNREGISTERED">Unregistered</option>
+                    <option value="SEZ">SEZ</option>
+                    <option value="EXPORT">Export / LUT</option>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="gst-gstin">GSTIN</Label>
+                  <Input
+                    id="gst-gstin"
+                    value={gstin}
+                    onChange={(e) => handleGstinChange(e.target.value)}
+                    placeholder="27AAFFA1234K1Z5"
+                    className="font-mono"
+                  />
+                </div>
               </div>
-              <div className="field">
-                <label>Effective From</label>
-                <input
-                  type="date"
-                  value={effectiveFrom}
-                  onChange={(e) => setEffectiveFrom(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-            <div className="field">
-              <label>Registered Business Address</label>
-              <textarea
-                rows={2}
-                value={registeredAddress}
-                onChange={(e) => setRegisteredAddress(e.target.value)}
-                required
-              />
-            </div>
-            <div className="grid-3">
-              <div className="field">
-                <label>Default GST Rate</label>
-                <select
-                  value={defaultRateId}
-                  onChange={(e) => setDefaultRateId(e.target.value)}
-                >
-                  <option value="">-- Select Default --</option>
-                  {gstRates
-                    .filter((r) => r.is_active === 1)
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name} ({formatBps(r.rate_bps)})
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <Label htmlFor="gst-state">Registered State (Place of Origin)</Label>
+                  <Select
+                    id="gst-state"
+                    value={stateCode}
+                    onChange={(e) => setStateCode(e.target.value)}
+                  >
+                    {INDIAN_STATES.map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.code} - {s.name}
                       </option>
                     ))}
-                </select>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="gst-eff">Effective From</Label>
+                  <Input
+                    id="gst-eff"
+                    type="date"
+                    value={effectiveFrom}
+                    onChange={(e) => setEffectiveFrom(e.target.value)}
+                    required
+                  />
+                </div>
               </div>
-              <div className="field">
-                <label>Default Pricing Mode</label>
-                <select
-                  value={pricingMode}
-                  onChange={(e) => setPricingMode(e.target.value as PricingMode)}
-                >
-                  <option value="EXCLUSIVE">Exclusive of GST</option>
-                  <option value="INCLUSIVE">Inclusive of GST</option>
-                </select>
-              </div>
-              <div className="field">
-                <label>Invoice Rounding</label>
-                <select
-                  value={roundingMode}
-                  onChange={(e) => setRoundingMode(e.target.value as RoundingMode)}
-                >
-                  <option value="NEAREST_RUPEE">Nearest Rupee</option>
-                  <option value="UP_RUPEE">Round Up Rupee</option>
-                  <option value="DOWN_RUPEE">Round Down Rupee</option>
-                  <option value="NONE">Exact Paise (None)</option>
-                </select>
-              </div>
-            </div>
-            <div className="field">
-              <label>Audit Reason (optional)</label>
-              <input
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="e.g. Updated GSTIN or rounding preference"
-              />
-            </div>
-            <button className="btn btn-primary" type="submit">
-              Save GST Configuration
-            </button>
-          </form>
-        </div>
 
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">Add Custom GST Rate / SAC Preset</h2>
-          </div>
-          <form onSubmit={addRate}>
-            <div className="field">
-              <label>Rate Label</label>
-              <input
-                value={rateName}
-                onChange={(e) => setRateName(e.target.value)}
-                placeholder="e.g. GST 18% - SaaS Consulting"
-                required
-              />
-            </div>
-            <div className="grid-2">
-              <div className="field">
-                <label>Taxability Type</label>
-                <select
-                  value={taxability}
-                  onChange={(e) => setTaxability(e.target.value as GstTaxabilityType)}
-                >
-                  <option value="TAXABLE">Taxable</option>
-                  <option value="EXEMPT">Exempt</option>
-                  <option value="ZERO_RATED">Zero-Rated (Export/SEZ)</option>
-                  <option value="NON_GST">Non-GST</option>
-                </select>
-              </div>
-              <div className="field">
-                <label>Total GST Rate (%)</label>
-                <input
-                  value={taxability === 'TAXABLE' ? ratePct : '0'}
-                  onChange={(e) => setRatePct(e.target.value)}
-                  disabled={taxability !== 'TAXABLE'}
-                />
-              </div>
-            </div>
-            <div className="grid-2">
-              <div className="field">
-                <label>Default SAC Code</label>
-                <input
-                  value={sacCode}
-                  onChange={(e) => setSacCode(e.target.value)}
-                  placeholder="998314"
-                />
-              </div>
-              <div className="field">
-                <label>Effective From</label>
-                <input
-                  type="date"
-                  value={rateEffectiveFrom}
-                  onChange={(e) => setRateEffectiveFrom(e.target.value)}
+              <div>
+                <Label htmlFor="gst-addr">Registered Business Address</Label>
+                <Textarea
+                  id="gst-addr"
+                  rows={2}
+                  value={registeredAddress}
+                  onChange={(e) => setRegisteredAddress(e.target.value)}
                   required
                 />
               </div>
-            </div>
-            <div className="field">
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={rateIsDefault}
-                  onChange={(e) => setRateIsDefault(e.target.checked)}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <Label htmlFor="gst-def-rate">Default GST Rate</Label>
+                  <Select
+                    id="gst-def-rate"
+                    value={defaultRateId}
+                    onChange={(e) => setDefaultRateId(e.target.value)}
+                  >
+                    <option value="">-- Select Default --</option>
+                    {gstRates
+                      .filter((r) => r.is_active === 1)
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} ({formatBps(r.rate_bps)})
+                        </option>
+                      ))}
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="gst-pricing">Default Pricing Mode</Label>
+                  <Select
+                    id="gst-pricing"
+                    value={pricingMode}
+                    onChange={(e) => setPricingMode(e.target.value as PricingMode)}
+                  >
+                    <option value="EXCLUSIVE">Exclusive of GST</option>
+                    <option value="INCLUSIVE">Inclusive of GST</option>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="gst-rounding">Invoice Rounding</Label>
+                  <Select
+                    id="gst-rounding"
+                    value={roundingMode}
+                    onChange={(e) => setRoundingMode(e.target.value as RoundingMode)}
+                  >
+                    <option value="NEAREST_RUPEE">Nearest Rupee</option>
+                    <option value="UP_RUPEE">Round Up Rupee</option>
+                    <option value="DOWN_RUPEE">Round Down Rupee</option>
+                    <option value="NONE">Exact Paise (None)</option>
+                  </Select>
+                </div>
+              </div>
+
+              <div>
+                <Label htmlFor="gst-reason">Audit Reason (optional)</Label>
+                <Input
+                  id="gst-reason"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="e.g. Updated GSTIN or rounding preference"
                 />
-                Set as default GST rate for this business
-              </label>
-            </div>
-            <button className="btn btn-primary" type="submit">
-              Add GST Rate
-            </button>
-          </form>
-        </div>
+              </div>
+
+              <Button variant="primary" type="submit">
+                <Check className="h-4 w-4" aria-hidden="true" />
+                <span>Save GST Configuration</span>
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Add Custom GST Rate / SAC Preset</CardTitle>
+            <CardDescription>Create slab presets (0%, 5%, 12%, 18%, 28%, Exempt, SEZ LUT)</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={addRate} className="space-y-4">
+              <div>
+                <Label htmlFor="rate-label">Rate Label</Label>
+                <Input
+                  id="rate-label"
+                  value={rateName}
+                  onChange={(e) => setRateName(e.target.value)}
+                  placeholder="e.g. GST 18% - SaaS Consulting"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <Label htmlFor="rate-taxability">Taxability Type</Label>
+                  <Select
+                    id="rate-taxability"
+                    value={taxability}
+                    onChange={(e) => setTaxability(e.target.value as GstTaxabilityType)}
+                  >
+                    <option value="TAXABLE">Taxable</option>
+                    <option value="EXEMPT">Exempt</option>
+                    <option value="ZERO_RATED">Zero-Rated (Export/SEZ)</option>
+                    <option value="NON_GST">Non-GST</option>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="rate-pct">Total GST Rate (%)</Label>
+                  <Input
+                    id="rate-pct"
+                    value={taxability === 'TAXABLE' ? ratePct : '0'}
+                    onChange={(e) => setRatePct(e.target.value)}
+                    disabled={taxability !== 'TAXABLE'}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <Label htmlFor="rate-sac">Default SAC Code</Label>
+                  <Input
+                    id="rate-sac"
+                    value={sacCode}
+                    onChange={(e) => setSacCode(e.target.value)}
+                    placeholder="998314"
+                    className="font-mono"
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="rate-eff">Effective From</Label>
+                  <Input
+                    id="rate-eff"
+                    type="date"
+                    value={rateEffectiveFrom}
+                    onChange={(e) => setRateEffectiveFrom(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
+                <label htmlFor="rate-default" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                  Set as default GST rate for this business
+                </label>
+                <Switch
+                  id="rate-default"
+                  checked={rateIsDefault}
+                  onCheckedChange={setRateIsDefault}
+                />
+              </div>
+
+              <Button variant="primary" type="submit">
+                <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                <span>Add GST Rate</span>
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
       </div>
 
-      <div className="card">
-        <div className="card-header">
-          <h2 className="card-title">Configured GST Rates &amp; Taxability Rules</h2>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
+      <Card>
+        <CardHeader className="flex-row items-center justify-between gap-2 pb-3">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Percent className="h-4 w-4 text-[var(--accent-primary)]" weight="duotone" aria-hidden="true" />
+              <span>Configured GST Rates &amp; Taxability Rules ({gstRates.length})</span>
+            </CardTitle>
+            <CardDescription>Auto-splits total rate cleanly into CGST + SGST (Intra) or IGST (Inter)</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="pt-0">
+          <Table>
+            <TableHeader>
               <tr>
-                <th>Name</th>
-                <th>Taxability</th>
-                <th className="num">Total Rate</th>
-                <th className="num">CGST / SGST / IGST</th>
-                <th>SAC</th>
-                <th>Effective From</th>
-                <th>Status</th>
-                <th>Actions</th>
+                <TableHead>Name</TableHead>
+                <TableHead>Taxability</TableHead>
+                <TableHead className="text-right">Total Rate</TableHead>
+                <TableHead className="text-right">CGST / SGST / IGST</TableHead>
+                <TableHead>SAC</TableHead>
+                <TableHead>Effective From</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Actions</TableHead>
               </tr>
-            </thead>
-            <tbody>
+            </TableHeader>
+            <TableBody>
               {gstRates.map((r) => (
-                <tr key={r.id}>
-                  <td>
-                    <strong>{r.name}</strong>{' '}
-                    {r.is_default === 1 && <span className="badge badge-blue">Default</span>}
-                  </td>
-                  <td>{r.taxability_type}</td>
-                  <td className="num">{bpsToInput(r.rate_bps)}%</td>
-                  <td className="num">
+                <TableRow key={r.id}>
+                  <TableCell>
+                    <strong className="text-[var(--text-primary)]">{r.name}</strong>{' '}
+                    {r.is_default === 1 && <Badge variant="info">Default</Badge>}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="neutral">{r.taxability_type}</Badge>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums font-medium">
+                    {bpsToInput(r.rate_bps)}%
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums text-xs text-[var(--text-secondary)]">
                     {formatBps(r.cgst_bps)} / {formatBps(r.sgst_bps)} / {formatBps(r.igst_bps)}
-                  </td>
-                  <td>{r.sac_code || '-'}</td>
-                  <td>{r.effective_from}</td>
-                  <td>
-                    <span className={`badge ${r.is_active === 1 ? 'badge-green' : 'badge-gray'}`}>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{r.sac_code || '-'}</TableCell>
+                  <TableCell className="tabular-nums text-xs text-[var(--text-secondary)]">
+                    {r.effective_from}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={r.is_active === 1 ? 'success' : 'neutral'}>
                       {r.is_active === 1 ? 'Active' : 'Inactive'}
-                    </span>
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: 6 }}>
+                    </Badge>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-1.5">
                       {r.is_default !== 1 && r.is_active === 1 && (
-                        <button
-                          className="btn btn-sm"
-                          type="button"
-                          onClick={() => setAsDefaultRate(r)}
-                        >
+                        <Button size="sm" variant="outline" onClick={() => setAsDefaultRate(r)}>
                           Make Default
-                        </button>
+                        </Button>
                       )}
-                      <button
-                        className="btn btn-sm"
-                        type="button"
-                        onClick={() => toggleRateActive(r)}
-                      >
+                      <Button size="sm" variant="outline" onClick={() => toggleRateActive(r)}>
                         {r.is_active === 1 ? 'Deactivate' : 'Activate'}
-                      </button>
+                      </Button>
                     </div>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
     </div>
   );
 };
