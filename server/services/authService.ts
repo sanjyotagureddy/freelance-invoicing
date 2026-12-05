@@ -1,16 +1,26 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { UserBusinessAccessDTO, UserDTO, UserRole } from '../../shared/types.js';
+import type {
+  UserAccessScope,
+  UserBusinessAccessDTO,
+  UserDTO,
+  UserRole,
+  UserTenantAssignmentDTO,
+} from '../../shared/types.js';
 import { logAudit } from '../db/database.js';
 import { generateSessionToken, hashPassword, verifyPassword } from '../utils/crypto.js';
 
 export const PASSWORD_MIN_LENGTH = 10;
 
 function toUserDTO(row: Record<string, any>): UserDTO {
+  const role = row.role as UserRole;
+  const accessScope: UserAccessScope =
+    role === 'admin' || row.access_scope === 'ALL' ? 'ALL' : 'SELECTED';
   return {
     id: row.id,
     username: row.username,
     fullName: row.full_name,
-    role: row.role as UserRole,
+    role,
+    accessScope,
     isActive: row.is_active === 1,
     mustChangePassword: row.must_change_password === 1,
     createdAt: row.created_at,
@@ -41,8 +51,8 @@ export function createFirstAdmin(
   const now = new Date().toISOString();
   const info = db
     .prepare(
-      `INSERT INTO users (username, full_name, password_hash, role, is_active, must_change_password, created_at)
-       VALUES (?, ?, ?, 'admin', 1, 0, ?)`
+      `INSERT INTO users (username, full_name, password_hash, role, access_scope, is_active, must_change_password, created_at)
+       VALUES (?, ?, ?, 'admin', 'ALL', 1, 0, ?)`
     )
     .run(normalized, input.fullName.trim(), hash, now);
   const userId = Number(info.lastInsertRowid);
@@ -206,8 +216,20 @@ export function logoutSession(db: DatabaseSync, token?: string | null): void {
 }
 
 export function listUsers(db: DatabaseSync): UserDTO[] {
-  const rows = db.prepare('SELECT * FROM users ORDER BY id ASC').all() as Record<string, any>[];
-  return rows.map(toUserDTO);
+  const rows = db
+    .prepare(
+      `SELECT u.*,
+              (SELECT COUNT(*) FROM user_business_access uba WHERE uba.user_id = u.id) AS business_count,
+              (SELECT COUNT(*) FROM webauthn_credentials wc WHERE wc.user_id = u.id) AS passkey_count
+       FROM users u
+       ORDER BY u.id ASC`
+    )
+    .all() as Record<string, any>[];
+  return rows.map((row) => ({
+    ...toUserDTO(row),
+    businessCount: Number(row.business_count || 0),
+    passkeyCount: Number(row.passkey_count || 0),
+  }));
 }
 
 export function createUser(
@@ -217,6 +239,7 @@ export function createUser(
     fullName: string;
     password: string;
     role: UserRole;
+    accessScope?: UserAccessScope;
     mustChangePassword?: boolean;
   },
   actorUsername: string
@@ -236,12 +259,14 @@ export function createUser(
   const hash = hashPassword(input.password);
   const now = new Date().toISOString();
   const mustChange = input.mustChangePassword ? 1 : 0;
+  const resolvedScope: UserAccessScope =
+    input.role === 'admin' ? 'ALL' : input.accessScope === 'ALL' ? 'ALL' : 'SELECTED';
   const info = db
     .prepare(
-      `INSERT INTO users (username, full_name, password_hash, role, is_active, must_change_password, created_at)
-       VALUES (?, ?, ?, ?, 1, ?, ?)`
+      `INSERT INTO users (username, full_name, password_hash, role, access_scope, is_active, must_change_password, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`
     )
-    .run(normalized, input.fullName.trim(), hash, input.role, mustChange, now);
+    .run(normalized, input.fullName.trim(), hash, input.role, resolvedScope, mustChange, now);
   const newId = Number(info.lastInsertRowid);
 
   logAudit(db, {
@@ -250,7 +275,7 @@ export function createUser(
     entityId: newId,
     action: 'USER_CREATED',
     changedBy: actorUsername,
-    newValues: { username: normalized, role: input.role },
+    newValues: { username: normalized, role: input.role, accessScope: resolvedScope },
   });
 
   const row = db.prepare('SELECT * FROM users WHERE id = ?').get(newId) as Record<string, any>;
@@ -263,8 +288,10 @@ export function updateUser(
     id: number;
     fullName?: string;
     role?: UserRole;
+    accessScope?: UserAccessScope;
     isActive?: boolean;
     newPassword?: string;
+    mustChangePassword?: boolean;
   },
   actorUsername: string
 ): UserDTO {
@@ -294,15 +321,32 @@ export function updateUser(
 
   const nextFullName = input.fullName !== undefined ? input.fullName.trim() : existing.full_name;
   const nextRole = input.role ?? existing.role;
+  const nextScope: UserAccessScope =
+    nextRole === 'admin'
+      ? 'ALL'
+      : input.accessScope !== undefined
+        ? input.accessScope
+        : existing.role === 'admin'
+          ? 'SELECTED'
+          : existing.access_scope === 'ALL'
+            ? 'ALL'
+            : 'SELECTED';
   const nextActive = input.isActive !== undefined ? (input.isActive ? 1 : 0) : existing.is_active;
   const nextHash = input.newPassword ? hashPassword(input.newPassword) : existing.password_hash;
-  const nextMustChange = input.newPassword ? 1 : existing.must_change_password;
+  const nextMustChange =
+    input.mustChangePassword !== undefined
+      ? input.mustChangePassword
+        ? 1
+        : 0
+      : input.newPassword
+        ? 1
+        : existing.must_change_password;
 
   db.prepare(
-    `UPDATE users SET full_name = ?, role = ?, is_active = ?, password_hash = ?, must_change_password = ? WHERE id = ?`
-  ).run(nextFullName, nextRole, nextActive, nextHash, nextMustChange, existing.id);
+    `UPDATE users SET full_name = ?, role = ?, access_scope = ?, is_active = ?, password_hash = ?, must_change_password = ? WHERE id = ?`
+  ).run(nextFullName, nextRole, nextScope, nextActive, nextHash, nextMustChange, existing.id);
 
-  if (nextActive === 0) {
+  if (nextActive === 0 || input.newPassword) {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
   }
 
@@ -314,6 +358,7 @@ export function updateUser(
     changedBy: actorUsername,
     newValues: {
       role: nextRole,
+      accessScope: nextScope,
       isActive: nextActive === 1,
       passwordChanged: Boolean(input.newPassword),
     },
@@ -326,6 +371,171 @@ export function updateUser(
   return toUserDTO(updated);
 }
 
+export function deleteUserAccount(
+  db: DatabaseSync,
+  userId: number,
+  actorUser: UserDTO
+): { deletedUsername: string } {
+  const existing = db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .get(userId) as Record<string, any> | undefined;
+  if (!existing) {
+    throw new Error('User not found.');
+  }
+  if (existing.id === actorUser.id) {
+    throw new Error('You cannot delete your own signed-in user account.');
+  }
+  if (existing.role === 'admin' && existing.is_active === 1) {
+    const otherActiveAdmins = db
+      .prepare("SELECT id FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?")
+      .all(existing.id);
+    if (otherActiveAdmins.length === 0) {
+      throw new Error('Cannot delete the last active administrator.');
+    }
+  }
+
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
+  db.prepare('DELETE FROM users WHERE id = ?').run(existing.id);
+
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: existing.id,
+    action: 'USER_DELETED',
+    changedBy: actorUser.username,
+    oldValues: { username: existing.username, role: existing.role },
+  });
+
+  return { deletedUsername: String(existing.username) };
+}
+
+export function revokeUserSessions(
+  db: DatabaseSync,
+  userId: number,
+  actorUsername: string
+): { revokedCount: number; username: string } {
+  const existing = db
+    .prepare('SELECT id, username FROM users WHERE id = ?')
+    .get(userId) as { id: number; username: string } | undefined;
+  if (!existing) {
+    throw new Error('User not found.');
+  }
+  const res = db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
+  const revokedCount = Number(res.changes || 0);
+
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: existing.id,
+    action: 'USER_SESSIONS_REVOKED',
+    changedBy: actorUsername,
+    newValues: { username: existing.username, revokedCount },
+  });
+
+  return { revokedCount, username: existing.username };
+}
+
+export function listUserTenantAccess(
+  db: DatabaseSync,
+  userId: number
+): UserTenantAssignmentDTO[] {
+  const user = db.prepare('SELECT id FROM users WHERE id = ?').get(userId);
+  if (!user) {
+    throw new Error('User not found.');
+  }
+  const rows = db
+    .prepare(
+      `SELECT b.id AS business_id, b.name AS business_name, uba.role AS assigned_role
+       FROM user_business_access uba
+       INNER JOIN businesses b
+         ON b.id = uba.business_id AND b.is_active = 1
+       WHERE uba.user_id = ?
+       ORDER BY b.is_default DESC, b.name ASC, b.id ASC`
+    )
+    .all(userId) as Array<{
+    business_id: number;
+    business_name: string;
+    assigned_role: UserRole;
+  }>;
+
+  return rows.map((r) => ({
+    businessId: r.business_id,
+    businessName: r.business_name,
+    role: r.assigned_role,
+  }));
+}
+
+export function getUserAccessScope(db: DatabaseSync, userId: number): UserAccessScope {
+  const row = db
+    .prepare('SELECT role, access_scope FROM users WHERE id = ?')
+    .get(userId) as { role: UserRole; access_scope: string } | undefined;
+  if (!row) {
+    throw new Error('User not found.');
+  }
+  return row.role === 'admin' || row.access_scope === 'ALL' ? 'ALL' : 'SELECTED';
+}
+
+export function setUserTenantAccess(
+  db: DatabaseSync,
+  userId: number,
+  assignments: Array<{ businessId: number; role: UserRole }>,
+  actorUsername: string,
+  accessScope?: UserAccessScope
+): { accessScope: UserAccessScope; assignments: UserTenantAssignmentDTO[] } {
+  const user = db
+    .prepare('SELECT id, username, role, access_scope FROM users WHERE id = ?')
+    .get(userId) as { id: number; username: string; role: UserRole; access_scope: string } | undefined;
+  if (!user) {
+    throw new Error('User not found.');
+  }
+
+  const nextScope: UserAccessScope =
+    user.role === 'admin'
+      ? 'ALL'
+      : accessScope !== undefined
+        ? accessScope
+        : user.access_scope === 'ALL'
+          ? 'ALL'
+          : 'SELECTED';
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (accessScope !== undefined && user.role !== 'admin') {
+      db.prepare('UPDATE users SET access_scope = ? WHERE id = ?').run(nextScope, userId);
+    }
+    if (nextScope === 'SELECTED' || accessScope === undefined) {
+      db.prepare('DELETE FROM user_business_access WHERE user_id = ?').run(userId);
+      const ins = db.prepare(
+        'INSERT INTO user_business_access (user_id, business_id, role) VALUES (?, ?, ?)'
+      );
+      for (const a of assignments) {
+        ins.run(userId, a.businessId, a.role);
+      }
+    }
+    logAudit(db, {
+      businessId: null,
+      entityType: 'user_access',
+      entityId: userId,
+      action: 'USER_TENANT_ACCESS_UPDATED',
+      changedBy: actorUsername,
+      newValues: { username: user.username, accessScope: nextScope, assignments },
+    });
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  return {
+    accessScope: nextScope,
+    assignments: listUserTenantAccess(db, userId),
+  };
+}
+
 export function userCanAccessBusiness(
   db: DatabaseSync,
   user: UserDTO,
@@ -333,6 +543,9 @@ export function userCanAccessBusiness(
 ): { allowed: boolean; effectiveRole: UserRole } {
   if (user.role === 'admin') {
     return { allowed: true, effectiveRole: 'admin' };
+  }
+  if (user.accessScope === 'ALL') {
+    return { allowed: true, effectiveRole: user.role };
   }
   const row = db
     .prepare('SELECT role FROM user_business_access WHERE user_id = ? AND business_id = ?')

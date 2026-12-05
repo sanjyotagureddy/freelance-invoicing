@@ -97,7 +97,7 @@ export function generateReportData(
          FROM invoices i
          JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
          JOIN invoice_tax_details itd ON itd.invoice_id = i.id AND itd.business_id = i.business_id
-         WHERE i.business_id = ? AND i.status != 'CANCELLED' ${extra}
+         WHERE i.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}
          ORDER BY i.invoice_date ASC, i.id ASC`
       )
       .all(...params) as Record<string, any>[];
@@ -177,7 +177,7 @@ export function generateReportData(
                 SUM(ii.line_total_paise) AS total_paise
          FROM invoice_items ii
          JOIN invoices i ON i.id = ii.invoice_id AND i.business_id = ii.business_id
-         WHERE ii.business_id = ? AND i.status != 'CANCELLED' ${extra}
+         WHERE ii.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}
          GROUP BY ii.gst_rate_bps, ii.gst_taxability, COALESCE(ii.sac_code, '')
          ORDER BY ii.gst_rate_bps DESC`
       )
@@ -247,7 +247,7 @@ export function generateReportData(
          FROM tds_transactions t
          JOIN clients c ON c.id = t.client_id AND c.business_id = t.business_id
          JOIN invoices i ON i.id = t.invoice_id AND i.business_id = t.business_id
-         WHERE t.business_id = ? AND i.status != 'CANCELLED' ${extra}
+         WHERE t.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}
          ORDER BY t.deduction_date ASC, t.id ASC`
       )
       .all(...params) as Record<string, any>[];
@@ -307,7 +307,7 @@ export function generateReportData(
          JOIN clients c ON c.id = t.client_id AND c.business_id = t.business_id
          JOIN invoices i ON i.id = t.invoice_id AND i.business_id = t.business_id
          LEFT JOIN tds_certificates cert ON cert.id = t.certificate_id AND cert.business_id = t.business_id
-         WHERE t.business_id = ? AND i.status != 'CANCELLED' ${extra}
+         WHERE t.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}
          ORDER BY t.reconciliation_status ASC, t.deduction_date ASC`
       )
       .all(...params) as Record<string, any>[];
@@ -373,7 +373,7 @@ export function generateReportData(
          FROM tds_transactions t
          JOIN clients c ON c.id = t.client_id AND c.business_id = t.business_id
          JOIN invoices i ON i.id = t.invoice_id AND i.business_id = t.business_id
-         WHERE t.business_id = ? AND i.status != 'CANCELLED' ${extra}
+         WHERE t.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}
          GROUP BY c.id, c.name, c.pan
          ORDER BY total_tds_paise DESC`
       )
@@ -499,7 +499,7 @@ export function generateReportData(
               SUM(i.remaining_balance_paise) AS remaining_paise
        FROM invoices i
        LEFT JOIN invoice_tax_details itd ON itd.invoice_id = i.id AND itd.business_id = i.business_id
-       WHERE i.business_id = ? AND i.status != 'CANCELLED' ${extra}
+       WHERE i.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}
        GROUP BY i.financial_year
        ORDER BY i.financial_year DESC`
     )

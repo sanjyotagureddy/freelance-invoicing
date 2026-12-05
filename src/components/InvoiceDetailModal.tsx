@@ -273,26 +273,77 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                 </tr>
               </TableHeader>
               <TableBody>
-                {detail.items.map((it: any) => (
+                {detail.items.map((it: any) => {
+                  const rawLines = String(it.description || '')
+                    .split(/\r?\n/)
+                    .filter((l: string) => l.trim().length > 0);
+                  const headline = rawLines[0] || '';
+                  let parsedSubItems: Array<{ label: string; date?: string | null; amountPaise?: number | null }> = [];
+                  if (typeof it.sub_items_json === 'string' && it.sub_items_json.trim()) {
+                    try {
+                      const arr = JSON.parse(it.sub_items_json);
+                      if (Array.isArray(arr)) {
+                        parsedSubItems = arr.filter(
+                          (x: any) => typeof x?.label === 'string' && x.label.trim().length > 0
+                        );
+                      }
+                    } catch {
+                      // ignore malformed sub_items_json
+                    }
+                  }
+                  const textSubLines = rawLines
+                    .slice(1)
+                    .map((label) => ({ label, date: null, amountPaise: null }));
+                  const subEntries = [...textSubLines, ...parsedSubItems];
+                  return (
                   <TableRow key={it.id}>
-                    <TableCell className="font-medium">{it.description}</TableCell>
-                    <TableCell className="font-mono text-xs text-[var(--text-secondary)]">
+                    <TableCell className="align-top">
+                      <div className="font-medium text-[var(--text-primary)]">
+                        {headline}
+                        {it.item_date && (
+                          <span className="ml-2 text-[11px] font-normal text-[var(--text-muted)] tabular-nums">
+                            ({it.item_date})
+                          </span>
+                        )}
+                      </div>
+                      {subEntries.length > 0 && (
+                        <ul className="mt-1 space-y-0.5 pl-3 border-l-2 border-[var(--border-default)] text-xs text-[var(--text-secondary)]">
+                          {subEntries.map((sub, idx) => (
+                            <li key={idx}>
+                              <span>{sub.label}</span>
+                              {sub.date && (
+                                <span className="ml-1.5 text-[11px] text-[var(--text-muted)] tabular-nums">
+                                  ({sub.date})
+                                </span>
+                              )}
+                              {typeof sub.amountPaise === 'number' && sub.amountPaise > 0 && (
+                                <span className="ml-1.5 font-medium text-[var(--text-primary)] tabular-nums">
+                                  &mdash; {formatInr(sub.amountPaise)}
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </TableCell>
+                    <TableCell className="align-top font-mono text-xs text-[var(--text-secondary)]">
                       {it.sac_code || '-'}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">
+                    <TableCell className="align-top text-right tabular-nums">
                       {(it.quantity_milli / 1000).toFixed(2)}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">
+                    <TableCell className="align-top text-right tabular-nums">
                       {formatInr(it.taxable_value_paise)}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums text-[var(--text-secondary)]">
+                    <TableCell className="align-top text-right tabular-nums text-[var(--text-secondary)]">
                       {formatInr(it.total_gst_paise)} ({formatBps(it.gst_rate_bps)})
                     </TableCell>
-                    <TableCell className="text-right tabular-nums font-semibold">
+                    <TableCell className="align-top text-right tabular-nums font-semibold">
                       {formatInr(it.line_total_paise)}
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
 
@@ -500,7 +551,9 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                   onClick={() => onModifyInvoice(detail.invoice.id)}
                 >
                   <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Modify / Revise</span>
+                  <span>
+                    {detail.invoice.status === 'DRAFT' ? 'Edit / Issue Draft' : 'Modify / Revise'}
+                  </span>
                 </Button>
               )}
             </>

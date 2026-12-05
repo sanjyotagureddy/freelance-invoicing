@@ -4,6 +4,10 @@ import { paiseToIndianWords } from '../../shared/amountInWords.js';
 import {
   type InvoiceTemplateLayoutStyle,
 } from '../../shared/types.js';
+import {
+  calculateInvoiceFinancials,
+  type InvoiceCalculationInput,
+} from '../engine/calculator.js';
 import { bpsToPercentString, formatInrPaise, paiseToDecimalString } from '../engine/money.js';
 import { decryptSensitiveText } from '../utils/crypto.js';
 import { drawVectorQr, getPalette } from './invoicePdfStyles.js';
@@ -11,6 +15,73 @@ import { drawVectorQr, getPalette } from './invoicePdfStyles.js';
 export interface InvoicePdfOptions {
   templateIdOverride?: number | null;
   printerFriendly?: boolean;
+}
+
+function formatLineItemDate(iso: string | null | undefined): string | null {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso.trim())) return null;
+  const [y, m, d] = iso.trim().split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return iso.trim();
+  return dt.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+interface PdfSubEntry {
+  label: string;
+  dateText: string | null;
+  amountText: string | null;
+}
+
+function splitLineItemDisplay(
+  description: unknown,
+  itemDate?: string | null,
+  subItemsJson?: string | null
+): {
+  headline: string;
+  subEntries: PdfSubEntry[];
+} {
+  const rawLines = String(description || '')
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line, idx, arr) => line.trim().length > 0 || (idx > 0 && idx < arr.length - 1));
+  const title = rawLines[0]?.trim() || 'Service';
+  const formattedDate = formatLineItemDate(itemDate);
+
+  const subEntries: PdfSubEntry[] = rawLines
+    .slice(1)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .map((label) => ({ label, dateText: null, amountText: null }));
+
+  if (subItemsJson) {
+    try {
+      const parsed = JSON.parse(subItemsJson);
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          const lbl = typeof entry?.label === 'string' ? entry.label.trim() : '';
+          if (!lbl) continue;
+          const dateText = formatLineItemDate(entry?.date);
+          const amtNum = Number(entry?.amountPaise);
+          const amountText =
+            Number.isFinite(amtNum) && amtNum > 0
+              ? formatInrPaise(Math.round(amtNum), '')
+              : null;
+          subEntries.push({ label: lbl, dateText, amountText });
+        }
+      }
+    } catch {
+      // ignore malformed sub_items_json
+    }
+  }
+
+  return {
+    headline: formattedDate ? `${title} (${formattedDate})` : title,
+    subEntries,
+  };
 }
 
 export function generateInvoicePdfBuffer(
@@ -50,6 +121,153 @@ export function generateInvoicePdfBuffer(
   const items = db
     .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? AND business_id = ? ORDER BY id ASC')
     .all(invoiceId, businessId) as Record<string, any>[];
+
+  return renderInvoicePdfFromRecords(
+    db,
+    businessId,
+    { invoice, taxDetails, tdsDetails, items },
+    options
+  );
+}
+
+export interface PreviewInvoicePdfParams {
+  clientId: number;
+  templateId?: number | null;
+  bankAccountId?: number | null;
+  invoiceNumber?: string | null;
+  dueDate?: string | null;
+  billingPeriodFrom?: string | null;
+  billingPeriodTo?: string | null;
+  durationMonths?: number | null;
+  billingPeriodLabel?: string | null;
+  notes?: string | null;
+  revisionNumber?: number;
+  calcInput: InvoiceCalculationInput;
+}
+
+export function generatePreviewInvoicePdfBuffer(
+  db: DatabaseSync,
+  businessId: number,
+  params: PreviewInvoicePdfParams,
+  options?: InvoicePdfOptions
+): Promise<{ buffer: Buffer; invoiceNumber: string }> {
+  const business = db
+    .prepare('SELECT * FROM businesses WHERE id = ?')
+    .get(businessId) as Record<string, any> | undefined;
+  if (!business) {
+    throw new Error(`Business ${businessId} not found`);
+  }
+
+  const client = db
+    .prepare('SELECT * FROM clients WHERE id = ? AND business_id = ?')
+    .get(params.clientId, businessId) as Record<string, any> | undefined;
+  if (!client) {
+    throw new Error(`Client ${params.clientId} not found for business ${businessId}`);
+  }
+
+  const calc = calculateInvoiceFinancials(db, params.calcInput);
+  const seqNum = Number(business.next_invoice_seq || 1);
+  const padding = Number(business.seq_padding || 4);
+  const prefix = String(business.invoice_prefix || 'INV');
+  const defaultNum = `${prefix}-${calc.financialYear}-${String(seqNum).padStart(padding, '0')}`;
+  const previewNumber = params.invoiceNumber?.trim() || `${defaultNum} (PREVIEW)`;
+  const resolvedBankId = params.bankAccountId ?? client.preferred_bank_account_id ?? null;
+
+  const invoice: Record<string, any> = {
+    invoice_number: previewNumber,
+    financial_year: calc.financialYear,
+    invoice_date: params.calcInput.invoiceDate,
+    due_date: params.dueDate ?? null,
+    billing_period_from: params.billingPeriodFrom ?? null,
+    billing_period_to: params.billingPeriodTo ?? null,
+    duration_months: params.durationMonths ?? null,
+    billing_period_label: params.billingPeriodLabel ?? null,
+    status: 'PREVIEW',
+    revision_number: params.revisionNumber ?? 0,
+    template_id: params.templateId ?? null,
+    bank_account_id: resolvedBankId,
+    place_of_supply_state_code: calc.placeOfSupplyStateCode,
+    place_of_supply_state_name: calc.placeOfSupplyStateName,
+    taxable_value_paise: calc.taxableValuePaise,
+    rounding_adjustment_paise: calc.roundingAdjustmentPaise,
+    gross_invoice_amount_paise: calc.grossInvoiceAmountPaise,
+    net_payable_paise: calc.netPayablePaise,
+    actual_cash_received_paise: 0,
+    remaining_balance_paise: calc.netPayablePaise,
+    currency: 'INR',
+    notes: params.notes ?? null,
+    digitally_signed: 0,
+    biz_name: business.name,
+    biz_legal_name: business.legal_name,
+    biz_address: business.address,
+    biz_pan: business.pan,
+    biz_signatory_name: business.signatory_name,
+    biz_signature_image_data: business.signature_image_data,
+    biz_email: business.email,
+    biz_phone: business.phone,
+    biz_state_code: business.state_code,
+    biz_state_name: business.state_name,
+    client_name: client.name,
+    client_address: client.billing_address,
+    client_email: client.email,
+    client_phone: client.phone,
+    client_pan: client.pan,
+    client_gstin: client.gstin,
+    client_state_code: client.state_code,
+    client_state_name: client.state_name,
+  };
+
+  const taxDetails: Record<string, any> = {
+    gst_enabled: calc.gstEnabled ? 1 : 0,
+    gstin: calc.gstin,
+    supply_type: calc.supplyType,
+    cgst_paise: calc.cgstPaise,
+    sgst_paise: calc.sgstPaise,
+    igst_paise: calc.igstPaise,
+    total_gst_paise: calc.gstAmountPaise,
+  };
+
+  const tdsDetails: Record<string, any> = {
+    tds_applicable: calc.tds.tdsApplicable ? 1 : 0,
+    tds_section: calc.tds.tdsSection,
+    rate_bps: calc.tds.rateBps,
+    tds_amount_paise: calc.tds.tdsAmountPaise,
+  };
+
+  const items: Record<string, any>[] = calc.items.map((item) => ({
+    item_kind: item.itemKind,
+    description: item.description,
+    item_date: item.itemDate,
+    sub_items_json: item.subItems.length > 0 ? JSON.stringify(item.subItems) : null,
+    sac_code: item.sacCode,
+    quantity_milli: item.quantityMilli,
+    unit_price_paise: item.unitPricePaise,
+    gst_rate_bps: item.gstRateBps,
+    taxable_value_paise: item.taxableValuePaise,
+    total_gst_paise: item.totalGstPaise,
+    line_total_paise: item.lineTotalPaise,
+  }));
+
+  return renderInvoicePdfFromRecords(
+    db,
+    businessId,
+    { invoice, taxDetails, tdsDetails, items },
+    options
+  );
+}
+
+function renderInvoicePdfFromRecords(
+  db: DatabaseSync,
+  businessId: number,
+  data: {
+    invoice: Record<string, any>;
+    taxDetails: Record<string, any> | undefined;
+    tdsDetails: Record<string, any> | undefined;
+    items: Record<string, any>[];
+  },
+  options?: InvoicePdfOptions
+): Promise<{ buffer: Buffer; invoiceNumber: string }> {
+  const { invoice, taxDetails, tdsDetails, items } = data;
 
   const requestedTemplateId = options?.templateIdOverride ?? invoice.template_id;
   const template =
@@ -603,101 +821,258 @@ export function generateInvoicePdfBuffer(
     };
 
     let tableY = drawTableHeader(afterPartnerY);
-    let tableStartOnPage = afterPartnerY;
+    let segmentStartY = tableY;
 
-    items.forEach((item, index) => {
-      const descHeight = doc.heightOfString(String(item.description || ''), {
-        width: cols[1].w - 6,
-      });
-      const rowHeight = Math.max(20, descHeight + 8);
-
-      if (tableY + rowHeight > 685) {
-        if (palette.verticalGrid) {
-          for (const col of cols) {
-            doc
-              .moveTo(col.x, tableStartOnPage)
-              .lineTo(col.x, tableY)
-              .strokeColor(palette.border)
-              .lineWidth(0.5)
-              .stroke();
-          }
-          doc
-            .moveTo(rightEdge, tableStartOnPage)
-            .lineTo(rightEdge, tableY)
-            .strokeColor(palette.border)
-            .lineWidth(0.5)
-            .stroke();
-        }
-        doc.addPage();
-        drawPageChrome();
-        tableStartOnPage = 24;
-        tableY = drawTableHeader(24);
-      }
-
-      if (index % 2 === 1 && !palette.verticalGrid && !palette.inkSaver) {
-        doc.rect(left, tableY, pageWidth, rowHeight).fill(palette.zebraBg);
-      }
-
-      const qtyStr = (item.quantity_milli / 1000).toFixed(item.quantity_milli % 1000 === 0 ? 0 : 2);
-      const rateStr = formatInrPaise(item.unit_price_paise, '');
-      const gstStr = showTax ? bpsToPercentString(item.gst_rate_bps) : '-';
-      const taxAmtStr = showTax ? formatInrPaise(item.total_gst_paise, '') : '0.00';
-      const totalStr = formatInrPaise(showTax ? item.line_total_paise : item.taxable_value_paise, '');
-
-      const cellY = tableY + 5;
-      doc.font('Helvetica').fontSize(8.2).fillColor('#475569');
-      doc.text(String(index + 1), cols[0].x + 2, cellY, { width: cols[0].w - 4, align: 'center' });
-
-      doc.font('Helvetica-Bold').fillColor('#0f172a');
-      doc.text(String(item.description || ''), cols[1].x + 3, cellY, { width: cols[1].w - 6 });
-
-      doc.font('Helvetica').fillColor('#334155');
-      let ci = 2;
-      if (showSac) {
-        doc.text(item.sac_code || '-', cols[ci].x + 3, cellY, { width: cols[ci].w - 6 });
-        ci++;
-      }
-      doc.text(qtyStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
-      ci++;
-      doc.text(rateStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
-      ci++;
-      doc.text(formatInrPaise(item.taxable_value_paise, ''), cols[ci].x + 3, cellY, {
-        width: cols[ci].w - 6,
-        align: 'right',
-      });
-      ci++;
-      doc.text(gstStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
-      ci++;
-      doc.text(taxAmtStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
-      ci++;
-      doc.font('Helvetica-Bold').fillColor('#0f172a');
-      doc.text(totalStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
-
-      tableY += rowHeight;
-      doc
-        .moveTo(left, tableY)
-        .lineTo(rightEdge, tableY)
-        .strokeColor(palette.verticalGrid ? palette.border : '#e2e8f0')
-        .lineWidth(0.5)
-        .stroke();
-    });
-
-    if (palette.verticalGrid) {
+    const closeVerticalGridSegment = (fromY: number, toY: number) => {
+      if (!palette.verticalGrid || toY <= fromY) return;
       for (const col of cols) {
         doc
-          .moveTo(col.x, tableStartOnPage)
-          .lineTo(col.x, tableY)
+          .moveTo(col.x, fromY)
+          .lineTo(col.x, toY)
           .strokeColor(palette.border)
-          .lineWidth(0.6)
+          .lineWidth(0.55)
           .stroke();
       }
       doc
-        .moveTo(rightEdge, tableStartOnPage)
-        .lineTo(rightEdge, tableY)
+        .moveTo(rightEdge, fromY)
+        .lineTo(rightEdge, toY)
         .strokeColor(palette.border)
+        .lineWidth(0.55)
+        .stroke();
+    };
+
+    const startNewTablePage = () => {
+      closeVerticalGridSegment(segmentStartY, tableY);
+      doc.addPage();
+      drawPageChrome();
+      tableY = drawTableHeader(24);
+      segmentStartY = tableY;
+    };
+
+    const drawSectionBanner = (title: string, subtotalPaise: number | null) => {
+      const bannerH = 18;
+      if (!palette.inkSaver) {
+        doc.rect(left, tableY, pageWidth, bannerH).fill(palette.cardHeaderFill);
+      }
+      doc
+        .moveTo(left, tableY)
+        .lineTo(rightEdge, tableY)
+        .strokeColor(palette.verticalGrid ? palette.border : '#cbd5e1')
         .lineWidth(0.6)
         .stroke();
-    }
+      doc
+        .moveTo(left, tableY + bannerH)
+        .lineTo(rightEdge, tableY + bannerH)
+        .strokeColor(palette.verticalGrid ? palette.border : '#cbd5e1')
+        .lineWidth(0.6)
+        .stroke();
+      if (palette.verticalGrid) {
+        doc
+          .moveTo(left, tableY)
+          .lineTo(left, tableY + bannerH)
+          .strokeColor(palette.border)
+          .lineWidth(0.55)
+          .stroke();
+        doc
+          .moveTo(rightEdge, tableY)
+          .lineTo(rightEdge, tableY + bannerH)
+          .strokeColor(palette.border)
+          .lineWidth(0.55)
+          .stroke();
+      }
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(7.4)
+        .fillColor('#334155')
+        .text(title, left + 6, tableY + 5, { width: 260 });
+      if (subtotalPaise !== null) {
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(7.4)
+          .fillColor('#0f172a')
+          .text(`Subtotal: ${formatInrPaise(subtotalPaise)}`, rightEdge - 190, tableY + 5, {
+            width: 184,
+            align: 'right',
+          });
+      }
+      tableY += bannerH;
+      segmentStartY = tableY;
+    };
+
+    const isExpenseRow = (it: Record<string, any>) =>
+      it.item_kind === 'EXPENSE' ||
+      Boolean(it.item_date) ||
+      (typeof it.sub_items_json === 'string' && it.sub_items_json.trim().length > 2);
+
+    const serviceItems = items.filter((it) => !isExpenseRow(it));
+    const expenseItems = items.filter((it) => isExpenseRow(it));
+    const sumSectionTotal = (rows: Record<string, any>[]) =>
+      rows.reduce(
+        (acc, it) => acc + Number(showTax ? it.line_total_paise : it.taxable_value_paise || 0),
+        0
+      );
+
+    const sections: Array<{
+      title: string | null;
+      rows: Record<string, any>[];
+      subtotalPaise: number | null;
+    }> =
+      serviceItems.length > 0 && expenseItems.length > 0
+        ? [
+            {
+              title: 'SERVICES & CONSULTANCY',
+              rows: serviceItems,
+              subtotalPaise: sumSectionTotal(serviceItems),
+            },
+            {
+              title: 'REIMBURSABLE EXPENSES',
+              rows: expenseItems,
+              subtotalPaise: sumSectionTotal(expenseItems),
+            },
+          ]
+        : expenseItems.length > 0
+          ? [
+              {
+                title: 'REIMBURSABLE EXPENSES',
+                rows: expenseItems,
+                subtotalPaise: sumSectionTotal(expenseItems),
+              },
+            ]
+          : [{ title: null, rows: serviceItems, subtotalPaise: null }];
+
+    const measureRowLayout = (item: Record<string, any>) => {
+      const { headline, subEntries } = splitLineItemDisplay(
+        item.description,
+        item.item_date,
+        item.sub_items_json
+      );
+      doc.font('Helvetica-Bold').fontSize(8.2);
+      const headH = doc.heightOfString(headline, {
+        width: cols[1].w - 6,
+      });
+      const hasAnyAmount = subEntries.some((s) => s.amountText !== null);
+      const amtColW = hasAnyAmount ? 46 : 0;
+      const subLabelW = cols[1].w - 15 - amtColW;
+      doc.font('Helvetica').fontSize(7.2);
+      const measuredSubs = subEntries.map((sub) => {
+        const displayLabel = sub.dateText ? `${sub.label} (${sub.dateText})` : sub.label;
+        const h = doc.heightOfString(displayLabel, { width: subLabelW });
+        return { ...sub, displayLabel, height: Math.max(9.5, h) };
+      });
+      const subBlockH =
+        measuredSubs.length > 0
+          ? 3 + measuredSubs.reduce((acc, s) => acc + s.height + 2, -2)
+          : 0;
+      const descHeight = headH + subBlockH;
+      const rowHeight = Math.max(20, descHeight + 9);
+      return { headline, measuredSubs, subLabelW, amtColW, headH, rowHeight };
+    };
+
+    sections.forEach((section, sectionIdx) => {
+      if (section.title && section.rows.length > 0) {
+        closeVerticalGridSegment(segmentStartY, tableY);
+        const firstLayout = measureRowLayout(section.rows[0]);
+        const sectionGap = sectionIdx > 0 ? 10 : 0;
+        if (tableY + sectionGap + 18 + firstLayout.rowHeight > 685) {
+          startNewTablePage();
+        } else if (sectionGap > 0) {
+          tableY += sectionGap;
+          segmentStartY = tableY;
+        }
+        drawSectionBanner(section.title, section.subtotalPaise);
+      }
+
+      section.rows.forEach((item, indexInSection) => {
+        const { headline, measuredSubs, subLabelW, amtColW, headH, rowHeight } =
+          measureRowLayout(item);
+
+        if (tableY + rowHeight > 685) {
+          startNewTablePage();
+        }
+
+        if (indexInSection % 2 === 1 && !palette.verticalGrid && !palette.inkSaver) {
+          doc.rect(left, tableY, pageWidth, rowHeight).fill(palette.zebraBg);
+        }
+
+        const qtyStr = (item.quantity_milli / 1000).toFixed(item.quantity_milli % 1000 === 0 ? 0 : 2);
+        const rateStr = formatInrPaise(item.unit_price_paise, '');
+        const gstStr = showTax ? bpsToPercentString(item.gst_rate_bps) : '-';
+        const taxAmtStr = showTax ? formatInrPaise(item.total_gst_paise, '') : '0.00';
+        const totalStr = formatInrPaise(showTax ? item.line_total_paise : item.taxable_value_paise, '');
+
+        const cellY = tableY + 5;
+        doc.font('Helvetica').fontSize(8.2).fillColor('#475569');
+        doc.text(String(indexInSection + 1), cols[0].x + 2, cellY, {
+          width: cols[0].w - 4,
+          align: 'center',
+        });
+
+        doc.font('Helvetica-Bold').fontSize(8.2).fillColor('#0f172a');
+        doc.text(headline, cols[1].x + 3, cellY, { width: cols[1].w - 6 });
+        if (measuredSubs.length > 0) {
+          const subStartY = cellY + headH + 2.5;
+          let sy = subStartY;
+          for (const sub of measuredSubs) {
+            doc
+              .font('Helvetica')
+              .fontSize(7.2)
+              .fillColor('#475569')
+              .text(sub.displayLabel, cols[1].x + 10, sy, { width: subLabelW });
+            if (sub.amountText && amtColW > 0) {
+              doc
+                .font('Helvetica')
+                .fontSize(7.2)
+                .fillColor('#334155')
+                .text(sub.amountText, cols[1].x + cols[1].w - amtColW - 4, sy, {
+                  width: amtColW,
+                  align: 'right',
+                });
+            }
+            sy += sub.height + 2;
+          }
+          const subEndY = sy - 2;
+          doc
+            .moveTo(cols[1].x + 6, subStartY + 1)
+            .lineTo(cols[1].x + 6, subEndY)
+            .strokeColor('#cbd5e1')
+            .lineWidth(0.9)
+            .stroke();
+        }
+        doc.fontSize(8.2);
+
+        doc.font('Helvetica').fillColor('#334155');
+        let ci = 2;
+        if (showSac) {
+          doc.text(item.sac_code || '-', cols[ci].x + 3, cellY, { width: cols[ci].w - 6 });
+          ci++;
+        }
+        doc.text(qtyStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
+        ci++;
+        doc.text(rateStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
+        ci++;
+        doc.text(formatInrPaise(item.taxable_value_paise, ''), cols[ci].x + 3, cellY, {
+          width: cols[ci].w - 6,
+          align: 'right',
+        });
+        ci++;
+        doc.text(gstStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
+        ci++;
+        doc.text(taxAmtStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
+        ci++;
+        doc.font('Helvetica-Bold').fillColor('#0f172a');
+        doc.text(totalStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
+
+        tableY += rowHeight;
+        doc
+          .moveTo(left, tableY)
+          .lineTo(rightEdge, tableY)
+          .strokeColor(palette.verticalGrid ? palette.border : '#e2e8f0')
+          .lineWidth(0.5)
+          .stroke();
+      });
+    });
+
+    closeVerticalGridSegment(segmentStartY, tableY);
 
     // =========================================================================
     // AMOUNT IN WORDS BAR

@@ -267,6 +267,50 @@ function runMigrations(db: DatabaseSync): void {
     db.exec('ALTER TABLE invoices ADD COLUMN last_revised_at TEXT');
   }
 
+  const itemCols = db.prepare('PRAGMA table_info(invoice_items)').all() as Array<{ name: string }>;
+  const itemColNames = new Set(itemCols.map((c) => c.name));
+  if (!itemColNames.has('item_date')) {
+    db.exec('ALTER TABLE invoice_items ADD COLUMN item_date TEXT');
+  }
+  if (!itemColNames.has('sub_items_json')) {
+    db.exec('ALTER TABLE invoice_items ADD COLUMN sub_items_json TEXT');
+  }
+  if (!itemColNames.has('item_kind')) {
+    db.exec(
+      "ALTER TABLE invoice_items ADD COLUMN item_kind TEXT NOT NULL DEFAULT 'SERVICE'"
+    );
+  }
+
+  const serviceCols = db.prepare('PRAGMA table_info(services)').all() as Array<{ name: string }>;
+  const serviceColNames = new Set(serviceCols.map((c) => c.name));
+  if (!serviceColNames.has('item_kind')) {
+    db.exec(
+      "ALTER TABLE services ADD COLUMN item_kind TEXT NOT NULL DEFAULT 'SERVICE'"
+    );
+    db.exec(
+      `UPDATE services SET item_kind = 'EXPENSE'
+       WHERE lower(name) LIKE '%expense%'
+          OR lower(name) LIKE '%travel%'
+          OR lower(name) LIKE '%food%'
+          OR lower(name) LIKE '%lodging%'
+          OR lower(name) LIKE '%accommodation%'`
+    );
+  }
+  // Default unpriced seeded expense presets to NON_GST (plain pass-through expenses)
+  db.exec(
+    `UPDATE services
+     SET gst_taxability = 'NON_GST', gst_rate_id = NULL
+     WHERE item_kind = 'EXPENSE'
+       AND default_unit_price_paise = 0
+       AND gst_taxability = 'TAXABLE'
+       AND lower(name) IN (
+         'travel & conveyance expense',
+         'food & meal expense',
+         'accommodation / lodging expense',
+         'courier, printing & misc expense'
+       )`
+  );
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS invoice_revisions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -310,6 +354,11 @@ function runMigrations(db: DatabaseSync): void {
   const userColNames = new Set(userCols.map((c) => c.name));
   if (!userColNames.has('must_change_password')) {
     db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!userColNames.has('access_scope')) {
+    db.exec(
+      "ALTER TABLE users ADD COLUMN access_scope TEXT NOT NULL DEFAULT 'SELECTED'"
+    );
   }
 
   // One-time migration for fail-closed business access: preserve existing non-admin operators
@@ -755,6 +804,7 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
   const presets: Array<{
     name: string;
     description: string;
+    itemKind: 'SERVICE' | 'EXPENSE';
     sacCode: string;
     defaultPricePaise: number;
     taxability: 'TAXABLE' | 'EXEMPT' | 'ZERO_RATED' | 'NON_GST';
@@ -762,6 +812,7 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
     {
       name: 'Consultant Charges',
       description: 'Default professional consulting & advisory engagement fee (configurable)',
+      itemKind: 'SERVICE',
       sacCode: '998314',
       defaultPricePaise: 2500000, // Rs 25,000
       taxability: 'TAXABLE',
@@ -769,6 +820,7 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
     {
       name: 'Retainer / Advisory Fee',
       description: 'Monthly ongoing consulting retainer and strategic advisory',
+      itemKind: 'SERVICE',
       sacCode: '998311',
       defaultPricePaise: 3000000, // Rs 30,000
       taxability: 'TAXABLE',
@@ -776,6 +828,7 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
     {
       name: 'Special Charges',
       description: 'Priority turnaround, weekend support, or special engagement charges',
+      itemKind: 'SERVICE',
       sacCode: '999799',
       defaultPricePaise: 500000, // Rs 5,000
       taxability: 'TAXABLE',
@@ -783,30 +836,34 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
     {
       name: 'Travel & Conveyance Expense',
       description: 'Reimbursable flight, rail, cab & local travel expenses',
+      itemKind: 'EXPENSE',
       sacCode: '996411',
       defaultPricePaise: 0,
-      taxability: 'TAXABLE',
+      taxability: 'NON_GST',
     },
     {
       name: 'Food & Meal Expense',
       description: 'Reimbursable business meals & subsistence expenses',
+      itemKind: 'EXPENSE',
       sacCode: '996331',
       defaultPricePaise: 0,
-      taxability: 'TAXABLE',
+      taxability: 'NON_GST',
     },
     {
       name: 'Accommodation / Lodging Expense',
       description: 'Reimbursable hotel & outstation lodging expenses',
+      itemKind: 'EXPENSE',
       sacCode: '996311',
       defaultPricePaise: 0,
-      taxability: 'TAXABLE',
+      taxability: 'NON_GST',
     },
     {
       name: 'Courier, Printing & Misc Expense',
       description: 'Reimbursable courier, stationery, software & out-of-pocket charges',
+      itemKind: 'EXPENSE',
       sacCode: '996812',
       defaultPricePaise: 0,
-      taxability: 'TAXABLE',
+      taxability: 'NON_GST',
     },
   ];
 
@@ -815,8 +872,8 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
   );
   const insertStmt = db.prepare(`
     INSERT INTO services (
-      business_id, name, description, sac_code, default_unit_price_paise, gst_rate_id, gst_taxability, is_active
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+      business_id, name, description, item_kind, sac_code, default_unit_price_paise, gst_rate_id, gst_taxability, is_active
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
   `);
 
   for (const p of presets) {
@@ -825,9 +882,10 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
         businessId,
         p.name,
         p.description,
+        p.itemKind,
         p.sacCode,
         p.defaultPricePaise,
-        gstRateId,
+        p.taxability === 'NON_GST' ? null : gstRateId,
         p.taxability
       );
     }

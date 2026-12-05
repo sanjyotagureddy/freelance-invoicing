@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, PencilSimple, PlusCircle } from '@phosphor-icons/react';
-import type { GstRate, GstTaxabilityType, ServiceItem } from '../../shared/types';
+import type { CatalogItemKind, GstRate, GstTaxabilityType, ServiceItem } from '../../shared/types';
 import { apiRequest } from '../api';
 import { useToast } from '../lib/toast';
 import { paiseToInput, parseRupeesToPaise } from '../utils/format';
@@ -40,6 +40,7 @@ export const TenantServicesModal: React.FC<Props> = ({
   const [showAdd, setShowAdd] = useState(false);
   const [fName, setFName] = useState('');
   const [fDesc, setFDesc] = useState('');
+  const [fItemKind, setFItemKind] = useState<CatalogItemKind>('SERVICE');
   const [fSac, setFSac] = useState('998314');
   const [fPrice, setFPrice] = useState('25000');
   const [fGstRateId, setFGstRateId] = useState('');
@@ -117,6 +118,7 @@ export const TenantServicesModal: React.FC<Props> = ({
     setEditing(s);
     setFName(s.name);
     setFDesc(s.description || '');
+    setFItemKind(s.item_kind === 'EXPENSE' ? 'EXPENSE' : 'SERVICE');
     setFSac(s.sac_code || '');
     setFPrice(priceDrafts[s.id] ?? paiseToInput(s.default_unit_price_paise));
     setFGstRateId(s.gst_rate_id ? String(s.gst_rate_id) : '');
@@ -129,6 +131,7 @@ export const TenantServicesModal: React.FC<Props> = ({
     setShowAdd(true);
     setFName('');
     setFDesc('');
+    setFItemKind('SERVICE');
     setFSac('998314');
     setFPrice('25000');
     setFGstRateId('');
@@ -148,6 +151,7 @@ export const TenantServicesModal: React.FC<Props> = ({
     const payload = {
       name: fName.trim(),
       description: fDesc.trim() || null,
+      item_kind: fItemKind,
       sac_code: fSac.trim() || null,
       default_unit_price_paise: parseRupeesToPaise(cleanAmountInput(fPrice)),
       gst_rate_id: fGstRateId ? Number(fGstRateId) : null,
@@ -226,10 +230,30 @@ export const TenantServicesModal: React.FC<Props> = ({
                 Close
               </Button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <Label htmlFor="tsm-name">Service / Charge Name *</Label>
+                <Label htmlFor="tsm-name">Service / Expense Name *</Label>
                 <Input id="tsm-name" value={fName} onChange={(e) => setFName(e.target.value)} required />
+              </div>
+              <div>
+                <Label htmlFor="tsm-kind">Category Type *</Label>
+                <Select
+                  id="tsm-kind"
+                  value={fItemKind}
+                  onChange={(e) => {
+                    const next = e.target.value as CatalogItemKind;
+                    setFItemKind(next);
+                    if (next === 'EXPENSE') {
+                      setFTaxability('NON_GST');
+                      setFGstRateId('');
+                    } else if (fTaxability === 'NON_GST') {
+                      setFTaxability('TAXABLE');
+                    }
+                  }}
+                >
+                  <option value="SERVICE">Service (Consultancy / Fee)</option>
+                  <option value="EXPENSE">Expense (Reimbursable + Sub-items)</option>
+                </Select>
               </div>
               <div>
                 <Label htmlFor="tsm-desc">Description</Label>
@@ -298,6 +322,9 @@ export const TenantServicesModal: React.FC<Props> = ({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-sm text-[var(--text-primary)]">{s.name}</span>
+                      <Badge variant={s.item_kind === 'EXPENSE' ? 'amber' : 'info'}>
+                        {s.item_kind === 'EXPENSE' ? 'Expense' : 'Service'}
+                      </Badge>
                       {s.sac_code && (
                         <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
                           SAC {s.sac_code}

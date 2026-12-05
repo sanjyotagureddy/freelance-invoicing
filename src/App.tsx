@@ -930,6 +930,7 @@ function AppShell() {
               businesses={businesses}
               activeBusiness={activeBusiness}
               onSelectBusiness={(id) => setSelectedBusinessId(id)}
+              onNavigateTab={(tab) => setActiveTab(tab)}
               onRefresh={loadWorkspace}
               onServicesUpdated={
                 selectedBusinessId

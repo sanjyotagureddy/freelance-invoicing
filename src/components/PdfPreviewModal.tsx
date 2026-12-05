@@ -6,6 +6,7 @@ import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
 
 export interface PdfPreviewItem {
   apiPath: string;
+  postBody?: unknown;
   url: string;
   filename: string;
 }
@@ -61,7 +62,10 @@ export function PdfPreviewModal({
     setLoadingAlt(true);
     try {
       const sep = item.apiPath.includes('?') ? '&' : '?';
-      const fetched = await fetchAuthenticatedPdfObjectUrl(`${item.apiPath}${sep}printerFriendly=1`);
+      const fetched = await fetchAuthenticatedPdfObjectUrl(
+        `${item.apiPath}${sep}printerFriendly=1`,
+        item.postBody
+      );
       if (overrideUrlRef.current) {
         URL.revokeObjectURL(overrideUrlRef.current);
       }

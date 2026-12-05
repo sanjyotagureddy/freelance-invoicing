@@ -205,6 +205,73 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
     }
   });
 
+  router.delete('/businesses/:businessId/bank-accounts/:accountId', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const accountId = parseId(req.params.accountId);
+      const existing = db
+        .prepare('SELECT id, bank_name, account_number_last4 FROM bank_accounts WHERE id = ? AND business_id = ?')
+        .get(accountId, businessId) as
+        | { id: number; bank_name: string; account_number_last4: string }
+        | undefined;
+      if (!existing) {
+        return res.status(404).json({ error: 'Bank account not found for this business' });
+      }
+
+      const invCount = (
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE bank_account_id = ? AND business_id = ?')
+          .get(accountId, businessId) as { cnt: number }
+      ).cnt;
+      const payCount = (
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM payments WHERE bank_account_id = ? AND business_id = ?')
+          .get(accountId, businessId) as { cnt: number }
+      ).cnt;
+      const clientPrefCount = (
+        db
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM clients WHERE preferred_bank_account_id = ? AND business_id = ?'
+          )
+          .get(accountId, businessId) as { cnt: number }
+      ).cnt;
+
+      if (invCount > 0 || payCount > 0) {
+        return res.status(409).json({
+          error: `Bank account "${existing.bank_name}" is linked to ${invCount} invoice(s) and ${payCount} payment(s). Disable it instead of deleting.`,
+        });
+      }
+
+      withTransaction(db, () => {
+        if (clientPrefCount > 0) {
+          db.prepare(
+            'UPDATE clients SET preferred_bank_account_id = NULL WHERE preferred_bank_account_id = ? AND business_id = ?'
+          ).run(accountId, businessId);
+        }
+        db.prepare('DELETE FROM bank_accounts WHERE id = ? AND business_id = ?').run(
+          accountId,
+          businessId
+        );
+        logAudit(db, {
+          businessId,
+          entityType: 'bank_account',
+          entityId: accountId,
+          action: 'DELETE',
+          changedBy: req.authUser!.username,
+          oldValues: {
+            bank_name: existing.bank_name,
+            last4: existing.account_number_last4,
+          },
+        });
+      });
+
+      res.json({ deletedAccountId: accountId });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // =========================================================================
   // CLIENTS, SERVICES & TEMPLATES
   // =========================================================================
@@ -376,6 +443,62 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
     }
   });
 
+  router.delete('/businesses/:businessId/clients/:clientId', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const clientId = parseId(req.params.clientId);
+      const existing = db
+        .prepare('SELECT id, name FROM clients WHERE id = ? AND business_id = ?')
+        .get(clientId, businessId) as { id: number; name: string } | undefined;
+      if (!existing) return res.status(404).json({ error: 'Client not found' });
+
+      const invCount = (
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE client_id = ? AND business_id = ?')
+          .get(clientId, businessId) as { cnt: number }
+      ).cnt;
+      const tdsCount = (
+        db
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM tds_transactions WHERE client_id = ? AND business_id = ?'
+          )
+          .get(clientId, businessId) as { cnt: number }
+      ).cnt;
+      const certCount = (
+        db
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM tds_certificates WHERE client_id = ? AND business_id = ?'
+          )
+          .get(clientId, businessId) as { cnt: number }
+      ).cnt;
+      const payCount = (
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM payments WHERE client_id = ? AND business_id = ?')
+          .get(clientId, businessId) as { cnt: number }
+      ).cnt;
+
+      if (invCount > 0 || tdsCount > 0 || certCount > 0 || payCount > 0) {
+        return res.status(409).json({
+          error: `Client "${existing.name}" has ${invCount} invoice(s) or TDS/payment records. Deactivate it instead of deleting.`,
+        });
+      }
+
+      db.prepare('DELETE FROM clients WHERE id = ? AND business_id = ?').run(clientId, businessId);
+      logAudit(db, {
+        businessId,
+        entityType: 'client',
+        entityId: clientId,
+        action: 'DELETE',
+        changedBy: req.authUser!.username,
+        oldValues: { name: existing.name },
+      });
+      res.json({ deletedClientId: clientId });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   router.get('/businesses/:businessId/services', (req, res) => {
     const db = ctx.db;
     try {
@@ -393,6 +516,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
   const serviceSchema = z.object({
     name: z.string().min(1),
     description: z.string().nullable().optional(),
+    item_kind: z.enum(['SERVICE', 'EXPENSE']).default('SERVICE'),
     sac_code: z.string().nullable().optional(),
     default_unit_price_paise: z.number().int().min(0),
     gst_rate_id: z.number().int().positive().nullable().optional(),
@@ -409,14 +533,15 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       const info = db
         .prepare(
           `INSERT INTO services (
-            business_id, name, description, sac_code, default_unit_price_paise,
+            business_id, name, description, item_kind, sac_code, default_unit_price_paise,
             gst_rate_id, gst_taxability, is_active
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           businessId,
           data.name,
           data.description ?? null,
+          data.item_kind,
           data.sac_code ?? null,
           data.default_unit_price_paise,
           data.gst_rate_id ?? null,
@@ -441,12 +566,13 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       if (!existing) return res.status(404).json({ error: 'Service not found' });
       const data = serviceSchema.partial().parse(req.body);
       db.prepare(
-        `UPDATE services SET name = ?, description = ?, sac_code = ?, default_unit_price_paise = ?,
+        `UPDATE services SET name = ?, description = ?, item_kind = ?, sac_code = ?, default_unit_price_paise = ?,
          gst_rate_id = ?, gst_taxability = ?, is_active = ?, updated_at = datetime('now')
          WHERE id = ? AND business_id = ?`
       ).run(
         data.name ?? existing.name,
         data.description !== undefined ? data.description : existing.description,
+        data.item_kind ?? existing.item_kind ?? 'SERVICE',
         data.sac_code !== undefined ? data.sac_code : existing.sac_code,
         data.default_unit_price_paise ?? existing.default_unit_price_paise,
         data.gst_rate_id !== undefined ? data.gst_rate_id : existing.gst_rate_id,

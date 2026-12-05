@@ -56,8 +56,8 @@ export function enrichBusinessWithStats(db: DatabaseSync, row: Record<string, an
   const invStats = db
     .prepare(
       `SELECT COUNT(*) AS cnt,
-              COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN gross_invoice_amount_paise ELSE 0 END), 0) AS gross,
-              COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN remaining_balance_paise ELSE 0 END), 0) AS pending
+              COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN gross_invoice_amount_paise ELSE 0 END), 0) AS gross,
+              COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN remaining_balance_paise ELSE 0 END), 0) AS pending
        FROM invoices WHERE business_id = ?`
     )
     .get(row.id) as { cnt: number; gross: number; pending: number };

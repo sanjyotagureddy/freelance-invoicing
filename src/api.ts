@@ -4,6 +4,7 @@ const LEGACY_TOKEN_KEY = 'bharatledger_session_token';
 
 export type PdfPreviewHandler = (item: {
   apiPath: string;
+  postBody?: unknown;
   url: string;
   filename: string;
 }) => void;
@@ -61,11 +62,20 @@ export async function apiRequest<T>(path: string, options?: RequestInit): Promis
   return data as T;
 }
 
-async function fetchAuthenticatedBlob(apiPath: string): Promise<{ blob: Blob; filename: string | null }> {
+async function fetchAuthenticatedBlob(
+  apiPath: string,
+  postBody?: unknown
+): Promise<{ blob: Blob; filename: string | null }> {
   const token = getAuthToken();
   const fullPath = apiPath.startsWith('/api') ? apiPath : `${BASE}${apiPath}`;
+  const isPost = postBody !== undefined;
   const res = await fetch(fullPath, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    method: isPost ? 'POST' : 'GET',
+    headers: {
+      ...(isPost ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(isPost ? { body: JSON.stringify(postBody) } : {}),
   });
   if (res.status === 401) {
     setAuthToken(null);
@@ -85,9 +95,10 @@ async function fetchAuthenticatedBlob(apiPath: string): Promise<{ blob: Blob; fi
 }
 
 export async function fetchAuthenticatedPdfObjectUrl(
-  apiPath: string
+  apiPath: string,
+  postBody?: unknown
 ): Promise<{ url: string; filename: string }> {
-  const { blob, filename } = await fetchAuthenticatedBlob(apiPath);
+  const { blob, filename } = await fetchAuthenticatedBlob(apiPath, postBody);
   const pdfBlob =
     blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
   return {
@@ -96,11 +107,14 @@ export async function fetchAuthenticatedPdfObjectUrl(
   };
 }
 
-export async function openAuthenticatedPdf(apiPath: string): Promise<void> {
-  const { url: blobUrl, filename: resolvedName } = await fetchAuthenticatedPdfObjectUrl(apiPath);
+export async function openAuthenticatedPdf(apiPath: string, postBody?: unknown): Promise<void> {
+  const { url: blobUrl, filename: resolvedName } = await fetchAuthenticatedPdfObjectUrl(
+    apiPath,
+    postBody
+  );
 
   if (pdfPreviewHandler) {
-    pdfPreviewHandler({ apiPath, url: blobUrl, filename: resolvedName });
+    pdfPreviewHandler({ apiPath, postBody, url: blobUrl, filename: resolvedName });
     return;
   }
 

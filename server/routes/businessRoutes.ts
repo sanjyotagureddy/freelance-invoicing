@@ -21,6 +21,57 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     res.json({ businesses: allowed.map((b) => enrichBusinessWithStats(db, b)) });
   });
 
+  // Lightweight paginated search endpoint designed for 1,000+ tenants (no per-row stats overhead)
+  router.get('/businesses/search', (req, res) => {
+    const db = ctx.db;
+    const user = req.authUser!;
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const parsedLimit = Number(req.query.limit);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(50, Math.max(1, Math.trunc(parsedLimit)))
+      : 25;
+    const parsedOffset = Number(req.query.offset);
+    const offset = Number.isFinite(parsedOffset) ? Math.max(0, Math.trunc(parsedOffset)) : 0;
+
+    const whereClauses = ['b.is_active = 1'];
+    const params: Array<string | number> = [];
+
+    if (user.role !== 'admin' && user.accessScope !== 'ALL') {
+      whereClauses.push(
+        'EXISTS (SELECT 1 FROM user_business_access uba WHERE uba.business_id = b.id AND uba.user_id = ?)'
+      );
+      params.push(user.id);
+    }
+
+    if (rawQuery) {
+      const like = `%${rawQuery.toLowerCase()}%`;
+      whereClauses.push(
+        '(lower(b.name) LIKE ? OR lower(b.legal_name) LIKE ? OR lower(COALESCE(b.pan, \'\')) LIKE ? OR lower(b.state_name) LIKE ?)'
+      );
+      params.push(like, like, like, like);
+    }
+
+    const whereSql = whereClauses.join(' AND ');
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM businesses b WHERE ${whereSql}`)
+      .get(...params) as { cnt: number };
+
+    const rows = db
+      .prepare(
+        `SELECT b.id, b.name, b.legal_name, b.state_name, b.pan, b.is_default
+         FROM businesses b
+         WHERE ${whereSql}
+         ORDER BY b.is_default DESC, b.name ASC, b.id ASC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset);
+
+    res.json({
+      businesses: rows,
+      total: Number(countRow.cnt || 0),
+    });
+  });
+
   const businessSchema = z.object({
     name: z.string().min(1),
     legal_name: z.string().min(1),
@@ -375,11 +426,11 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const agg = db
         .prepare(
           `SELECT COUNT(*) AS cnt,
-                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN gross_invoice_amount_paise ELSE 0 END), 0) AS gross,
-                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN gst_amount_paise ELSE 0 END), 0) AS gst,
-                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN tds_credit_receivable_paise ELSE 0 END), 0) AS tds,
-                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN actual_cash_received_paise ELSE 0 END), 0) AS cash,
-                  COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN remaining_balance_paise ELSE 0 END), 0) AS rem
+                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN gross_invoice_amount_paise ELSE 0 END), 0) AS gross,
+                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN gst_amount_paise ELSE 0 END), 0) AS gst,
+                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN tds_credit_receivable_paise ELSE 0 END), 0) AS tds,
+                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN actual_cash_received_paise ELSE 0 END), 0) AS cash,
+                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN remaining_balance_paise ELSE 0 END), 0) AS rem
            FROM invoices WHERE business_id = ?`
         )
         .get(businessId) as Record<string, number>;
@@ -389,7 +440,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           .prepare(
             `SELECT COUNT(*) AS cnt FROM tds_transactions t
              JOIN invoices i ON i.id = t.invoice_id
-             WHERE t.business_id = ? AND i.status != 'CANCELLED' AND t.reconciliation_status != 'RECONCILED'`
+             WHERE t.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') AND t.reconciliation_status != 'RECONCILED'`
           )
           .get(businessId) as { cnt: number }
       ).cnt;

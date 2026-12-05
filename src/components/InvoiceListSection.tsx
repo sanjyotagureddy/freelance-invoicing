@@ -1,11 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  CurrencyInr,
-  Eye,
-  FilePdf,
+  DotsThreeVertical,
   FileText,
   MagnifyingGlass,
-  PencilSimple,
   Plus,
 } from '@phosphor-icons/react';
 import type { BankAccountPublic } from '../../shared/types';
@@ -68,6 +65,38 @@ const statusBadge = (status: string): BadgeVariant => {
   return 'info';
 };
 
+const formatStatusLabel = (status: string): string => {
+  if (status === 'PARTIALLY_PAID') return 'Part Paid';
+  if (status === 'ISSUED') return 'Issued';
+  if (status === 'PAID') return 'Paid';
+  if (status === 'DRAFT') return 'Draft';
+  if (status === 'CANCELLED') return 'Cancelled';
+  return status;
+};
+
+const formatSupplyType = (supplyType: string): string => {
+  if (supplyType === 'INTER_STATE') return 'Inter-state';
+  if (supplyType === 'INTRA_STATE') return 'Intra-state';
+  if (supplyType === 'EXPORT') return 'Export';
+  return supplyType || '-';
+};
+
+const rowStatusTint = (status: string): string => {
+  if (status === 'PAID') return 'bg-emerald-500/[0.045] hover:bg-emerald-500/[0.085]';
+  if (status === 'PARTIALLY_PAID') return 'bg-amber-500/[0.045] hover:bg-amber-500/[0.085]';
+  if (status === 'CANCELLED') return 'bg-red-500/[0.045] hover:bg-red-500/[0.085] opacity-80';
+  if (status === 'ISSUED') return 'bg-blue-500/[0.025] hover:bg-blue-500/[0.06]';
+  return 'bg-slate-500/[0.03] hover:bg-slate-500/[0.06]';
+};
+
+const cellStatusBar = (status: string): string => {
+  if (status === 'PAID') return 'shadow-[inset_3px_0_0_0_var(--status-success)]';
+  if (status === 'PARTIALLY_PAID') return 'shadow-[inset_3px_0_0_0_var(--status-warning)]';
+  if (status === 'CANCELLED') return 'shadow-[inset_3px_0_0_0_var(--status-danger)]';
+  if (status === 'ISSUED') return 'shadow-[inset_3px_0_0_0_var(--accent-primary)]';
+  return 'shadow-[inset_3px_0_0_0_var(--border-strong)]';
+};
+
 interface Props {
   businessId: number;
   invoices: InvoiceSummaryRow[];
@@ -128,6 +157,28 @@ export const InvoiceListSection: React.FC<Props> = ({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
+  const [actionMenu, setActionMenu] = useState<{
+    inv: InvoiceSummaryRow;
+    top: number;
+    left: number;
+    openUp: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!actionMenu) return;
+    const close = () => setActionMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [actionMenu]);
 
   const toggleSort = (key: SortKey) => {
     if (sortBy === key) {
@@ -142,7 +193,7 @@ export const InvoiceListSection: React.FC<Props> = ({
   const totals = useMemo(
     () =>
       invoices
-        .filter((i) => i.status !== 'CANCELLED')
+        .filter((i) => i.status !== 'CANCELLED' && i.status !== 'DRAFT')
         .reduce(
           (acc, i) => ({
             gross: acc.gross + i.gross_invoice_amount_paise,
@@ -318,18 +369,33 @@ export const InvoiceListSection: React.FC<Props> = ({
                 </TableHeader>
                 <TableBody>
                   {visibleInvoices.map((inv) => (
-                    <TableRow key={inv.id}>
-                      <TableCell className="py-3.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <strong className="text-[var(--accent-primary)]">
-                            {inv.invoice_number}
-                          </strong>
-                          {(inv.revision_number ?? 0) > 0 && (
-                            <Badge variant="amber">Rev {inv.revision_number}</Badge>
+                    <TableRow key={inv.id} className={rowStatusTint(inv.status)}>
+                      <TableCell className={`py-3.5 align-top ${cellStatusBar(inv.status)}`}>
+                        <div>
+                          {onOpenInvoice ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenInvoice(inv.id)}
+                              className="font-semibold text-[var(--accent-primary)] hover:underline text-left cursor-pointer"
+                            >
+                              {inv.invoice_number}
+                            </button>
+                          ) : (
+                            <strong className="text-[var(--accent-primary)]">
+                              {inv.invoice_number}
+                            </strong>
                           )}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)]">
-                          FY {inv.financial_year}
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                          <span>FY {inv.financial_year}</span>
+                          {(inv.revision_number ?? 0) > 0 && (
+                            <span
+                              className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-[var(--status-warning-bg)] text-[var(--status-warning)] border border-[var(--status-warning-border)]"
+                              title={inv.last_revision_reason || `Revision v${inv.revision_number}`}
+                            >
+                              v{inv.revision_number}
+                            </span>
+                          )}
                         </div>
                         {(inv.billing_period_label || inv.duration_months) && (
                           <div className="text-[11px] font-medium text-[var(--accent-primary)] mt-0.5">
@@ -337,90 +403,101 @@ export const InvoiceListSection: React.FC<Props> = ({
                           </div>
                         )}
                       </TableCell>
-                      <TableCell className="py-3.5">
+                      <TableCell className="py-3.5 align-top">
                         <div className="font-medium">{inv.client_name}</div>
-                        <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                        <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
                           Issued {inv.invoice_date}
                         </div>
                       </TableCell>
-                      <TableCell className="py-3.5">
-                        <div className="text-xs">{inv.place_of_supply_state_name}</div>
-                        <Badge variant="neutral" className="mt-1">
-                          {inv.supply_type || '-'}
-                        </Badge>
+                      <TableCell className="py-3.5 align-top">
+                        <div className="text-xs font-medium text-[var(--text-primary)]">
+                          {inv.place_of_supply_state_name}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                          {formatSupplyType(inv.supply_type)}
+                        </div>
                       </TableCell>
-                      <TableCell className="py-3.5 text-right tabular-nums">
+                      <TableCell className="py-3.5 align-top text-right tabular-nums">
                         <div className="font-semibold">
                           {formatInr(inv.gross_invoice_amount_paise)}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)]">
+                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
                           {formatInr(inv.taxable_value_paise)} + {formatInr(inv.gst_amount_paise)}
                         </div>
                       </TableCell>
-                      <TableCell className="py-3.5 text-right tabular-nums">
+                      <TableCell className="py-3.5 align-top text-right tabular-nums">
                         <div className="font-semibold">{formatInr(inv.net_payable_paise)}</div>
-                        <div className="text-[11px] text-[var(--status-warning)]">
+                        <div className="text-[11px] text-[var(--status-warning)] mt-0.5">
                           {inv.tds_credit_receivable_paise > 0
                             ? `TDS -${formatInr(inv.tds_credit_receivable_paise)}${inv.tds_section ? ` (${inv.tds_section})` : ''}`
                             : 'No TDS'}
                         </div>
                       </TableCell>
-                      <TableCell className="py-3.5 text-right tabular-nums">
+                      <TableCell className="py-3.5 align-top text-right tabular-nums">
                         <div className="font-semibold">
                           {formatInr(inv.remaining_balance_paise)}
                         </div>
-                        <div className="text-[11px] text-[var(--status-success)]">
+                        <div className="text-[11px] text-[var(--status-success)] mt-0.5">
                           Paid: {formatInr(inv.actual_cash_received_paise)}
                         </div>
                       </TableCell>
-                      <TableCell className="py-3.5">
+                      <TableCell className="py-3.5 align-top">
                         <div className="space-y-1.5">
-                          <Badge variant={statusBadge(inv.status)}>{inv.status}</Badge>
-                          <div className="flex items-center gap-1.5">
-                            {onOpenInvoice && (
+                          <Badge variant={statusBadge(inv.status)}>
+                            {formatStatusLabel(inv.status)}
+                          </Badge>
+                          <div className="flex items-center gap-1 whitespace-nowrap">
+                            {inv.status !== 'PAID' &&
+                              inv.status !== 'CANCELLED' &&
+                              inv.status !== 'DRAFT' && (
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => onOpenInvoice(inv.id)}
-                                title="Inspect invoice details"
-                              >
-                                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>View</span>
-                              </Button>
-                            )}
-                            {inv.status !== 'CANCELLED' && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => onModifyInvoice(inv.id)}
-                                title="Modify invoice and add revision"
-                              >
-                                <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Modify</span>
-                              </Button>
-                            )}
-                            {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && (
-                              <Button
-                                size="sm"
-                                variant="outline"
+                                className="h-7 px-2.5 text-xs"
                                 onClick={() => onOpenPaymentModal(inv)}
                               >
-                                <CurrencyInr className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Pay</span>
+                                Pay
                               </Button>
                             )}
                             <Button
                               size="sm"
                               variant="primary"
+                              className="h-7 px-2.5 text-xs"
                               onClick={() =>
                                 void openAuthenticatedPdf(
                                   `/businesses/${businessId}/invoices/${inv.id}/pdf`
                                 ).catch((err) => onError(err.message))
                               }
                             >
-                              <FilePdf className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>PDF</span>
+                              PDF
                             </Button>
+                            {(onOpenInvoice || inv.status !== 'CANCELLED') && (
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-7 w-7"
+                                aria-label={`More actions for ${inv.invoice_number}`}
+                                aria-expanded={actionMenu?.inv.id === inv.id}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  if (actionMenu?.inv.id === inv.id) {
+                                    setActionMenu(null);
+                                    return;
+                                  }
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const menuWidth = 156;
+                                  const openUp = rect.bottom + 110 > window.innerHeight;
+                                  setActionMenu({
+                                    inv,
+                                    top: openUp ? rect.top - 4 : rect.bottom + 4,
+                                    left: Math.max(8, rect.right - menuWidth),
+                                    openUp,
+                                  });
+                                }}
+                              >
+                                <DotsThreeVertical className="h-4 w-4" aria-hidden="true" />
+                              </Button>
+                            )}
                           </div>
                         </div>
                       </TableCell>
@@ -533,6 +610,48 @@ export const InvoiceListSection: React.FC<Props> = ({
           </DialogFooter>
         </form>
       </Dialog>
+
+      {actionMenu && (
+        <div
+          role="menu"
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            top: actionMenu.top,
+            left: actionMenu.left,
+            transform: actionMenu.openUp ? 'translateY(-100%)' : undefined,
+          }}
+          className="fixed z-50 w-40 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg text-xs"
+        >
+          {onOpenInvoice && (
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full px-3 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+              onClick={() => {
+                const id = actionMenu.inv.id;
+                setActionMenu(null);
+                onOpenInvoice(id);
+              }}
+            >
+              Inspect Details
+            </button>
+          )}
+          {actionMenu.inv.status !== 'CANCELLED' && (
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full px-3 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+              onClick={() => {
+                const id = actionMenu.inv.id;
+                setActionMenu(null);
+                onModifyInvoice(id);
+              }}
+            >
+              {actionMenu.inv.status === 'DRAFT' ? 'Edit / Issue Draft' : 'Modify / Revise'}
+            </button>
+          )}
+        </div>
+      )}
     </>
   );
 };
