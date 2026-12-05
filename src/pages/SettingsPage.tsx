@@ -910,7 +910,7 @@ export const SettingsPage: React.FC<Props> = ({
                   <div>
                     <div className="text-base font-bold text-[var(--text-primary)]">
                       {APP_NAME}{' '}
-                      <span className="text-xs font-normal text-[var(--text-secondary)]">v1.0.0</span>
+                      <span className="text-xs font-normal text-[var(--text-secondary)]">v1.0.1</span>
                     </div>
                     <div className="text-xs text-[var(--text-secondary)]">
                       Offline SQLite · AES-256-GCM Bank Encryption
