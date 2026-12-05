@@ -19,9 +19,18 @@ import {
   roundPaiseToRupee,
 } from './money.js';
 
+export interface InvoiceSubItemInput {
+  label: string;
+  date?: string | null;
+  amountPaise?: number | null;
+}
+
 export interface InvoiceLineInput {
   serviceId?: number | null;
+  itemKind?: 'SERVICE' | 'EXPENSE';
   description: string;
+  itemDate?: string | null;
+  subItems?: InvoiceSubItemInput[];
   sacCode?: string | null;
   quantityMilli: number; // 1000 = 1.000
   unitPricePaise: number;
@@ -63,7 +72,10 @@ export interface InvoiceCalculationInput {
 
 export interface CalculatedLineItem {
   serviceId: number | null;
+  itemKind: 'SERVICE' | 'EXPENSE';
   description: string;
+  itemDate: string | null;
+  subItems: Array<{ label: string; date: string | null; amountPaise: number | null }>;
   sacCode: string | null;
   quantityMilli: number;
   unitPricePaise: number;
@@ -343,6 +355,7 @@ export function calculateInvoiceFinancials(
           .get(item.serviceId, input.businessId) as
           | {
               id: number;
+              item_kind?: 'SERVICE' | 'EXPENSE';
               sac_code: string | null;
               default_unit_price_paise: number;
               gst_rate_id: number | null;
@@ -351,12 +364,17 @@ export function calculateInvoiceFinancials(
           | undefined)
       : undefined;
 
+    const effectiveItemKind: 'SERVICE' | 'EXPENSE' =
+      item.itemKind ?? (service?.item_kind === 'EXPENSE' ? 'EXPENSE' : 'SERVICE');
+    const serviceIsNonTaxable =
+      service?.gst_taxability !== undefined && service.gst_taxability !== 'TAXABLE';
+
     const effectiveRateId =
       item.gstRateId ??
       service?.gst_rate_id ??
-      client.default_gst_rate_id ??
-      gstConfig?.default_gst_rate_id ??
-      null;
+      (serviceIsNonTaxable || effectiveItemKind === 'EXPENSE'
+        ? null
+        : client.default_gst_rate_id ?? gstConfig?.default_gst_rate_id ?? null);
 
     const rateRecord = effectiveRateId
       ? selectGstRateById(db, input.businessId, effectiveRateId, input.invoiceDate)
@@ -364,8 +382,10 @@ export function calculateInvoiceFinancials(
 
     let effectiveTaxability: GstTaxabilityType =
       item.gstTaxabilityOverride ||
-      rateRecord?.taxability_type ||
+      (item.gstRateId ? rateRecord?.taxability_type : undefined) ||
       service?.gst_taxability ||
+      (effectiveItemKind === 'EXPENSE' ? 'NON_GST' : undefined) ||
+      rateRecord?.taxability_type ||
       'TAXABLE';
 
     if (supplyType === 'NON_GST') effectiveTaxability = 'NON_GST';
@@ -398,6 +418,7 @@ export function calculateInvoiceFinancials(
     return {
       item,
       serviceId: item.serviceId ?? null,
+      effectiveItemKind,
       sacCode: item.sacCode ?? service?.sac_code ?? rateRecord?.sac_code ?? null,
       pricingMode,
       effectiveTaxability,
@@ -529,9 +550,27 @@ export function calculateInvoiceFinancials(
       });
     }
 
+    const effectiveItemKind = line.effectiveItemKind;
+    const cleanSubItems =
+      effectiveItemKind === 'EXPENSE'
+        ? (line.item.subItems || [])
+            .map((s) => ({
+              label: s.label.trim(),
+              date: s.date?.trim() || null,
+              amountPaise:
+                s.amountPaise !== undefined && s.amountPaise !== null
+                  ? Math.max(0, Math.round(s.amountPaise))
+                  : null,
+            }))
+            .filter((s) => s.label.length > 0)
+        : [];
+
     return {
       serviceId: line.serviceId,
+      itemKind: effectiveItemKind,
       description: line.item.description,
+      itemDate: effectiveItemKind === 'EXPENSE' ? line.item.itemDate?.trim() || null : null,
+      subItems: cleanSubItems,
       sacCode: line.sacCode,
       quantityMilli: line.item.quantityMilli,
       unitPricePaise: line.item.unitPricePaise,

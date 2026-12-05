@@ -163,11 +163,14 @@ export interface Client {
   updated_at: string;
 }
 
+export type CatalogItemKind = 'SERVICE' | 'EXPENSE';
+
 export interface ServiceItem {
   id: number;
   business_id: number;
   name: string;
   description: string | null;
+  item_kind?: CatalogItemKind;
   sac_code: string | null;
   default_unit_price_paise: number;
   gst_rate_id: number | null;
@@ -281,6 +284,14 @@ export interface BackupEntryDTO {
   sizeBytes: number;
   createdAt: string;
   isAutomatic: boolean;
+  monthKey?: string;
+  isArchived?: boolean;
+}
+
+export interface MonthlyArchiveResultDTO {
+  archivedCount: number;
+  monthKeys: string[];
+  createdSnapshot: BackupEntryDTO | null;
 }
 
 export interface BackupStatusDTO {

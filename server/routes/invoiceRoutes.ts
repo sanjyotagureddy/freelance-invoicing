@@ -5,7 +5,10 @@ import { STATUTORY_DISCLAIMER } from '../../shared/types.js';
 import { logAudit, withTransaction } from '../db/database.js';
 import { calculateInvoiceFinancials } from '../engine/calculator.js';
 import type { DbContext } from '../services/backupService.js';
-import { generateInvoicePdfBuffer } from '../services/invoicePdf.js';
+import {
+  generateInvoicePdfBuffer,
+  generatePreviewInvoicePdfBuffer,
+} from '../services/invoicePdf.js';
 import { digitallySignInvoice, verifyInvoiceSignature } from '../services/signatureService.js';
 import { requireWriteRole } from './middleware.js';
 import { getBusinessOr404, parseId, toPublicBankAccount } from './routeHelpers.js';
@@ -14,9 +17,26 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
   // =========================================================================
   // INVOICES, CALCULATION PREVIEW, PAYMENTS & PDF
   // =========================================================================
+  const invoiceSubItemSchema = z.object({
+    label: z.string().min(1),
+    date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid sub-item date format (YYYY-MM-DD)')
+      .nullable()
+      .optional(),
+    amountPaise: z.number().int().min(0).nullable().optional(),
+  });
+
   const invoiceLineSchema = z.object({
     serviceId: z.number().int().positive().nullable().optional(),
+    itemKind: z.enum(['SERVICE', 'EXPENSE']).optional(),
     description: z.string().min(1),
+    itemDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid expense/item date format (YYYY-MM-DD)')
+      .nullable()
+      .optional(),
+    subItems: z.array(invoiceSubItemSchema).optional(),
     sacCode: z.string().nullable().optional(),
     quantityMilli: z.number().int().positive(),
     unitPricePaise: z.number().int().min(0),
@@ -194,11 +214,11 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
 
     const insertItem = db.prepare(
       `INSERT INTO invoice_items (
-        business_id, invoice_id, service_id, description, sac_code, quantity_milli,
+        business_id, invoice_id, service_id, item_kind, description, item_date, sub_items_json, sac_code, quantity_milli,
         unit_price_paise, discount_paise, pricing_mode, gst_taxability, gst_rate_id,
         gst_rate_bps, service_value_paise, taxable_value_paise, cgst_paise, sgst_paise,
         igst_paise, total_gst_paise, line_total_paise
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     for (const item of calc.items) {
@@ -206,7 +226,10 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
         businessId,
         invoiceId,
         item.serviceId,
+        item.itemKind,
         item.description,
+        item.itemDate,
+        item.subItems.length > 0 ? JSON.stringify(item.subItems) : null,
         item.sacCode,
         item.quantityMilli,
         item.unitPricePaise,
@@ -1015,6 +1038,65 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
       }
     }
   );
+
+  router.post('/businesses/:businessId/invoices/preview-pdf', async (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const data = invoiceRequestSchema.parse(req.body);
+      const { client } = resolveInvoiceParties(db, businessId, data);
+
+      const rawTemplateId = req.query.templateId ? Number(req.query.templateId) : undefined;
+      const templateIdOverride =
+        rawTemplateId && Number.isInteger(rawTemplateId) && rawTemplateId > 0
+          ? rawTemplateId
+          : data.templateId ?? undefined;
+      const printerFriendly =
+        req.query.printerFriendly === '1' || req.query.printerFriendly === 'true';
+
+      const { buffer, invoiceNumber } = await generatePreviewInvoicePdfBuffer(
+        db,
+        businessId,
+        {
+          clientId: data.clientId,
+          templateId: data.templateId ?? null,
+          bankAccountId: data.bankAccountId ?? client.preferred_bank_account_id ?? null,
+          invoiceNumber: data.invoiceNumber ?? null,
+          dueDate: data.dueDate ?? null,
+          billingPeriodFrom: data.billingPeriodFrom ?? null,
+          billingPeriodTo: data.billingPeriodTo ?? null,
+          durationMonths: data.durationMonths ?? null,
+          billingPeriodLabel: data.billingPeriodLabel ?? null,
+          notes: data.notes ?? null,
+          calcInput: {
+            businessId,
+            clientId: data.clientId,
+            invoiceDate: data.invoiceDate,
+            placeOfSupplyStateCode: data.placeOfSupplyStateCode,
+            supplyTypeOverride: data.supplyTypeOverride,
+            supplyTypeOverrideReason: data.supplyTypeOverrideReason,
+            supplyTypeAuthorizedBy: data.supplyTypeAuthorizedBy,
+            pricingMode: data.pricingMode,
+            roundingMode: data.roundingMode,
+            discountType: data.discountType,
+            discountValue: data.discountValue,
+            items: data.items,
+            tds: data.tds,
+          },
+        },
+        { templateIdOverride, printerFriendly }
+      );
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename="preview-${invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`
+      );
+      res.send(buffer);
+    } catch (err: any) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    }
+  });
 
   router.get('/businesses/:businessId/invoices/:invoiceId/pdf', async (req, res) => {
     const db = ctx.db;

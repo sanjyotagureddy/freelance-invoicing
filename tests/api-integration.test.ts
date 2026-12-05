@@ -366,6 +366,25 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     const consultantPreset = srvListRes.data.services.find(
       (s: any) => s.name === 'Consultant Charges'
     );
+    const travelPreset = srvListRes.data.services.find(
+      (s: any) => s.name === 'Travel & Conveyance Expense'
+    );
+    assert.equal(consultantPreset.item_kind, 'SERVICE');
+    assert.equal(travelPreset.item_kind, 'EXPENSE');
+
+    const customExpenseSrv = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/services`,
+      'POST',
+      {
+        name: 'Team Offsite Expense',
+        item_kind: 'EXPENSE',
+        default_unit_price_paise: 0,
+      },
+      token
+    );
+    assert.equal(customExpenseSrv.status, 201);
+    assert.equal(customExpenseSrv.data.service.item_kind, 'EXPENSE');
     const consultantUpd = await jsonReq(
       srv.baseUrl,
       `/businesses/${biz1Id}/services/${consultantPreset.id}`,
@@ -393,6 +412,112 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     );
     assert.equal(classicPdf.status, 200);
     assert.equal(Buffer.from(await classicPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
+
+    // Preview PDF before creating: returns %PDF- without mutating DB or consuming sequence number
+    const beforePreviewCount = (
+      await jsonReq(srv.baseUrl, `/businesses/${biz1Id}/invoices`, 'GET', undefined, token)
+    ).data.invoices.length;
+    const preCreatePdfRes = await fetch(
+      `${srv.baseUrl}/businesses/${biz1Id}/invoices/preview-pdf`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          clientId,
+          invoiceDate: '2026-08-15',
+          items: [
+            {
+              serviceId: travelPreset.id,
+              itemKind: 'EXPENSE',
+              description: 'Travel Expenses',
+              itemDate: '2026-08-12',
+              subItems: [
+                { label: 'Pune to Mumbai cab', date: '2026-08-12', amountPaise: 200000 },
+              ],
+              quantityMilli: 1000,
+              unitPricePaise: 200000,
+            },
+          ],
+        }),
+      }
+    );
+    assert.equal(preCreatePdfRes.status, 200);
+    assert.equal(
+      Buffer.from(await preCreatePdfRes.arrayBuffer()).subarray(0, 5).toString('utf8'),
+      '%PDF-'
+    );
+    const afterPreviewCount = (
+      await jsonReq(srv.baseUrl, `/businesses/${biz1Id}/invoices`, 'GET', undefined, token)
+    ).data.invoices.length;
+    assert.equal(afterPreviewCount, beforePreviewCount);
+
+    // Expense-only structured sub-items with per-item prices + SERVICE ignores subItems cleanly
+    const travelInvRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-08-15',
+        items: [
+          {
+            serviceId: travelPreset.id,
+            itemKind: 'EXPENSE',
+            description: 'Travel Expenses',
+            itemDate: '2026-08-12',
+            subItems: [
+              { label: 'Pune to Mumbai cab', date: '2026-08-12', amountPaise: 200000 },
+              { label: 'Mumbai to Pune cab', date: '2026-08-13', amountPaise: 250000 },
+            ],
+            sacCode: '996411',
+            quantityMilli: 1000,
+            unitPricePaise: 450000,
+          },
+          {
+            serviceId: consultantPreset.id,
+            itemKind: 'SERVICE',
+            description: 'Advisory Session',
+            subItems: [{ label: 'Should be stripped on SERVICE', amountPaise: 100 }],
+            quantityMilli: 1000,
+            unitPricePaise: 500000,
+          },
+        ],
+      },
+      token
+    );
+    assert.equal(travelInvRes.status, 201);
+    const travelDetail = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${travelInvRes.data.invoice.id}`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(travelDetail.status, 200);
+    assert.equal(travelDetail.data.items[0].item_kind, 'EXPENSE');
+    assert.equal(travelDetail.data.items[0].gst_taxability, 'NON_GST');
+    assert.equal(travelDetail.data.items[0].total_gst_paise, 0);
+    assert.equal(travelDetail.data.items[0].description, 'Travel Expenses');
+    assert.equal(travelDetail.data.items[0].item_date, '2026-08-12');
+    const savedSubs = JSON.parse(travelDetail.data.items[0].sub_items_json);
+    assert.equal(savedSubs.length, 2);
+    assert.equal(savedSubs[0].label, 'Pune to Mumbai cab');
+    assert.equal(savedSubs[0].amountPaise, 200000);
+    assert.equal(savedSubs[1].amountPaise, 250000);
+    assert.equal(travelDetail.data.items[1].item_kind, 'SERVICE');
+    assert.equal(travelDetail.data.items[1].gst_taxability, 'TAXABLE');
+    assert.ok(travelDetail.data.items[1].total_gst_paise > 0);
+    assert.equal(travelDetail.data.items[1].sub_items_json, null);
+
+    const travelPdf = await fetch(
+      `${srv.baseUrl}/businesses/${biz1Id}/invoices/${travelInvRes.data.invoice.id}/pdf`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(travelPdf.status, 200);
+    assert.equal(Buffer.from(await travelPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
 
     const minInvRes = await jsonReq(
       srv.baseUrl,
@@ -1377,6 +1502,161 @@ test('First-run setup, password policy, forced password change, opt-in demo load
     assert.equal(availRes.status, 'update_available');
     assert.equal(availRes.latestVersion, '1.1.0');
     assert.equal(availRes.downloadUrl, 'https://example.com/setup.exe');
+
+    // Client edit, deactivate, linked delete rejection (409), and unused delete (200)
+    const editClientRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients/${cRes2.data.client.id}`,
+      'PUT',
+      { name: 'Updated Client Name', phone: '+91 9800000000', is_active: false },
+      adminToken
+    );
+    assert.equal(editClientRes.status, 200);
+    assert.equal(editClientRes.data.client.name, 'Updated Client Name');
+    assert.equal(editClientRes.data.client.is_active, 0);
+
+    const linkedDelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients/${cRes2.data.client.id}`,
+      'DELETE',
+      undefined,
+      adminToken
+    );
+    assert.equal(linkedDelRes.status, 409);
+
+    const unusedClientRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'POST',
+      {
+        name: 'Temp Unused Client',
+        billing_address: 'Pune',
+        state_code: '27',
+        gst_treatment: 'UNREGISTERED',
+      },
+      adminToken
+    );
+    assert.equal(unusedClientRes.status, 201);
+    const unusedDelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients/${unusedClientRes.data.client.id}`,
+      'DELETE',
+      undefined,
+      adminToken
+    );
+    assert.equal(unusedDelRes.status, 200);
+
+    // Bank account edit (preserving existing encrypted number if omitted) + linked/unused delete
+    const editBankRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/bank-accounts/${bankId}`,
+      'PUT',
+      { branch: 'MG Road Branch', upi_id: 'updated@hdfcbank', is_active: true },
+      adminToken
+    );
+    assert.equal(editBankRes.status, 200);
+    assert.equal(editBankRes.data.bankAccount.branch, 'MG Road Branch');
+    assert.equal(editBankRes.data.bankAccount.upi_id, 'updated@hdfcbank');
+
+    const linkedBankDelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/bank-accounts/${bankId}`,
+      'DELETE',
+      undefined,
+      adminToken
+    );
+    assert.equal(linkedBankDelRes.status, 409);
+
+    const extraBankRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/bank-accounts`,
+      'POST',
+      {
+        account_holder: 'Owner',
+        bank_name: 'Temp ICICI',
+        account_number: '112233445566',
+        ifsc: 'ICIC0000100',
+      },
+      adminToken
+    );
+    assert.equal(extraBankRes.status, 201);
+    const delExtraBankRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/bank-accounts/${extraBankRes.data.bankAccount.id}`,
+      'DELETE',
+      undefined,
+      adminToken
+    );
+    assert.equal(delExtraBankRes.status, 200);
+
+    // Enable paired key backup so monthly archive folders include Lekhyra-Keys/master.key.bak
+    const enableKeyRes = await jsonReq(
+      srv.baseUrl,
+      '/settings',
+      'PUT',
+      { includeKeyInBackup: true },
+      adminToken
+    );
+    assert.equal(enableKeyRes.status, 200);
+    assert.equal(enableKeyRes.data.settings.includeKeyInBackup, true);
+
+    // Monthly backup archiving: create snapshot in archive/YYYY-MM, verify & list, and move prior-month backups
+    const badArchiveRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/archive',
+      'POST',
+      { mode: 'create_snapshot', month: '2026-13' },
+      adminToken
+    );
+    assert.equal(badArchiveRes.status, 400);
+
+    const createArchRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/archive',
+      'POST',
+      { mode: 'create_snapshot', month: '2026-10' },
+      adminToken
+    );
+    assert.equal(createArchRes.status, 201);
+    assert.equal(createArchRes.data.archivedCount, 1);
+    assert.equal(createArchRes.data.createdSnapshot.isArchived, true);
+    assert.equal(createArchRes.data.createdSnapshot.monthKey, '2026-10');
+
+    // Create a root backup with a simulated prior-month mtime and archive previous months
+    const oldRootBackup = path.join(tempRoot, 'backups', 'manual-lekhyra-2026-09-15.db');
+    fs.copyFileSync(createArchRes.data.createdSnapshot.filePath, oldRootBackup);
+    const septDate = new Date('2026-09-15T10:00:00Z');
+    fs.utimesSync(oldRootBackup, septDate, septDate);
+
+    const moveOlderRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/archive',
+      'POST',
+      { mode: 'move_older_months' },
+      adminToken
+    );
+    assert.equal(moveOlderRes.status, 200);
+    assert.ok(moveOlderRes.data.archivedCount >= 1);
+    assert.ok(moveOlderRes.data.monthKeys.includes('2026-09'));
+    assert.equal(fs.existsSync(oldRootBackup), false);
+
+    const listBackupsRes = await jsonReq(srv.baseUrl, '/backups', 'GET', undefined, adminToken);
+    assert.equal(listBackupsRes.status, 200);
+    const archivedSept = (listBackupsRes.data.backups as any[]).find(
+      (b) => b.monthKey === '2026-09' && b.isArchived === true
+    );
+    assert.ok(archivedSept, 'Moved September backup should appear under archive/2026-09');
+
+    const verifyArchRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/verify',
+      'POST',
+      { filePath: archivedSept.filePath },
+      adminToken
+    );
+    assert.equal(verifyArchRes.status, 200);
+    assert.equal(verifyArchRes.data.verification.valid, true);
+    assert.equal(verifyArchRes.data.verification.hasPairedKey, true);
   } finally {
     await srv.close();
     if (prevDataDir !== undefined) process.env.DATA_DIR = prevDataDir;

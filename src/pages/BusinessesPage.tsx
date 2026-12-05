@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Bank,
   Buildings,
   CheckCircle,
   CurrencyInr,
@@ -28,6 +29,7 @@ interface Props {
   businesses: Business[];
   activeBusiness: Business | null;
   onSelectBusiness: (bizId: number) => void;
+  onNavigateTab?: (tab: 'setup' | 'banking') => void;
   onRefresh: () => Promise<void>;
   onServicesUpdated?: () => Promise<void>;
 }
@@ -37,6 +39,7 @@ export const BusinessesPage: React.FC<Props> = ({
   businesses,
   activeBusiness,
   onSelectBusiness,
+  onNavigateTab,
   onRefresh,
   onServicesUpdated,
 }) => {
@@ -377,6 +380,32 @@ export const BusinessesPage: React.FC<Props> = ({
                       <CurrencyInr className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Default Service Rates</span>
                     </Button>
+                  )}
+                  {onNavigateTab && biz.is_active === 1 && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          if (!isCurrent) await handleActivate(biz);
+                          onNavigateTab('setup');
+                        }}
+                      >
+                        <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Manage Clients</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          if (!isCurrent) await handleActivate(biz);
+                          onNavigateTab('banking');
+                        }}
+                      >
+                        <Bank className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Bank Accounts</span>
+                      </Button>
+                    </>
                   )}
                 </div>
                 {isAdmin && (

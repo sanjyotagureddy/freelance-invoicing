@@ -4,6 +4,7 @@ import {
   Calculator,
   CalendarBlank,
   CurrencyInr,
+  FilePdf,
   PencilSimple,
   Plus,
   PlusCircle,
@@ -13,6 +14,7 @@ import { paiseToIndianWords } from '../../shared/amountInWords';
 import { INDIAN_STATES } from '../../shared/indianStates';
 import type {
   BankAccountPublic,
+  CatalogItemKind,
   Client,
   DiscountType,
   GstRate,
@@ -24,7 +26,7 @@ import type {
   TdsDeductionMode,
   TdsRule,
 } from '../../shared/types';
-import { apiRequest } from '../api';
+import { apiRequest, openAuthenticatedPdf } from '../api';
 import {
   bpsToInput,
   formatBps,
@@ -41,14 +43,80 @@ import { Input, Label, Select, Textarea } from './ui/input';
 import { InvoiceListSection, type InvoiceSummaryRow } from './InvoiceListSection';
 import { TenantServicesModal } from './TenantServicesModal';
 
+interface SubItemDraft {
+  label: string;
+  date: string;
+  amount: string;
+}
+
 interface LineDraft {
   serviceId: string;
+  itemKind: CatalogItemKind;
   description: string;
+  itemDate: string;
+  subItems: SubItemDraft[];
   sacCode: string;
   qty: string;
   unitPrice: string;
   discount: string;
   gstRateId: string;
+}
+
+function parseSavedSubItems(rawJson: unknown): SubItemDraft[] {
+  if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((entry: any) => ({
+        label: typeof entry?.label === 'string' ? entry.label : '',
+        date: typeof entry?.date === 'string' ? entry.date : '',
+        amount:
+          typeof entry?.amountPaise === 'number' && entry.amountPaise > 0
+            ? paiseToInput(entry.amountPaise)
+            : '',
+      }))
+      .filter((entry) => entry.label.trim().length > 0 || entry.date.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function resolveSubItemPlaceholder(serviceName: string, description: string): string {
+  const hint = `${serviceName} ${description}`.toLowerCase();
+  if (/(travel|conveyance|cab|taxi|flight|train|rail|bus|fuel|petrol|toll|trip)/.test(hint)) {
+    return 'e.g. Pune to Mumbai cab, Mumbai to Pune, Local travel';
+  }
+  if (/(food|meal|lunch|dinner|breakfast|snack|tea|coffee|catering)/.test(hint)) {
+    return 'e.g. Working lunch, Team dinner, Refreshments';
+  }
+  if (/(hotel|lodg|accommod|stay|room|resort)/.test(hint)) {
+    return 'e.g. Hotel room night 1, Night 2 outstation stay';
+  }
+  if (/(courier|print|stationery|postage|book|software)/.test(hint)) {
+    return 'e.g. Courier dispatch, Document printing, Supplies';
+  }
+  return 'e.g. Expense breakdown item';
+}
+
+function hasSubItemAmounts(subItems: SubItemDraft[]): boolean {
+  return subItems.some((s) => s.amount.trim().length > 0);
+}
+
+function syncLineWithSubItems(line: LineDraft): LineDraft {
+  if (line.itemKind !== 'EXPENSE' || !hasSubItemAmounts(line.subItems)) {
+    return line;
+  }
+  const totalPaise = line.subItems.reduce((sum, s) => {
+    const cleaned = s.amount.replace(/,/g, '').trim();
+    if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return sum;
+    return sum + parseRupeesToPaise(cleaned);
+  }, 0);
+  return {
+    ...line,
+    qty: '1',
+    unitPrice: paiseToInput(totalPaise),
+  };
 }
 
 interface Props {
@@ -160,7 +228,10 @@ export const InvoicesTab: React.FC<Props> = ({
   const [lines, setLines] = useState<LineDraft[]>([
     {
       serviceId: '',
+      itemKind: 'SERVICE',
       description: 'Consultant Charges',
+      itemDate: '',
+      subItems: [],
       sacCode: '998314',
       qty: '1',
       unitPrice: '25000',
@@ -195,6 +266,7 @@ export const InvoicesTab: React.FC<Props> = ({
   }, [showBuilder, services]);
 
   const [preview, setPreview] = useState<any>(null);
+  const [busyPdfPreview, setBusyPdfPreview] = useState(false);
   const [previewStatus, setPreviewStatus] = useState<
     'idle' | 'calculating' | 'stale' | 'ready' | 'error'
   >('idle');
@@ -241,7 +313,7 @@ export const InvoicesTab: React.FC<Props> = ({
 
   useEffect(() => {
     if (clients.length > 0 && !clients.some((c) => String(c.id) === clientId)) {
-      const first = clients[0];
+      const first = clients.find((c) => c.is_active === 1) || clients[0];
       setClientId(String(first.id));
       setPosStateCode(first.state_code);
       if (first.preferred_bank_account_id) {
@@ -303,12 +375,29 @@ export const InvoicesTab: React.FC<Props> = ({
           : 0,
     items: lines.map((l) => ({
       serviceId: l.serviceId ? Number(l.serviceId) : null,
+      itemKind: l.itemKind,
       description: l.description || 'Service',
+      itemDate: l.itemKind === 'EXPENSE' ? l.itemDate.trim() || null : null,
+      subItems:
+        l.itemKind === 'EXPENSE'
+          ? l.subItems
+              .map((s) => {
+                const cleaned = s.amount.replace(/,/g, '').trim();
+                const validAmt = /^\d+(?:\.\d{1,2})?$/.test(cleaned);
+                return {
+                  label: s.label.trim(),
+                  date: s.date.trim() || null,
+                  amountPaise: validAmt ? parseRupeesToPaise(cleaned) : null,
+                };
+              })
+              .filter((s) => s.label.length > 0)
+          : [],
       sacCode: l.sacCode.trim() || null,
       quantityMilli: Math.max(1, Math.round(Number(l.qty || '1') * 1000)),
       unitPricePaise: parseRupeesToPaise(l.unitPrice || '0'),
       discountPaise: parseRupeesToPaise(l.discount || '0'),
       gstRateId: l.gstRateId ? Number(l.gstRateId) : null,
+      gstTaxabilityOverride: l.itemKind === 'EXPENSE' && !l.gstRateId ? ('NON_GST' as const) : null,
     })),
     tds: {
       tdsRuleId: tdsRuleId ? Number(tdsRuleId) : undefined,
@@ -385,6 +474,25 @@ export const InvoicesTab: React.FC<Props> = ({
     }
   };
 
+  const runPdfPreview = async () => {
+    if (!clientId) return;
+    setMsg(null);
+    setBusyPdfPreview(true);
+    try {
+      const payload = {
+        ...buildPayload(),
+        ...(editingInvoice?.invoice_number
+          ? { invoiceNumber: editingInvoice.invoice_number }
+          : {}),
+      };
+      await openAuthenticatedPdf(`/businesses/${businessId}/invoices/preview-pdf`, payload);
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.message });
+    } finally {
+      setBusyPdfPreview(false);
+    }
+  };
+
   const openNewBuilder = () => {
     setEditingInvoice(null);
     setRevisionReason('');
@@ -416,7 +524,10 @@ export const InvoicesTab: React.FC<Props> = ({
     setLines([
       {
         serviceId: '',
+        itemKind: 'SERVICE',
         description: 'Consultant Charges',
+        itemDate: '',
+        subItems: [],
         sacCode: '998314',
         qty: '1',
         unitPrice: '25000',
@@ -496,22 +607,35 @@ export const InvoicesTab: React.FC<Props> = ({
             : '0'
       );
 
-      const loadedLines: LineDraft[] = (detail.items || []).map((it: any) => ({
-        serviceId: it.service_id ? String(it.service_id) : '',
-        description: it.description || '',
-        sacCode: it.sac_code || '',
-        qty: String(Number((it.quantity_milli / 1000).toFixed(3))),
-        unitPrice: paiseToInput(it.unit_price_paise),
-        discount: paiseToInput(it.discount_paise || 0),
-        gstRateId: it.gst_rate_id ? String(it.gst_rate_id) : '',
-      }));
+      const loadedLines: LineDraft[] = (detail.items || []).map((it: any) => {
+        const subItems = parseSavedSubItems(it.sub_items_json);
+        const itemKind: CatalogItemKind =
+          it.item_kind === 'EXPENSE' || subItems.length > 0 || Boolean(it.item_date)
+            ? 'EXPENSE'
+            : 'SERVICE';
+        return {
+          serviceId: it.service_id ? String(it.service_id) : '',
+          itemKind,
+          description: it.description || '',
+          itemDate: it.item_date || '',
+          subItems,
+          sacCode: it.sac_code || '',
+          qty: String(Number((it.quantity_milli / 1000).toFixed(3))),
+          unitPrice: paiseToInput(it.unit_price_paise),
+          discount: paiseToInput(it.discount_paise || 0),
+          gstRateId: it.gst_rate_id ? String(it.gst_rate_id) : '',
+        };
+      });
       setLines(
         loadedLines.length > 0
           ? loadedLines
           : [
               {
                 serviceId: '',
+                itemKind: 'SERVICE',
                 description: 'Consultant Charges',
+                itemDate: '',
+                subItems: [],
                 sacCode: '998314',
                 qty: '1',
                 unitPrice: '25000',
@@ -635,18 +759,30 @@ export const InvoicesTab: React.FC<Props> = ({
                   : 'Configure billing duration, GST place-of-supply, line items, and TDS settings'}
               </p>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setShowBuilder(false);
-                setEditingInvoice(null);
-                setRevisionReason('');
-              }}
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              <span>Back to Invoices List</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void runPdfPreview()}
+                disabled={busyPdfPreview || !clientId}
+              >
+                <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                <span>{busyPdfPreview ? 'Rendering PDF...' : 'Preview PDF'}</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setShowBuilder(false);
+                  setEditingInvoice(null);
+                  setRevisionReason('');
+                }}
+              >
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                <span>Back to Invoices List</span>
+              </Button>
+            </div>
           </div>
 
           <form
@@ -681,11 +817,13 @@ export const InvoicesTab: React.FC<Props> = ({
                         required
                       >
                         <option value="">-- Select Client --</option>
-                        {clients.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name} ({c.state_name})
-                          </option>
-                        ))}
+                        {clients
+                          .filter((c) => c.is_active === 1 || String(c.id) === clientId)
+                          .map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({c.state_name}){c.is_active === 0 ? ' [Inactive]' : ''}
+                            </option>
+                          ))}
                       </Select>
                     </div>
                     <div>
@@ -876,7 +1014,10 @@ export const InvoicesTab: React.FC<Props> = ({
                           ...prev,
                           {
                             serviceId: '',
+                            itemKind: 'SERVICE',
                             description: '',
+                            itemDate: '',
+                            subItems: [],
                             sacCode: '998314',
                             qty: '1',
                             unitPrice: '10000',
@@ -1005,13 +1146,15 @@ export const InvoicesTab: React.FC<Props> = ({
 
                         <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
                           <div className="md:col-span-4">
-                            <Label htmlFor={`l-srv-${idx}`}>Service Preset</Label>
+                            <Label htmlFor={`l-srv-${idx}`}>Service / Expense Preset</Label>
                             <Select
                               id={`l-srv-${idx}`}
                               value={line.serviceId}
                               onChange={(e) => {
                                 const sid = e.target.value;
                                 const srv = services.find((s) => String(s.id) === sid);
+                                const nextKind: CatalogItemKind =
+                                  srv?.item_kind === 'EXPENSE' ? 'EXPENSE' : 'SERVICE';
                                 setLines((prev) =>
                                   prev.map((item, i) =>
                                     i !== idx
@@ -1019,22 +1162,28 @@ export const InvoicesTab: React.FC<Props> = ({
                                       : {
                                           ...item,
                                           serviceId: sid,
+                                          itemKind: srv ? nextKind : item.itemKind,
+                                          itemDate: nextKind === 'EXPENSE' ? item.itemDate : '',
+                                          subItems: nextKind === 'EXPENSE' ? item.subItems : [],
                                           description: srv ? srv.name : item.description,
                                           sacCode: srv?.sac_code || item.sacCode,
                                           unitPrice: srv
                                             ? paiseToInput(srv.default_unit_price_paise)
                                             : item.unitPrice,
-                                          gstRateId: srv?.gst_rate_id
-                                            ? String(srv.gst_rate_id)
+                                          gstRateId: srv
+                                            ? srv.gst_rate_id
+                                              ? String(srv.gst_rate_id)
+                                              : ''
                                             : item.gstRateId,
                                         }
                                   )
                                 );
                               }}
                             >
-                              <option value="">Custom Service</option>
+                              <option value="">Custom Item</option>
                               {services.map((s) => (
                                 <option key={s.id} value={s.id}>
+                                  {s.item_kind === 'EXPENSE' ? '[Expense] ' : ''}
                                   {s.name} ({formatInr(s.default_unit_price_paise)})
                                 </option>
                               ))}
@@ -1083,11 +1232,45 @@ export const InvoicesTab: React.FC<Props> = ({
                               );
                             })()}
                           </div>
-                          <div className="md:col-span-5">
-                            <Label htmlFor={`l-desc-${idx}`}>Description *</Label>
+                          <div className="md:col-span-2">
+                            <Label htmlFor={`l-kind-${idx}`}>Type</Label>
+                            <Select
+                              id={`l-kind-${idx}`}
+                              value={line.itemKind}
+                              onChange={(e) => {
+                                const nextKind = e.target.value as CatalogItemKind;
+                                setLines((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx
+                                      ? {
+                                          ...it,
+                                          itemKind: nextKind,
+                                          itemDate: nextKind === 'EXPENSE' ? it.itemDate : '',
+                                          subItems: nextKind === 'EXPENSE' ? it.subItems : [],
+                                          gstRateId: nextKind === 'EXPENSE' ? '' : it.gstRateId,
+                                        }
+                                      : it
+                                  )
+                                );
+                              }}
+                            >
+                              <option value="SERVICE">Service</option>
+                              <option value="EXPENSE">Expense</option>
+                            </Select>
+                          </div>
+                          <div className="md:col-span-4">
+                            <Label htmlFor={`l-desc-${idx}`}>
+                              {line.itemKind === 'EXPENSE'
+                                ? 'Expense Category / Heading *'
+                                : 'Service Description *'}
+                            </Label>
                             <Input
                               id={`l-desc-${idx}`}
-                              placeholder="Service description"
+                              placeholder={
+                                line.itemKind === 'EXPENSE'
+                                  ? 'e.g. Travel Expenses, Food'
+                                  : 'e.g. Consultant Charges'
+                              }
                               value={line.description}
                               onChange={(e) =>
                                 setLines((prev) =>
@@ -1099,7 +1282,7 @@ export const InvoicesTab: React.FC<Props> = ({
                               required
                             />
                           </div>
-                          <div className="md:col-span-3">
+                          <div className="md:col-span-2">
                             <Label htmlFor={`l-sac-${idx}`}>SAC Code</Label>
                             <Input
                               id={`l-sac-${idx}`}
@@ -1117,12 +1300,199 @@ export const InvoicesTab: React.FC<Props> = ({
                           </div>
                         </div>
 
+                        {/* Item Date & Repeatable Sub-items List (Expenses Only) */}
+                        {line.itemKind === 'EXPENSE' && (
+                          <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/70 p-3 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Label htmlFor={`l-date-${idx}`} className="mb-0 text-[11px]">
+                                  Expense Date (Optional):
+                                </Label>
+                                <Input
+                                  id={`l-date-${idx}`}
+                                  type="date"
+                                  className="w-40 h-8 py-1 text-xs"
+                                  value={line.itemDate}
+                                  onChange={(e) =>
+                                    setLines((prev) =>
+                                      prev.map((it, i) =>
+                                        i === idx ? { ...it, itemDate: e.target.value } : it
+                                      )
+                                    )
+                                  }
+                                />
+                                {line.itemDate && (
+                                  <button
+                                    type="button"
+                                    className="text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    onClick={() =>
+                                      setLines((prev) =>
+                                        prev.map((it, i) =>
+                                          i === idx ? { ...it, itemDate: '' } : it
+                                        )
+                                      )
+                                    }
+                                  >
+                                    Clear
+                                  </button>
+                                )}
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  setLines((prev) =>
+                                    prev.map((it, i) =>
+                                      i === idx
+                                        ? {
+                                            ...it,
+                                            subItems: [
+                                              ...it.subItems,
+                                              { label: '', date: '', amount: '' },
+                                            ],
+                                          }
+                                        : it
+                                    )
+                                  )
+                                }
+                              >
+                                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Add Sub-item</span>
+                              </Button>
+                            </div>
+
+                            {line.subItems.length > 0 && (() => {
+                              const selectedSrv = services.find(
+                                (s) => String(s.id) === line.serviceId
+                              );
+                              const subPlaceholder = resolveSubItemPlaceholder(
+                                selectedSrv?.name || '',
+                                line.description
+                              );
+                              return (
+                                <div className="space-y-2 pt-2 border-t border-[var(--border-default)]">
+                                  {line.subItems.map((sub, subIdx) => (
+                                    <div
+                                      key={subIdx}
+                                      className="flex flex-wrap sm:flex-nowrap items-center gap-2"
+                                    >
+                                      <span className="text-[11px] font-medium text-[var(--text-muted)] w-12 shrink-0">
+                                        Item {subIdx + 1}:
+                                      </span>
+                                      <Input
+                                        aria-label={`Line ${idx + 1} sub-item ${subIdx + 1}`}
+                                        className="h-8 py-1 text-xs flex-1 min-w-[160px]"
+                                        placeholder={subPlaceholder}
+                                        value={sub.label}
+                                        onChange={(e) =>
+                                          setLines((prev) =>
+                                            prev.map((it, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...it,
+                                                    subItems: it.subItems.map((s, si) =>
+                                                      si === subIdx
+                                                        ? { ...s, label: e.target.value }
+                                                        : s
+                                                    ),
+                                                  }
+                                                : it
+                                            )
+                                          )
+                                        }
+                                      />
+                                      <Input
+                                        type="date"
+                                        aria-label={`Line ${idx + 1} sub-item ${subIdx + 1} date`}
+                                        title="Optional date for this sub-item"
+                                        className="h-8 py-1 text-xs w-36 shrink-0"
+                                        value={sub.date}
+                                        onChange={(e) =>
+                                          setLines((prev) =>
+                                            prev.map((it, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...it,
+                                                    subItems: it.subItems.map((s, si) =>
+                                                      si === subIdx
+                                                        ? { ...s, date: e.target.value }
+                                                        : s
+                                                    ),
+                                                  }
+                                                : it
+                                            )
+                                          )
+                                        }
+                                      />
+                                      <div className="relative w-28 shrink-0">
+                                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-muted)] pointer-events-none">
+                                          ₹
+                                        </span>
+                                        <Input
+                                          aria-label={`Line ${idx + 1} sub-item ${subIdx + 1} amount`}
+                                          title="Sub-item amount in INR (auto-totals onto line item)"
+                                          className="h-8 py-1 pl-6 text-xs text-right font-mono"
+                                          placeholder="0.00"
+                                          value={sub.amount}
+                                          onChange={(e) =>
+                                            setLines((prev) =>
+                                              prev.map((it, i) => {
+                                                if (i !== idx) return it;
+                                                const updated = {
+                                                  ...it,
+                                                  subItems: it.subItems.map((s, si) =>
+                                                    si === subIdx
+                                                      ? { ...s, amount: e.target.value }
+                                                      : s
+                                                  ),
+                                                };
+                                                return syncLineWithSubItems(updated);
+                                              })
+                                            )
+                                          }
+                                        />
+                                      </div>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="outline"
+                                        className="h-8 w-8 shrink-0 text-[var(--status-danger)]"
+                                        aria-label={`Remove sub-item ${subIdx + 1}`}
+                                        onClick={() =>
+                                          setLines((prev) =>
+                                            prev.map((it, i) => {
+                                              if (i !== idx) return it;
+                                              const updated = {
+                                                ...it,
+                                                subItems: it.subItems.filter(
+                                                  (_, si) => si !== subIdx
+                                                ),
+                                              };
+                                              return syncLineWithSubItems(updated);
+                                            })
+                                          )
+                                        }
+                                      >
+                                        <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </Button>
+                                    </div>
+                                  ))}
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5">
                           <div>
                             <Label htmlFor={`l-qty-${idx}`}>Quantity</Label>
                             <Input
                               id={`l-qty-${idx}`}
                               placeholder="1"
+                              disabled={
+                                line.itemKind === 'EXPENSE' && hasSubItemAmounts(line.subItems)
+                              }
                               value={line.qty}
                               onChange={(e) =>
                                 setLines((prev) =>
@@ -1134,10 +1504,17 @@ export const InvoicesTab: React.FC<Props> = ({
                             />
                           </div>
                           <div>
-                            <Label htmlFor={`l-price-${idx}`}>Unit Price (₹)</Label>
+                            <Label htmlFor={`l-price-${idx}`}>
+                              {line.itemKind === 'EXPENSE' && hasSubItemAmounts(line.subItems)
+                                ? 'Line Total (₹, Auto)'
+                                : 'Unit Price (₹)'}
+                            </Label>
                             <Input
                               id={`l-price-${idx}`}
                               placeholder="50000"
+                              readOnly={
+                                line.itemKind === 'EXPENSE' && hasSubItemAmounts(line.subItems)
+                              }
                               value={line.unitPrice}
                               onChange={(e) =>
                                 setLines((prev) =>
@@ -1176,7 +1553,11 @@ export const InvoicesTab: React.FC<Props> = ({
                                 )
                               }
                             >
-                              <option value="">Default Rate</option>
+                              <option value="">
+                                {line.itemKind === 'EXPENSE'
+                                  ? 'No GST (Non-GST Expense)'
+                                  : 'Default Rate'}
+                              </option>
                               {gstRates.map((r) => (
                                 <option key={r.id} value={r.id}>
                                   {r.name}
@@ -1482,16 +1863,26 @@ export const InvoicesTab: React.FC<Props> = ({
                       )}
                     </div>
                   )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="w-full"
-                    onClick={runPreview}
-                    disabled={busyPreview || !clientId}
-                  >
-                    <Calculator className="h-4 w-4" aria-hidden="true" />
-                    <span>{busyPreview ? 'Calculating...' : 'Recalculate'}</span>
-                  </Button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={runPreview}
+                      disabled={busyPreview || !clientId}
+                    >
+                      <Calculator className="h-4 w-4" aria-hidden="true" />
+                      <span>{busyPreview ? 'Calculating...' : 'Recalculate'}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void runPdfPreview()}
+                      disabled={busyPdfPreview || !clientId}
+                    >
+                      <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                      <span>{busyPdfPreview ? 'Rendering...' : 'Preview PDF'}</span>
+                    </Button>
+                  </div>
                   <label className="flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)] cursor-pointer">
                     <input
                       type="checkbox"

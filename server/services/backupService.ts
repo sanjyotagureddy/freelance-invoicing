@@ -7,6 +7,7 @@ import type {
   BackupVerificationDTO,
   DatabaseRecordSummaryDTO,
   DataPathsDTO,
+  MonthlyArchiveResultDTO,
 } from '../../shared/types.js';
 import { logAudit, openDatabase, withTransaction } from '../db/database.js';
 import {
@@ -22,8 +23,107 @@ export interface DbContext {
   paths: DataPathsDTO;
 }
 
+const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 function formatStamp(d = new Date()): string {
   return d.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+}
+
+function toMonthKey(d = new Date()): string {
+  return d.toISOString().slice(0, 7);
+}
+
+function assertValidMonthKey(month: string): string {
+  const trimmed = month.trim();
+  if (!MONTH_KEY_RE.test(trimmed)) {
+    throw new Error('Invalid archive month format. Expected YYYY-MM.');
+  }
+  return trimmed;
+}
+
+function resolvePairedBackupKey(backupFilePath: string): string | null {
+  const backupDir = path.dirname(backupFilePath);
+  const searchDirs = Array.from(
+    new Set([backupDir, path.resolve(backupDir, '..'), path.resolve(backupDir, '..', '..')])
+  );
+  for (const dir of searchDirs) {
+    for (const folder of ['Lekhyra-Keys', 'BharatLedger-Keys']) {
+      const candidate = path.join(dir, folder, 'master.key.bak');
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function mirrorMasterKeyIfEnabled(ctx: DbContext, targetDir: string): void {
+  const settings = getAppSettings(ctx.db, ctx.paths);
+  if (settings.includeKeyInBackup && fs.existsSync(ctx.paths.keyPath)) {
+    const keysDir = path.join(targetDir, 'Lekhyra-Keys');
+    fs.mkdirSync(keysDir, { recursive: true });
+    fs.copyFileSync(ctx.paths.keyPath, path.join(keysDir, 'master.key.bak'));
+  }
+}
+
+function moveFileSafe(srcPath: string, destDir: string): string {
+  fs.mkdirSync(destDir, { recursive: true });
+  const ext = path.extname(srcPath);
+  const base = path.basename(srcPath, ext);
+  let destPath = path.join(destDir, `${base}${ext}`);
+  if (fs.existsSync(destPath)) {
+    destPath = path.join(destDir, `${base}-${Date.now()}${ext}`);
+  }
+  try {
+    fs.renameSync(srcPath, destPath);
+  } catch (err: any) {
+    if (err?.code === 'EXDEV') {
+      fs.copyFileSync(srcPath, destPath);
+      fs.unlinkSync(srcPath);
+    } else {
+      throw err;
+    }
+  }
+  return destPath;
+}
+
+function collectBackupsFromDir(
+  dir: string,
+  seenPaths: Set<string>,
+  opts?: { monthKey?: string; isArchived?: boolean }
+): BackupEntryDTO[] {
+  if (!fs.existsSync(dir)) return [];
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const found: BackupEntryDTO[] = [];
+  for (const name of names) {
+    if (!name.endsWith('.db') && !name.endsWith('.sqlite')) continue;
+    const fullPath = path.join(dir, name);
+    const resolved = path.resolve(fullPath);
+    if (seenPaths.has(resolved)) continue;
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      seenPaths.add(resolved);
+      const createdAt = stat.mtime.toISOString();
+      found.push({
+        fileName: name,
+        filePath: fullPath,
+        sizeBytes: stat.size,
+        createdAt,
+        isAutomatic: name.startsWith('auto-'),
+        monthKey: opts?.monthKey ?? createdAt.slice(0, 7),
+        isArchived: Boolean(opts?.isArchived),
+      });
+    } catch {
+      // ignore inaccessible entry
+    }
+  }
+  return found;
 }
 
 function escapeSqlLiteral(val: string): string {
@@ -75,31 +175,27 @@ export function listBackups(ctx: DbContext): BackupEntryDTO[] {
   const configuredDir = getConfiguredBackupPath(ctx);
   const dirs = Array.from(new Set([configuredDir, ctx.paths.backupsDir]));
   const entries: BackupEntryDTO[] = [];
+  const seenPaths = new Set<string>();
 
   for (const dir of dirs) {
-    if (!fs.existsSync(dir)) continue;
-    let names: string[];
+    entries.push(...collectBackupsFromDir(dir, seenPaths, { isArchived: false }));
+
+    const archiveRoot = path.join(dir, 'archive');
+    if (!fs.existsSync(archiveRoot)) continue;
+    let monthDirs: fs.Dirent[];
     try {
-      names = fs.readdirSync(dir);
+      monthDirs = fs.readdirSync(archiveRoot, { withFileTypes: true });
     } catch {
       continue;
     }
-    for (const name of names) {
-      if (!name.endsWith('.db') && !name.endsWith('.sqlite')) continue;
-      const fullPath = path.join(dir, name);
-      try {
-        const stat = fs.statSync(fullPath);
-        if (!stat.isFile()) continue;
-        entries.push({
-          fileName: name,
-          filePath: fullPath,
-          sizeBytes: stat.size,
-          createdAt: stat.mtime.toISOString(),
-          isAutomatic: name.startsWith('auto-'),
-        });
-      } catch {
-        // ignore inaccessible entry
-      }
+    for (const dirent of monthDirs) {
+      if (!dirent.isDirectory() || !MONTH_KEY_RE.test(dirent.name)) continue;
+      entries.push(
+        ...collectBackupsFromDir(path.join(archiveRoot, dirent.name), seenPaths, {
+          monthKey: dirent.name,
+          isArchived: true,
+        })
+      );
     }
   }
 
@@ -159,10 +255,7 @@ export function verifyBackupFile(ctx: DbContext, backupFilePath: string): Backup
   }
 
   const currentSummary = readRecordSummary(ctx.db);
-  const backupDir = path.dirname(backupFilePath);
-  const hasPairedKey =
-    fs.existsSync(path.join(backupDir, 'Lekhyra-Keys', 'master.key.bak')) ||
-    fs.existsSync(path.join(backupDir, 'BharatLedger-Keys', 'master.key.bak'));
+  const hasPairedKey = resolvePairedBackupKey(backupFilePath) !== null;
 
   const probe = new DatabaseSync(backupFilePath, { readOnly: true });
   try {
@@ -238,11 +331,7 @@ export function createBackup(
   const stat = fs.statSync(destPath);
 
   // Mirror local bank encryption key alongside external backup when enabled
-  if (settings.includeKeyInBackup && fs.existsSync(ctx.paths.keyPath)) {
-    const keysDir = path.join(dir, 'Lekhyra-Keys');
-    fs.mkdirSync(keysDir, { recursive: true });
-    fs.copyFileSync(ctx.paths.keyPath, path.join(keysDir, 'master.key.bak'));
-  }
+  mirrorMasterKeyIfEnabled(ctx, dir);
 
   if (isAutomatic && !targetDirOverride) {
     pruneAutomaticBackups(dir, settings.maxBackupsToKeep);
@@ -257,13 +346,127 @@ export function createBackup(
     newValues: { isAutomatic, destPath, sizeBytes: stat.size },
   });
 
+  const createdAt = stat.mtime.toISOString();
   return {
     fileName,
     filePath: destPath,
     sizeBytes: stat.size,
-    createdAt: stat.mtime.toISOString(),
+    createdAt,
     isAutomatic,
+    monthKey: createdAt.slice(0, 7),
+    isArchived: false,
   };
+}
+
+export interface ArchiveBackupsOptions {
+  mode?: 'move_older_months' | 'move_month' | 'create_snapshot' | 'move_file';
+  month?: string;
+  filePath?: string;
+}
+
+export function archiveBackupsByMonth(
+  ctx: DbContext,
+  actorUsername: string,
+  options: ArchiveBackupsOptions = {}
+): MonthlyArchiveResultDTO {
+  const mode = options.mode ?? 'move_older_months';
+  const currentMonth = toMonthKey(new Date());
+  const configuredDir = getBackupDir(ctx);
+  const archiveRoot = path.join(configuredDir, 'archive');
+
+  if (mode === 'create_snapshot') {
+    if (ctx.paths.databasePath === ':memory:') {
+      throw new Error('Cannot create file backup of an in-memory database.');
+    }
+    const targetMonth = options.month ? assertValidMonthKey(options.month) : currentMonth;
+    const monthDir = path.join(archiveRoot, targetMonth);
+    fs.mkdirSync(monthDir, { recursive: true });
+    const fileName = `archive-lekhyra-${targetMonth}-${formatStamp()}.db`;
+    const destPath = path.join(monthDir, fileName);
+
+    ctx.db.exec(`VACUUM INTO '${escapeSqlLiteral(destPath)}'`);
+    const stat = fs.statSync(destPath);
+    mirrorMasterKeyIfEnabled(ctx, monthDir);
+
+    const createdAt = stat.mtime.toISOString();
+    const createdSnapshot: BackupEntryDTO = {
+      fileName,
+      filePath: destPath,
+      sizeBytes: stat.size,
+      createdAt,
+      isAutomatic: false,
+      monthKey: targetMonth,
+      isArchived: true,
+    };
+
+    logAudit(ctx.db, {
+      businessId: null,
+      entityType: 'backup',
+      entityId: 0,
+      action: 'BACKUP_ARCHIVED_MONTH',
+      changedBy: actorUsername,
+      newValues: { mode, month: targetMonth, destPath },
+    });
+
+    return { archivedCount: 1, monthKeys: [targetMonth], createdSnapshot };
+  }
+
+  const unarchived = listBackups(ctx).filter((b) => !b.isArchived);
+  let targets: BackupEntryDTO[];
+  let overrideMonth: string | null = null;
+
+  if (mode === 'move_file') {
+    if (!options.filePath?.trim()) {
+      throw new Error('filePath is required when mode is move_file.');
+    }
+    const resolvedTarget = path.resolve(options.filePath);
+    const match = unarchived.find((b) => path.resolve(b.filePath) === resolvedTarget);
+    if (!match) {
+      throw new Error('Selected backup is either missing, already archived, or outside backup storage.');
+    }
+    if (options.month) {
+      overrideMonth = assertValidMonthKey(options.month);
+    }
+    targets = [match];
+  } else if (mode === 'move_month') {
+    const targetMonth = assertValidMonthKey(options.month || '');
+    targets = unarchived.filter(
+      (b) => !b.fileName.startsWith('pre-restore-') && (b.monthKey || b.createdAt.slice(0, 7)) === targetMonth
+    );
+  } else {
+    targets = unarchived.filter(
+      (b) => !b.fileName.startsWith('pre-restore-') && (b.monthKey || b.createdAt.slice(0, 7)) < currentMonth
+    );
+  }
+
+  const touchedMonths = new Set<string>();
+  let archivedCount = 0;
+
+  for (const entry of targets) {
+    const monthKey = overrideMonth ?? entry.monthKey ?? entry.createdAt.slice(0, 7);
+    const monthDir = path.join(archiveRoot, monthKey);
+    moveFileSafe(entry.filePath, monthDir);
+    touchedMonths.add(monthKey);
+    archivedCount++;
+  }
+
+  for (const monthKey of touchedMonths) {
+    mirrorMasterKeyIfEnabled(ctx, path.join(archiveRoot, monthKey));
+  }
+
+  const monthKeys = Array.from(touchedMonths).sort().reverse();
+  if (archivedCount > 0) {
+    logAudit(ctx.db, {
+      businessId: null,
+      entityType: 'backup',
+      entityId: 0,
+      action: 'BACKUP_ARCHIVED_MONTH',
+      changedBy: actorUsername,
+      newValues: { mode, archivedCount, monthKeys },
+    });
+  }
+
+  return { archivedCount, monthKeys, createdSnapshot: null };
 }
 
 export function ensureAutoBackupIfDue(
@@ -284,7 +487,7 @@ export function ensureAutoBackupIfDue(
     return null;
   }
 
-  const latest = listBackups(ctx).find((b) => b.isAutomatic);
+  const latest = listBackups(ctx).find((b) => b.isAutomatic && !b.isArchived);
   if (latest) {
     const ageHours = (Date.now() - new Date(latest.createdAt).getTime()) / (1000 * 60 * 60);
     if (settings.autoBackupFrequency === 'daily' && ageHours < 20) {
@@ -341,11 +544,8 @@ export function restoreBackup(
 
   fs.copyFileSync(backupFilePath, dbPath);
 
-  const backupDir = path.dirname(backupFilePath);
-  const newPairedKey = path.join(backupDir, 'Lekhyra-Keys', 'master.key.bak');
-  const legacyPairedKey = path.join(backupDir, 'BharatLedger-Keys', 'master.key.bak');
-  const pairedKey = fs.existsSync(newPairedKey) ? newPairedKey : legacyPairedKey;
-  if (fs.existsSync(pairedKey)) {
+  const pairedKey = resolvePairedBackupKey(backupFilePath);
+  if (pairedKey) {
     if (fs.existsSync(ctx.paths.keyPath)) {
       fs.copyFileSync(
         ctx.paths.keyPath,

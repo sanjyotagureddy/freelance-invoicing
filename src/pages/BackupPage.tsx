@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
   ArrowCounterClockwise,
   ArrowsClockwise,
   CheckCircle,
@@ -16,6 +17,7 @@ import type {
   BackupStatusDTO,
   BackupVerificationDTO,
   DataPathsDTO,
+  MonthlyArchiveResultDTO,
   UserDTO,
 } from '../../shared/types';
 import { apiRequest, downloadAuthenticatedFile } from '../api';
@@ -25,7 +27,7 @@ import { Alert } from '../components/ui/alert';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
-import { Switch } from '../components/ui/input';
+import { Input, Label, Select, Switch } from '../components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { BackupDialogs, type ManualPathPromptState } from '../components/BackupDialogs';
 
@@ -34,6 +36,16 @@ interface Props {
   settings: AppSettingsDTO;
   onSettingsUpdated: (next: AppSettingsDTO) => void;
   onDataRestored: () => Promise<void>;
+}
+
+function formatMonthLabel(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return monthKey;
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-IN', {
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 }
 
 function formatTimeAgo(iso: string): string {
@@ -71,6 +83,13 @@ export const BackupPage: React.FC<Props> = ({
 
   // Browser fallback modal (when window.desktopApp native dialog isn't present)
   const [manualPathPrompt, setManualPathPrompt] = useState<ManualPathPromptState | null>(null);
+
+  // Monthly archiving & filtering state
+  const currentMonthKey = new Date().toISOString().slice(0, 7);
+  const [archiving, setArchiving] = useState(false);
+  const [archiveMonth, setArchiveMonth] = useState(currentMonthKey);
+  const [monthFilter, setMonthFilter] = useState('all');
+  const [archiveScopeFilter, setArchiveScopeFilter] = useState<'all' | 'active' | 'archived'>('all');
 
   const load = async () => {
     setLoadError(null);
@@ -331,6 +350,43 @@ export const BackupPage: React.FC<Props> = ({
     }
   };
 
+  const handleArchiveAction = async (
+    mode: 'move_older_months' | 'move_month' | 'create_snapshot' | 'move_file',
+    opts?: { month?: string; filePath?: string }
+  ) => {
+    setArchiving(true);
+    try {
+      const res = await apiRequest<MonthlyArchiveResultDTO>('/backups/archive', {
+        method: 'POST',
+        body: JSON.stringify({ mode, ...opts }),
+      });
+      if (res.createdSnapshot) {
+        notify({
+          type: 'success',
+          title: `Monthly Archive Created (${res.createdSnapshot.monthKey})`,
+          description: `${res.createdSnapshot.fileName} (${fmtBytes(res.createdSnapshot.sizeBytes)})`,
+        });
+      } else if (res.archivedCount === 0) {
+        notify({
+          type: 'info',
+          title: 'Nothing to Archive',
+          description: 'No matching active backups were found to move.',
+        });
+      } else {
+        notify({
+          type: 'success',
+          title: 'Backups Archived by Month',
+          description: `Moved ${res.archivedCount} backup file(s) into ${res.monthKeys.join(', ')}.`,
+        });
+      }
+      await load();
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Monthly Archive Failed', description: err.message });
+    } finally {
+      setArchiving(false);
+    }
+  };
+
   const openInExplorer = async (p: string) => {
     if (window.desktopApp) {
       const errMsg = await window.desktopApp.openPath(p);
@@ -343,6 +399,25 @@ export const BackupPage: React.FC<Props> = ({
   };
 
   const lastBackup = status?.lastBackup ?? null;
+  const availableMonths = Array.from(
+    new Set(backups.map((b) => b.monthKey || b.createdAt.slice(0, 7)))
+  )
+    .sort()
+    .reverse();
+  const archivedTotal = backups.filter((b) => b.isArchived).length;
+  const olderActiveCount = backups.filter(
+    (b) =>
+      !b.isArchived &&
+      !b.fileName.startsWith('pre-restore-') &&
+      (b.monthKey || b.createdAt.slice(0, 7)) < currentMonthKey
+  ).length;
+  const filteredBackups = backups.filter((b) => {
+    const mk = b.monthKey || b.createdAt.slice(0, 7);
+    if (monthFilter !== 'all' && mk !== monthFilter) return false;
+    if (archiveScopeFilter === 'archived' && !b.isArchived) return false;
+    if (archiveScopeFilter === 'active' && b.isArchived) return false;
+    return true;
+  });
 
   return (
     <div className="space-y-5">
@@ -672,50 +747,173 @@ export const BackupPage: React.FC<Props> = ({
         </Card>
       </div>
 
+      {/* Monthly Backup Archiving */}
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Archive className="h-4 w-4 text-[var(--accent-primary)]" weight="duotone" aria-hidden="true" />
+              <span>Monthly Backup Archiving</span>
+            </CardTitle>
+            <CardDescription>
+              Organize snapshots under <code className="font-mono">archive/YYYY-MM/</code> so
+              monthly records stay preserved outside automatic retention cleanup.
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant={archivedTotal > 0 ? 'success' : 'neutral'}>
+              {archivedTotal} Archived
+            </Badge>
+            {olderActiveCount > 0 && (
+              <Badge variant="amber">{olderActiveCount} From Prior Months</Badge>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="pt-0">
+          {isAdmin ? (
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-44">
+                <Label htmlFor="archive-month-input">Target Month (YYYY-MM)</Label>
+                <Input
+                  id="archive-month-input"
+                  type="month"
+                  value={archiveMonth}
+                  onChange={(e) => setArchiveMonth(e.target.value)}
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={archiving || !archiveMonth}
+                onClick={() => void handleArchiveAction('create_snapshot', { month: archiveMonth })}
+              >
+                <Archive className="h-4 w-4" aria-hidden="true" />
+                <span>{archiving ? 'Archiving...' : 'Save Monthly Snapshot'}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={archiving || !archiveMonth}
+                onClick={() => void handleArchiveAction('move_month', { month: archiveMonth })}
+              >
+                <span>Archive Selected Month&apos;s Files</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={archiving || olderActiveCount === 0}
+                onClick={() => void handleArchiveAction('move_older_months')}
+              >
+                <span>Archive Previous Months ({olderActiveCount})</span>
+              </Button>
+            </div>
+          ) : (
+            <div className="text-xs text-[var(--text-secondary)]">
+              Administrator role is required to create or move monthly backup archives.
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Backups Table */}
       <Card>
-        <CardHeader>
-          <CardTitle>Available Backups ({backups.length})</CardTitle>
-          <CardDescription>Verified SQLite hot backups saved in your destination folder</CardDescription>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle>
+              Available Backups ({filteredBackups.length}
+              {filteredBackups.length !== backups.length ? ` of ${backups.length}` : ''})
+            </CardTitle>
+            <CardDescription>
+              Verified SQLite hot backups and monthly archives saved in your destination folder
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              aria-label="Filter backups by month"
+              className="w-44 py-1.5 text-xs"
+              value={monthFilter}
+              onChange={(e) => setMonthFilter(e.target.value)}
+            >
+              <option value="all">All Months</option>
+              {availableMonths.map((mk) => (
+                <option key={mk} value={mk}>
+                  {formatMonthLabel(mk)} ({mk})
+                </option>
+              ))}
+            </Select>
+            <Select
+              aria-label="Filter active or archived backups"
+              className="w-36 py-1.5 text-xs"
+              value={archiveScopeFilter}
+              onChange={(e) =>
+                setArchiveScopeFilter(e.target.value as 'all' | 'active' | 'archived')
+              }
+            >
+              <option value="all">All Statuses</option>
+              <option value="active">Active Only</option>
+              <option value="archived">Archived Only</option>
+            </Select>
+          </div>
         </CardHeader>
         <CardContent className="pt-0">
           <Table>
             <TableHeader>
               <tr>
-                <TableHead>Backup File</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Created At</TableHead>
-                <TableHead className="text-right">Size</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead scope="col">Backup File</TableHead>
+                <TableHead scope="col">Type</TableHead>
+                <TableHead scope="col">Created At</TableHead>
+                <TableHead scope="col" className="text-right">Size</TableHead>
+                <TableHead scope="col" className="text-right">Actions</TableHead>
               </tr>
             </TableHeader>
             <TableBody>
-              {backups.length === 0 ? (
+              {filteredBackups.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={5} className="text-center py-8 text-[var(--text-muted)]">
-                    No backups created yet. Click &quot;Backup Now&quot; to create your first snapshot.
+                    {backups.length === 0
+                      ? 'No backups created yet. Click "Backup Now" to create your first snapshot.'
+                      : 'No backups match the selected month or archive filter.'}
                   </TableCell>
                 </TableRow>
               ) : (
-                backups.map((b) => (
+                filteredBackups.map((b) => {
+                  const mk = b.monthKey || b.createdAt.slice(0, 7);
+                  const isSafety = b.fileName.startsWith('pre-restore-');
+                  return (
                   <TableRow key={b.filePath}>
-                    <TableCell className="font-mono text-xs font-medium">{b.fileName}</TableCell>
+                    <TableCell className="font-mono text-xs font-medium">
+                      <div>{b.fileName}</div>
+                      {b.isArchived && (
+                        <div className="text-[11px] font-sans text-[var(--text-secondary)]">
+                          archive/{mk}
+                        </div>
+                      )}
+                    </TableCell>
                     <TableCell>
-                      <Badge
-                        variant={
-                          b.fileName.startsWith('pre-restore-')
-                            ? 'amber'
-                            : b.isAutomatic
-                              ? 'info'
-                              : 'neutral'
-                        }
-                      >
-                        {b.fileName.startsWith('pre-restore-')
-                          ? 'Pre-Restore Safety'
-                          : b.isAutomatic
-                            ? 'Automatic'
-                            : 'Manual'}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          variant={
+                            isSafety
+                              ? 'amber'
+                              : b.fileName.startsWith('archive-')
+                                ? 'success'
+                                : b.isAutomatic
+                                  ? 'info'
+                                  : 'neutral'
+                          }
+                        >
+                          {isSafety
+                            ? 'Pre-Restore Safety'
+                            : b.fileName.startsWith('archive-')
+                              ? 'Monthly Snapshot'
+                              : b.isAutomatic
+                                ? 'Automatic'
+                                : 'Manual'}
+                        </Badge>
+                        {b.isArchived && (
+                          <Badge variant="success">Archived {formatMonthLabel(mk)}</Badge>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="text-xs tabular-nums text-[var(--text-secondary)]">
                       {b.createdAt.slice(0, 19).replace('T', ' ')}
@@ -734,6 +932,23 @@ export const BackupPage: React.FC<Props> = ({
                         >
                           <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                         </Button>
+                        {isAdmin && !b.isArchived && !isSafety && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              void handleArchiveAction('move_file', {
+                                filePath: b.filePath,
+                                month: mk,
+                              })
+                            }
+                            disabled={archiving || busy || verifying}
+                            title={`Archive into ${mk}`}
+                          >
+                            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Archive</span>
+                          </Button>
+                        )}
                         {isAdmin && (
                           <Button
                             size="sm"
@@ -748,7 +963,8 @@ export const BackupPage: React.FC<Props> = ({
                       </div>
                     </TableCell>
                   </TableRow>
-                ))
+                  );
+                })
               )}
             </TableBody>
           </Table>

@@ -15,6 +15,7 @@ import {
 } from '../services/authService.js';
 import { seedDemoDataIfEmpty } from '../db/seedDemo.js';
 import {
+  archiveBackupsByMonth,
   checkDatabaseIntegrity,
   createBackup,
   ensureAutoBackupIfDue,
@@ -437,6 +438,25 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
         typeof req.body?.targetDir === 'string' ? req.body.targetDir : undefined;
       const backup = createBackup(ctx, false, req.authUser!.username, targetDir);
       res.status(201).json({ backup });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  const archiveBackupsSchema = z.object({
+    mode: z.enum(['move_older_months', 'move_month', 'create_snapshot', 'move_file']).optional(),
+    month: z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be in YYYY-MM format.')
+      .optional(),
+    filePath: z.string().min(1).optional(),
+  });
+
+  router.post('/backups/archive', requireAdmin, (req, res) => {
+    try {
+      const data = archiveBackupsSchema.parse(req.body ?? {});
+      const result = archiveBackupsByMonth(ctx, req.authUser!.username, data);
+      res.status(data.mode === 'create_snapshot' ? 201 : 200).json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
