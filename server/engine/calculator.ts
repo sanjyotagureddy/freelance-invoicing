@@ -185,11 +185,25 @@ function selectGstRateById(
   const rate = db
     .prepare('SELECT * FROM gst_rates WHERE id = ? AND business_id = ?')
     .get(rateId, businessId) as unknown as GstRate | undefined;
-  if (!rate) return undefined;
+  if (!rate) {
+    throw new Error(`GST rate #${rateId} not found for business ${businessId}`);
+  }
   if (rate.is_active === 1 && isEffectiveOnDate(dateIso, rate.effective_from, rate.effective_to)) {
     return rate;
   }
-  return rate;
+  const replacement = (
+    db
+      .prepare(
+        `SELECT * FROM gst_rates
+         WHERE business_id = ? AND name = ? AND is_active = 1
+         ORDER BY effective_from DESC, id DESC`
+      )
+      .all(businessId, rate.name) as unknown as GstRate[]
+  ).find((r) => isEffectiveOnDate(dateIso, r.effective_from, r.effective_to));
+  if (replacement) {
+    return replacement;
+  }
+  throw new Error(`GST rate "${rate.name}" is inactive or not effective on ${dateIso}`);
 }
 
 function selectTdsRule(

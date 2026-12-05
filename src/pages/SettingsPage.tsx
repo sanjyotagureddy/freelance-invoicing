@@ -4,14 +4,26 @@ import {
   Clock,
   FolderOpen,
   HardDrive,
+  Info,
   Key,
   Power,
   ShieldCheck,
   UserPlus,
   Users,
 } from '@phosphor-icons/react';
-import type { AppSettingsDTO, UserDTO, UserRole } from '../../shared/types';
+import type { LegalDocId } from '../../shared/legal';
+import {
+  APP_AUTHOR,
+  APP_AUTHOR_GITHUB_HANDLE,
+  APP_AUTHOR_GITHUB_URL,
+  APP_NAME,
+  APP_TAGLINE,
+  type AppSettingsDTO,
+  type UserDTO,
+  type UserRole,
+} from '../../shared/types';
 import { apiRequest } from '../api';
+import { LegalModal } from '../components/LegalModal';
 import { useToast } from '../lib/toast';
 import { Alert } from '../components/ui/alert';
 import { Badge } from '../components/ui/badge';
@@ -47,7 +59,8 @@ export const SettingsPage: React.FC<Props> = ({
 }) => {
   const { notify } = useToast();
   const isAdmin = currentUser.role === 'admin';
-  const [subTab, setSubTab] = useState<'backup' | 'users' | 'audit'>('backup');
+  const [subTab, setSubTab] = useState<'backup' | 'users' | 'audit' | 'about'>('backup');
+  const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
 
   const [draft, setDraft] = useState<AppSettingsDTO>(settings);
   const [users, setUsers] = useState<UserDTO[]>([]);
@@ -61,6 +74,7 @@ export const SettingsPage: React.FC<Props> = ({
   const [newFullName, setNewFullName] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('accountant');
+  const [mustChangePw, setMustChangePw] = useState(true);
 
   // Password reset modal
   const [resetUser, setResetUser] = useState<UserDTO | null>(null);
@@ -153,6 +167,7 @@ export const SettingsPage: React.FC<Props> = ({
           fullName: newFullName,
           password: newPassword,
           role: newRole,
+          mustChangePassword: mustChangePw,
         }),
       });
       notify({ type: 'success', title: 'User Created', description: newUsername });
@@ -160,6 +175,7 @@ export const SettingsPage: React.FC<Props> = ({
       setNewUsername('');
       setNewFullName('');
       setNewPassword('');
+      setMustChangePw(true);
       await loadAdminData();
     } catch (err: any) {
       notify({ type: 'error', title: 'Creation Failed', description: err.message });
@@ -221,6 +237,11 @@ export const SettingsPage: React.FC<Props> = ({
           },
         ]
       : []),
+    {
+      id: 'about' as const,
+      label: 'About & Legal',
+      icon: <Info className="h-3.5 w-3.5" aria-hidden="true" />,
+    },
   ];
 
   return (
@@ -319,6 +340,14 @@ export const SettingsPage: React.FC<Props> = ({
                 />
               </div>
 
+              {draft.includeKeyInBackup && (
+                <Alert variant="warning">
+                  Including <code className="font-mono">master.key.bak</code> stores the key needed
+                  to decrypt bank accounts in your backup folder. Keep that folder private and
+                  encrypted.
+                </Alert>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <Label htmlFor="set-freq">Auto-Backup Frequency</Label>
@@ -363,6 +392,76 @@ export const SettingsPage: React.FC<Props> = ({
             </form>
           </CardContent>
         </Card>
+      )}
+
+      {subTab === 'about' && (
+        <div className="space-y-4 max-w-2xl">
+          <Card>
+            <CardHeader>
+              <CardTitle>About {APP_NAME}</CardTitle>
+              <CardDescription>{APP_TAGLINE}</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <img src="/logo.png" alt={APP_NAME} className="h-12 w-12 rounded-xl shadow-sm" />
+                  <div>
+                    <div className="text-base font-bold text-[var(--text-primary)]">
+                      {APP_NAME}{' '}
+                      <span className="text-xs font-normal text-[var(--text-secondary)]">v1.0.0</span>
+                    </div>
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      Offline SQLite · AES-256-GCM Bank Encryption
+                    </div>
+                  </div>
+                </div>
+                <div className="text-xs text-[var(--text-secondary)] sm:text-right space-y-0.5">
+                  <div>
+                    Created by <strong className="text-[var(--text-primary)]">{APP_AUTHOR}</strong>
+                  </div>
+                  <div>
+                    <a
+                      href={APP_AUTHOR_GITHUB_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[var(--accent-primary)] hover:underline underline-offset-2 font-medium"
+                    >
+                      github.com/{APP_AUTHOR_GITHUB_HANDLE}
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              <Alert variant="warning" title="Non-Accredited Tax & Invoicing Software">
+                <strong>{APP_NAME} is NOT an accredited or government-certified tax application</strong>{' '}
+                (not approved by GSTN, CBIC, CBDT, TRACES, or ICAI). Invoice calculations, GST splits,
+                and TDS figures are for internal bookkeeping only — always consult a practicing{' '}
+                <strong>Chartered Accountant (CA)</strong> or qualified legal/tax authority before
+                statutory reliance or return filing.
+              </Alert>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  Legal, Compliance &amp; License Documents
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setLegalDoc('disclaimer')}>
+                    Non-Accreditation &amp; CA Notice
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setLegalDoc('terms')}>
+                    Terms &amp; Conditions
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setLegalDoc('privacy')}>
+                    Privacy &amp; Local Data
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setLegalDoc('licenses')}>
+                    AGPL-3.0, Commercial &amp; Third-Party Licenses
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {subTab === 'users' && isAdmin && (
@@ -537,11 +636,11 @@ export const SettingsPage: React.FC<Props> = ({
               />
             </div>
             <div>
-              <Label htmlFor="nu-pass">Password (min 6 chars) *</Label>
+              <Label htmlFor="nu-pass">Password (min 10 chars) *</Label>
               <Input
                 id="nu-pass"
                 type="password"
-                minLength={6}
+                minLength={10}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
@@ -559,6 +658,15 @@ export const SettingsPage: React.FC<Props> = ({
                 <option value="admin">Administrator (Full Control)</option>
               </Select>
             </div>
+            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={mustChangePw}
+                onChange={(e) => setMustChangePw(e.target.checked)}
+                className="rounded border-[var(--border-strong)]"
+              />
+              <span>Require user to change password on first sign-in</span>
+            </label>
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" onClick={() => setUserModalOpen(false)}>
@@ -588,11 +696,11 @@ export const SettingsPage: React.FC<Props> = ({
         <form onSubmit={handleResetPassword}>
           <DialogBody>
             <div>
-              <Label htmlFor="rp-pass">New Password (min 6 chars) *</Label>
+              <Label htmlFor="rp-pass">New Password (min 10 chars) *</Label>
               <Input
                 id="rp-pass"
                 type="password"
-                minLength={6}
+                minLength={10}
                 value={resetPass}
                 onChange={(e) => setResetPass(e.target.value)}
                 required
@@ -609,6 +717,13 @@ export const SettingsPage: React.FC<Props> = ({
           </DialogFooter>
         </form>
       </Dialog>
+      <LegalModal
+        open={Boolean(legalDoc)}
+        initialDoc={legalDoc ?? 'disclaimer'}
+        onOpenChange={(open) => {
+          if (!open) setLegalDoc(null);
+        }}
+      />
     </div>
   );
 };

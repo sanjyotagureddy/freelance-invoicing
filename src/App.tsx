@@ -17,7 +17,9 @@ import {
   Sun,
   Users,
 } from '@phosphor-icons/react';
+import type { LegalDocId } from '../shared/legal';
 import {
+  APP_NAME,
   STATUTORY_DISCLAIMER,
   type AppSettingsDTO,
   type BankAccountPublic,
@@ -31,22 +33,34 @@ import {
   type TdsRule,
   type UserDTO,
 } from '../shared/types';
-import { apiRequest, getAuthToken, setAuthToken, setUnauthorizedHandler } from './api';
+import {
+  apiRequest,
+  getAuthToken,
+  setAuthToken,
+  setPdfPreviewHandler,
+  setUnauthorizedHandler,
+} from './api';
 import { BankingTab } from './components/BankingTab';
 import { GstTab } from './components/GstTab';
 import { InvoiceDetailModal } from './components/InvoiceDetailModal';
 import { InvoicesTab } from './components/InvoicesTab';
+import { LegalModal } from './components/LegalModal';
+import { PdfPreviewModal, type PdfPreviewItem } from './components/PdfPreviewModal';
 import { ReportsTab } from './components/ReportsTab';
 import { SetupTab } from './components/SetupTab';
 import { TdsTab } from './components/TdsTab';
 import { Alert } from './components/ui/alert';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from './components/ui/dialog';
+import { Input, Label } from './components/ui/input';
 import { useTheme } from './lib/theme';
 import { ToastProvider, useToast } from './lib/toast';
 import { BackupPage } from './pages/BackupPage';
 import { BusinessesPage } from './pages/BusinessesPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { FirstRunSetupPage } from './pages/FirstRunSetupPage';
 import { LoginPage } from './pages/LoginPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -104,7 +118,16 @@ function AppShell() {
   const { theme, toggleTheme } = useTheme();
   const [user, setUser] = useState<UserDTO | null>(null);
   const [booting, setBooting] = useState(true);
+  const [backendError, setBackendError] = useState<string | null>(null);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [hasExistingBusinesses, setHasExistingBusinesses] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const [loadingDemo, setLoadingDemo] = useState(false);
+  const [forceCurrentPw, setForceCurrentPw] = useState('');
+  const [forceNewPw, setForceNewPw] = useState('');
+  const [forceConfirmPw, setForceConfirmPw] = useState('');
+  const [forcePwError, setForcePwError] = useState<string | null>(null);
+  const [forcePwBusy, setForcePwBusy] = useState(false);
 
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [selectedBusinessId, setSelectedBusinessId] = useState<number | null>(null);
@@ -123,6 +146,11 @@ function AppShell() {
 
   const [detailInvoiceId, setDetailInvoiceId] = useState<number | null>(null);
   const [invoiceRefreshKey, setInvoiceRefreshKey] = useState(0);
+  const [reviseRequest, setReviseRequest] = useState<{ invoiceId: number; nonce: number } | null>(
+    null
+  );
+  const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<PdfPreviewItem | null>(null);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
   const loadWorkspace = useCallback(async () => {
@@ -210,13 +238,30 @@ function AppShell() {
       setUser(null);
       setSettings(null);
     });
-    return () => setUnauthorizedHandler(null);
+    setPdfPreviewHandler((next) => {
+      setPdfPreview((prev) => {
+        if (prev) URL.revokeObjectURL(prev.url);
+        return next;
+      });
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+      setPdfPreviewHandler(null);
+    };
   }, []);
 
-  useEffect(() => {
-    const init = async () => {
+  const checkBootStatus = useCallback(async () => {
+    setBooting(true);
+    setBackendError(null);
+    try {
+      const status = await apiRequest<{ needsSetup: boolean; hasBusinesses: boolean }>(
+        '/auth/setup-status'
+      );
+      setNeedsSetup(status.needsSetup);
+      setHasExistingBusinesses(status.hasBusinesses);
+      if (status.needsSetup) return;
+      if (!getAuthToken()) return;
       try {
-        if (!getAuthToken()) return;
         const res = await apiRequest<{ user: UserDTO | null }>('/auth/session');
         if (res.user) {
           setUser(res.user);
@@ -224,12 +269,21 @@ function AppShell() {
         }
       } catch {
         setAuthToken(null);
-      } finally {
-        setBooting(false);
       }
-    };
-    void init();
+    } catch (err) {
+      setBackendError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach the local backend API on port 3001.'
+      );
+    } finally {
+      setBooting(false);
+    }
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    void checkBootStatus();
+  }, [checkBootStatus]);
 
   useEffect(() => {
     if (user && selectedBusinessId) {
@@ -263,17 +317,172 @@ function AppShell() {
     }
   };
 
+  const handleForcePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForcePwError(null);
+    if (forceNewPw.length < 10) {
+      setForcePwError('New password must be at least 10 characters.');
+      return;
+    }
+    if (forceNewPw !== forceConfirmPw) {
+      setForcePwError('New passwords do not match.');
+      return;
+    }
+    setForcePwBusy(true);
+    try {
+      const res = await apiRequest<{ user: UserDTO }>('/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword: forceCurrentPw,
+          newPassword: forceNewPw,
+        }),
+      });
+      setUser(res.user);
+      setForceCurrentPw('');
+      setForceNewPw('');
+      setForceConfirmPw('');
+      notify({ type: 'success', title: 'Password Updated' });
+    } catch (err) {
+      setForcePwError(err instanceof Error ? err.message : 'Unable to update password.');
+    } finally {
+      setForcePwBusy(false);
+    }
+  };
+
+  const handleLoadSampleData = async () => {
+    setLoadingDemo(true);
+    try {
+      await apiRequest('/demo/load', { method: 'POST' });
+      await loadWorkspace();
+      notify({
+        type: 'success',
+        title: 'Sample Data Loaded',
+        description: 'Demo businesses, clients, GST rates, and TDS presets are ready.',
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Unable to Load Sample Data',
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    } finally {
+      setLoadingDemo(false);
+    }
+  };
+
   if (booting) {
     return (
       <div className="h-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-[var(--text-secondary)] text-sm">
-        <img src="/logo.png" alt="BharatLedger" className="h-12 w-12 rounded-xl shadow" />
+        <img src="/logo.png" alt={APP_NAME} className="h-12 w-12 rounded-xl shadow" />
         <span>Initializing local SQLite workspace...</span>
       </div>
     );
   }
 
+  if (backendError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 bg-[var(--bg-canvas)]">
+        <Card className="w-full max-w-md shadow-xl">
+          <CardHeader>
+            <CardTitle>Backend API Not Reachable</CardTitle>
+            <CardDescription>
+              The browser UI could not connect to the local {APP_NAME} backend API.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 text-xs text-[var(--text-secondary)]">
+            <Alert variant="danger">{backendError}</Alert>
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)] p-3 space-y-1.5">
+              <div>
+                If running Vite dev on port <code className="font-mono">5173</code>, make sure the
+                backend server is also running:
+              </div>
+              <pre className="font-mono text-[var(--text-primary)] bg-[var(--bg-surface)] rounded p-2 border border-[var(--border-default)]">
+                pnpm run dev:web
+              </pre>
+            </div>
+            <Button variant="primary" className="w-full" onClick={() => void checkBootStatus()}>
+              Retry Connection
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (needsSetup) {
+    return (
+      <FirstRunSetupPage
+        hasExistingBusinesses={hasExistingBusinesses}
+        onComplete={(u) => {
+          setNeedsSetup(false);
+          void handleLogin(u);
+        }}
+      />
+    );
+  }
+
   if (!user || !settings) {
     return <LoginPage onLogin={(u) => void handleLogin(u)} />;
+  }
+
+  if (user.mustChangePassword) {
+    return (
+      <div className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center p-6">
+        <Card className="w-full max-w-md shadow-xl">
+          <CardHeader>
+            <CardTitle>Password Change Required</CardTitle>
+            <CardDescription>
+              Your administrator requires a personal password before accessing the ledger.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleForcePasswordSubmit} className="space-y-4">
+              {forcePwError && <Alert variant="danger">{forcePwError}</Alert>}
+              <div>
+                <Label htmlFor="fp-cur">Current / Temporary Password</Label>
+                <Input
+                  id="fp-cur"
+                  type="password"
+                  value={forceCurrentPw}
+                  onChange={(e) => setForceCurrentPw(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="fp-new">New Password (min 10 characters)</Label>
+                <Input
+                  id="fp-new"
+                  type="password"
+                  minLength={10}
+                  value={forceNewPw}
+                  onChange={(e) => setForceNewPw(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="fp-cfm">Confirm New Password</Label>
+                <Input
+                  id="fp-cfm"
+                  type="password"
+                  minLength={10}
+                  value={forceConfirmPw}
+                  onChange={(e) => setForceConfirmPw(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => void handleLogout()}>
+                  Sign Out
+                </Button>
+                <Button type="submit" variant="primary" disabled={forcePwBusy}>
+                  {forcePwBusy ? 'Updating...' : 'Save Password & Continue'}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    );
   }
 
   const activeBusiness = businesses.find((b) => b.id === selectedBusinessId) || null;
@@ -292,11 +501,11 @@ function AppShell() {
       <aside className="w-64 bg-[var(--sidebar-bg)] text-slate-100 border-r border-[var(--sidebar-border)] flex flex-col shrink-0">
         <div className="px-4 py-4 border-b border-[var(--sidebar-border)] flex items-center gap-3">
           <div className="rounded-xl bg-white/10 p-1 ring-1 ring-white/15 shrink-0">
-            <img src="/logo.png" alt="BharatLedger" className="h-8 w-8 rounded-lg block" />
+            <img src="/logo.png" alt={APP_NAME} className="h-8 w-8 rounded-lg block" />
           </div>
           <div className="min-w-0">
             <div className="font-bold text-base tracking-tight leading-tight text-white">
-              BharatLedger
+              {APP_NAME}
             </div>
             <div className="text-[11px] text-indigo-300 truncate">GST, TDS &amp; Banking Suite</div>
           </div>
@@ -506,9 +715,43 @@ function AppShell() {
             />
           )}
 
+          {activeTab !== 'businesses' &&
+            activeTab !== 'backup' &&
+            activeTab !== 'settings' &&
+            !activeBusiness && (
+              <Card className="max-w-xl mx-auto mt-8">
+                <CardHeader>
+                  <CardTitle>No Accessible Business Profile</CardTitle>
+                  <CardDescription>
+                    {businesses.length === 0
+                      ? 'Your ledger does not have any business entities yet. Create your own business profile or load optional sample data.'
+                      : 'You do not currently have access to any configured business profiles. Ask an administrator to assign access.'}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-wrap gap-3">
+                  {user.role === 'admin' && (
+                    <Button variant="primary" onClick={() => setActiveTab('businesses')}>
+                      <Buildings className="h-4 w-4" aria-hidden="true" />
+                      <span>Create Business Profile</span>
+                    </Button>
+                  )}
+                  {user.role === 'admin' && businesses.length === 0 && (
+                    <Button
+                      variant="outline"
+                      disabled={loadingDemo}
+                      onClick={() => void handleLoadSampleData()}
+                    >
+                      <span>{loadingDemo ? 'Loading Sample Data...' : 'Load Sample Data'}</span>
+                    </Button>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
           {activeTab === 'invoices' && selectedBusinessId && (
             <InvoicesTab
               businessId={selectedBusinessId}
+              businessName={activeBusiness?.name}
               clients={clients}
               services={services}
               gstRates={gstRates}
@@ -518,6 +761,7 @@ function AppShell() {
               onRefresh={() => void loadBusinessContext(selectedBusinessId)}
               onOpenInvoice={(id) => setDetailInvoiceId(id)}
               refreshTrigger={invoiceRefreshKey}
+              reviseRequest={reviseRequest}
             />
           )}
 
@@ -568,6 +812,11 @@ function AppShell() {
               activeBusiness={activeBusiness}
               onSelectBusiness={(id) => setSelectedBusinessId(id)}
               onRefresh={loadWorkspace}
+              onServicesUpdated={
+                selectedBusinessId
+                  ? () => loadBusinessContext(selectedBusinessId)
+                  : undefined
+              }
             />
           )}
 
@@ -598,19 +847,73 @@ function AppShell() {
           )}
         </main>
 
-        <footer className="bg-[var(--bg-surface)] border-t border-[var(--border-default)] px-6 py-2 text-[11px] text-[var(--text-secondary)] text-center shrink-0">
-          {STATUTORY_DISCLAIMER}
+        <footer className="bg-[var(--bg-surface)] border-t border-[var(--border-default)] px-6 py-2 text-[11px] text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <span className="min-w-0">{STATUTORY_DISCLAIMER}</span>
+          <div className="flex items-center gap-3 shrink-0 font-medium">
+            <button
+              type="button"
+              onClick={() => setLegalDoc('disclaimer')}
+              className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+            >
+              CA / Tax Notice
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalDoc('terms')}
+              className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+            >
+              Terms
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalDoc('privacy')}
+              className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+            >
+              Privacy
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalDoc('licenses')}
+              className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+            >
+              Licenses
+            </button>
+          </div>
         </footer>
       </div>
+
+      <LegalModal
+        open={Boolean(legalDoc)}
+        initialDoc={legalDoc ?? 'disclaimer'}
+        onOpenChange={(open) => {
+          if (!open) setLegalDoc(null);
+        }}
+      />
+
+      <PdfPreviewModal
+        item={pdfPreview}
+        onClose={() => {
+          setPdfPreview((prev) => {
+            if (prev) URL.revokeObjectURL(prev.url);
+            return null;
+          });
+        }}
+      />
 
       {selectedBusinessId && (
         <InvoiceDetailModal
           businessId={selectedBusinessId}
           invoiceId={detailInvoiceId}
+          templates={templates}
           onClose={() => setDetailInvoiceId(null)}
           onUpdated={() => {
             setInvoiceRefreshKey((k) => k + 1);
             void loadWorkspace();
+          }}
+          onModifyInvoice={(id) => {
+            setDetailInvoiceId(null);
+            setActiveTab('invoices');
+            setReviseRequest({ invoiceId: id, nonce: Date.now() });
           }}
         />
       )}

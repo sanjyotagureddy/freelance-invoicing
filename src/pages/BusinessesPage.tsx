@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Buildings,
   CheckCircle,
+  CurrencyInr,
   PencilSimple,
   Plus,
   ShieldCheck,
@@ -12,6 +13,7 @@ import { INDIAN_STATES } from '../../shared/indianStates';
 import { extractPanFromGstin } from '../../shared/amountInWords';
 import type { Business, UserBusinessAccessDTO, UserDTO, UserRole } from '../../shared/types';
 import { apiRequest } from '../api';
+import { TenantServicesModal } from '../components/TenantServicesModal';
 import { useToast } from '../lib/toast';
 import { formatInr } from '../utils/format';
 import { Alert } from '../components/ui/alert';
@@ -27,6 +29,7 @@ interface Props {
   activeBusiness: Business | null;
   onSelectBusiness: (bizId: number) => void;
   onRefresh: () => Promise<void>;
+  onServicesUpdated?: () => Promise<void>;
 }
 
 export const BusinessesPage: React.FC<Props> = ({
@@ -35,9 +38,11 @@ export const BusinessesPage: React.FC<Props> = ({
   activeBusiness,
   onSelectBusiness,
   onRefresh,
+  onServicesUpdated,
 }) => {
   const { notify } = useToast();
   const isAdmin = currentUser.role === 'admin';
+  const canWrite = currentUser.role !== 'viewer';
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Business | null>(null);
@@ -48,6 +53,7 @@ export const BusinessesPage: React.FC<Props> = ({
   const [address, setAddress] = useState('');
   const [pan, setPan] = useState('');
   const [signatoryName, setSignatoryName] = useState('');
+  const [signatureImageData, setSignatureImageData] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [currency, setCurrency] = useState('INR');
@@ -69,6 +75,9 @@ export const BusinessesPage: React.FC<Props> = ({
   const [deleteConfirmName, setDeleteConfirmName] = useState('');
   const [deleting, setDeleting] = useState(false);
 
+  // Per-tenant default service/expense rates modal
+  const [servicesBiz, setServicesBiz] = useState<Business | null>(null);
+
   const openModal = (biz?: Business) => {
     if (biz) {
       setEditing(biz);
@@ -78,6 +87,7 @@ export const BusinessesPage: React.FC<Props> = ({
       setAddress(biz.address);
       setPan(biz.pan || '');
       setSignatoryName(biz.signatory_name || '');
+      setSignatureImageData(biz.signature_image_data || null);
       setEmail(biz.email || '');
       setPhone(biz.phone || '');
       setCurrency(biz.base_currency);
@@ -94,6 +104,7 @@ export const BusinessesPage: React.FC<Props> = ({
       setAddress('');
       setPan('');
       setSignatoryName('');
+      setSignatureImageData(null);
       setEmail('');
       setPhone('');
       setCurrency('INR');
@@ -121,6 +132,7 @@ export const BusinessesPage: React.FC<Props> = ({
             address,
             pan: pan.trim() || null,
             signatory_name: signatoryName.trim() || null,
+            signature_image_data: signatureImageData,
             email: email.trim() || null,
             phone: phone.trim() || null,
             base_currency: currency,
@@ -142,6 +154,7 @@ export const BusinessesPage: React.FC<Props> = ({
             address,
             pan: pan.trim() || null,
             signatory_name: signatoryName.trim() || null,
+            signature_image_data: signatureImageData,
             email: email.trim() || null,
             phone: phone.trim() || null,
             base_currency: currency,
@@ -346,7 +359,7 @@ export const BusinessesPage: React.FC<Props> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 mt-4 pt-3 border-t border-[var(--border-default)]">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   {!isCurrent && biz.is_active === 1 && (
                     <Button size="sm" variant="primary" onClick={() => void handleActivate(biz)}>
                       <CheckCircle className="h-3.5 w-3.5" aria-hidden="true" />
@@ -357,6 +370,12 @@ export const BusinessesPage: React.FC<Props> = ({
                     <Button size="sm" variant="outline" onClick={() => openModal(biz)}>
                       <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Edit Tenant</span>
+                    </Button>
+                  )}
+                  {canWrite && (
+                    <Button size="sm" variant="outline" onClick={() => setServicesBiz(biz)}>
+                      <CurrencyInr className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Default Service Rates</span>
                     </Button>
                   )}
                 </div>
@@ -464,6 +483,63 @@ export const BusinessesPage: React.FC<Props> = ({
                 onChange={(e) => setSignatoryName(e.target.value)}
                 placeholder="e.g. Sandeep Pralhad Agureddy (optional)"
               />
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <Label htmlFor="biz-sig-img" className="mb-0">
+                    Stamp / Signature Image (Optional PNG/JPEG)
+                  </Label>
+                  <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                    Printed inside the large stamp &amp; signatory box on invoice PDFs (max 500 KB).
+                  </p>
+                </div>
+                {signatureImageData && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSignatureImageData(null)}
+                  >
+                    Remove Image
+                  </Button>
+                )}
+              </div>
+              <input
+                id="biz-sig-img"
+                type="file"
+                accept="image/png,image/jpeg"
+                className="block w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-md file:border file:border-[var(--border-default)] file:bg-[var(--bg-surface)] file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-[var(--text-primary)]"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  if (file.size > 512_000) {
+                    notify({
+                      type: 'error',
+                      title: 'Image Too Large',
+                      description: 'Please upload a PNG or JPEG under 500 KB.',
+                    });
+                    return;
+                  }
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    if (typeof reader.result === 'string') {
+                      setSignatureImageData(reader.result);
+                    }
+                  };
+                  reader.readAsDataURL(file);
+                }}
+              />
+              {signatureImageData && (
+                <div className="rounded-lg border border-[var(--border-default)] bg-white p-2 inline-block">
+                  <img
+                    src={signatureImageData}
+                    alt="Uploaded stamp or signature preview"
+                    className="max-h-14 w-auto object-contain block"
+                  />
+                </div>
+              )}
             </div>
 
             <div>
@@ -605,8 +681,8 @@ export const BusinessesPage: React.FC<Props> = ({
         />
         <DialogBody>
           <p className="text-xs text-[var(--text-secondary)]">
-            Global Administrators always have full access. Assign explicit per-business roles for
-            non-admin users below (leave all unset to allow default global roles).
+            Global Administrators always have full access. Non-admin users only see businesses to
+            which they are explicitly assigned below.
           </p>
           {allUsers.length === 0 ? (
             <div className="text-xs text-[var(--text-muted)] py-4">
@@ -636,7 +712,7 @@ export const BusinessesPage: React.FC<Props> = ({
                       }))
                     }
                   >
-                    <option value="none">Not Explicitly Assigned</option>
+                    <option value="none">No Access (Restricted)</option>
                     <option value="admin">Tenant Admin</option>
                     <option value="accountant">Accountant (Read/Write)</option>
                     <option value="viewer">Viewer (Read-Only)</option>
@@ -723,6 +799,15 @@ export const BusinessesPage: React.FC<Props> = ({
           </form>
         )}
       </Dialog>
+      {/* Per-Tenant Default Service & Expense Rates Dialog */}
+      <TenantServicesModal
+        open={Boolean(servicesBiz)}
+        onOpenChange={(open) => {
+          if (!open) setServicesBiz(null);
+        }}
+        business={servicesBiz}
+        onUpdated={onServicesUpdated}
+      />
     </div>
   );
 };

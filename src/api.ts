@@ -1,15 +1,27 @@
 const BASE = '/api';
-const TOKEN_KEY = 'bharatledger_session_token';
+const TOKEN_KEY = 'lekhyra_session_token';
+const LEGACY_TOKEN_KEY = 'bharatledger_session_token';
+
+export type PdfPreviewHandler = (item: {
+  apiPath: string;
+  url: string;
+  filename: string;
+}) => void;
 
 let unauthorizedHandler: (() => void) | null = null;
+let pdfPreviewHandler: PdfPreviewHandler | null = null;
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
 }
 
+export function setPdfPreviewHandler(fn: PdfPreviewHandler | null): void {
+  pdfPreviewHandler = fn;
+}
+
 export function getAuthToken(): string | null {
   try {
-    return localStorage.getItem(TOKEN_KEY);
+    return localStorage.getItem(TOKEN_KEY) || localStorage.getItem(LEGACY_TOKEN_KEY);
   } catch {
     return null;
   }
@@ -21,6 +33,7 @@ export function setAuthToken(token: string | null): void {
       localStorage.setItem(TOKEN_KEY, token);
     } else {
       localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
     }
   } catch {
     // ignore storage failures
@@ -71,15 +84,31 @@ async function fetchAuthenticatedBlob(apiPath: string): Promise<{ blob: Blob; fi
   };
 }
 
+export async function fetchAuthenticatedPdfObjectUrl(
+  apiPath: string
+): Promise<{ url: string; filename: string }> {
+  const { blob, filename } = await fetchAuthenticatedBlob(apiPath);
+  const pdfBlob =
+    blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+  return {
+    url: URL.createObjectURL(pdfBlob),
+    filename: filename || 'invoice.pdf',
+  };
+}
+
 export async function openAuthenticatedPdf(apiPath: string): Promise<void> {
-  const { blob } = await fetchAuthenticatedBlob(apiPath);
-  const blobUrl = URL.createObjectURL(blob);
-  const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+  const { url: blobUrl, filename: resolvedName } = await fetchAuthenticatedPdfObjectUrl(apiPath);
+
+  if (pdfPreviewHandler) {
+    pdfPreviewHandler({ apiPath, url: blobUrl, filename: resolvedName });
+    return;
+  }
+
+  const win = window.open(blobUrl, '_blank');
   if (!win) {
-    // Fallback to direct download if popup blocked
     const a = document.createElement('a');
     a.href = blobUrl;
-    a.download = 'document.pdf';
+    a.download = resolvedName;
     document.body.appendChild(a);
     a.click();
     a.remove();

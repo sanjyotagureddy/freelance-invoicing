@@ -1,11 +1,25 @@
-appId: com.bharatledger.invoicing
-productName: BharatLedger Invoicing
+appId: com.lekhyra.invoicing
+productName: Lekhyra
 directories:
   output: release
 files:
   - dist/**/*
   - dist-server/**/*
   - package.json
+  - LICENSE
+extraResources:
+  - from: .
+    to: legal
+    filter:
+      - LICENSE
+      - COMMERCIAL_LICENSE.md
+      - TERMS.md
+      - DISCLAIMER.md
+      - PRIVACY.md
+      - SECURITY.md
+      - THIRD_PARTY_NOTICES.md
+      - README.md
+      - CHANGELOG.md
 asar: true
 compression: normal
 electronLanguages:
@@ -26,3 +40,4 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  license: build/INSTALLER_NOTICE.txt

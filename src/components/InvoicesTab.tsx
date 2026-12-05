@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Calculator,
@@ -8,6 +8,7 @@ import {
   FilePdf,
   FileText,
   MagnifyingGlass,
+  PencilSimple,
   Plus,
   PlusCircle,
   Trash,
@@ -37,12 +38,13 @@ import {
   parseRupeesToPaise,
 } from '../utils/format';
 import { Alert } from './ui/alert';
+import { TenantServicesModal } from './TenantServicesModal';
 import { Badge, type BadgeVariant } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
 import { EmptyState } from './ui/empty-state';
-import { Input, Label, Select } from './ui/input';
+import { Input, Label, Select, Textarea } from './ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 
 interface InvoiceSummaryRow {
@@ -66,6 +68,8 @@ interface InvoiceSummaryRow {
   actual_cash_received_paise: number;
   tds_credit_receivable_paise: number;
   remaining_balance_paise: number;
+  revision_number?: number;
+  last_revision_reason?: string | null;
   status: string;
 }
 
@@ -81,6 +85,7 @@ interface LineDraft {
 
 interface Props {
   businessId: number;
+  businessName?: string;
   clients: Client[];
   services: ServiceItem[];
   gstRates: GstRate[];
@@ -90,6 +95,7 @@ interface Props {
   onRefresh: () => void;
   onOpenInvoice?: (invoiceId: number) => void;
   refreshTrigger?: number;
+  reviseRequest?: { invoiceId: number; nonce: number } | null;
 }
 
 const statusBadge = (status: string): BadgeVariant => {
@@ -126,6 +132,7 @@ function computeMonthPeriod(startMonthYm: string, months: number): {
 
 export const InvoicesTab: React.FC<Props> = ({
   businessId,
+  businessName,
   clients,
   services,
   gstRates,
@@ -135,6 +142,7 @@ export const InvoicesTab: React.FC<Props> = ({
   onRefresh,
   onOpenInvoice,
   refreshTrigger,
+  reviseRequest,
 }) => {
   const [invoices, setInvoices] = useState<InvoiceSummaryRow[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -143,6 +151,16 @@ export const InvoicesTab: React.FC<Props> = ({
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [busyPreview, setBusyPreview] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
+  const [editingInvoice, setEditingInvoice] = useState<{
+    id: number;
+    invoice_number: string;
+    revision_number: number;
+    status: string;
+    digitally_signed: number;
+  } | null>(null);
+  const [revisionReason, setRevisionReason] = useState('');
+  const [showRatesModal, setShowRatesModal] = useState(false);
+  const [savingDefaultLineIdx, setSavingDefaultLineIdx] = useState<number | null>(null);
 
   // Builder state
   const [clientId, setClientId] = useState('');
@@ -175,20 +193,52 @@ export const InvoicesTab: React.FC<Props> = ({
   const [tdsAuthBy, setTdsAuthBy] = useState('');
   const [tdsReason, setTdsReason] = useState('');
   const [enforceThreshold, setEnforceThreshold] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [digitallySign, setDigitallySign] = useState(false);
 
   const [lines, setLines] = useState<LineDraft[]>([
     {
       serviceId: '',
-      description: 'Consulting Services',
+      description: 'Consultant Charges',
       sacCode: '998314',
       qty: '1',
-      unitPrice: '50000',
+      unitPrice: '25000',
       discount: '0',
       gstRateId: '',
     },
   ]);
 
+  useEffect(() => {
+    if (!showBuilder || editingInvoice || services.length === 0) return;
+    const defaultConsultant =
+      services.find((s) => s.name.toLowerCase() === 'consultant charges' && s.is_active === 1) ||
+      services.find((s) => s.is_active === 1);
+    if (!defaultConsultant) return;
+    setLines((prev) => {
+      if (prev.length === 1 && !prev[0].serviceId && prev[0].description === 'Consultant Charges') {
+        return [
+          {
+            ...prev[0],
+            serviceId: String(defaultConsultant.id),
+            description: defaultConsultant.name,
+            sacCode: defaultConsultant.sac_code || prev[0].sacCode,
+            unitPrice: paiseToInput(defaultConsultant.default_unit_price_paise),
+            gstRateId: defaultConsultant.gst_rate_id
+              ? String(defaultConsultant.gst_rate_id)
+              : prev[0].gstRateId,
+          },
+        ];
+      }
+      return prev;
+    });
+  }, [showBuilder, services]);
+
   const [preview, setPreview] = useState<any>(null);
+  const [previewStatus, setPreviewStatus] = useState<
+    'idle' | 'calculating' | 'stale' | 'ready' | 'error'
+  >('idle');
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewSeqRef = useRef(0);
 
   // Payment Modal
   const [payInvoice, setPayInvoice] = useState<InvoiceSummaryRow | null>(null);
@@ -212,6 +262,7 @@ export const InvoicesTab: React.FC<Props> = ({
   useEffect(() => {
     void loadInvoices();
     setShowBuilder(false);
+    setEditingInvoice(null);
     setPreview(null);
   }, [businessId]);
 
@@ -220,6 +271,12 @@ export const InvoicesTab: React.FC<Props> = ({
       void loadInvoices();
     }
   }, [refreshTrigger]);
+
+  useEffect(() => {
+    if (reviseRequest?.invoiceId) {
+      void startModifyInvoice(reviseRequest.invoiceId);
+    }
+  }, [reviseRequest?.nonce]);
 
   useEffect(() => {
     if (clients.length > 0 && !clients.some((c) => String(c.id) === clientId)) {
@@ -303,12 +360,48 @@ export const InvoicesTab: React.FC<Props> = ({
       authorizedBy: tdsIsOverridden ? tdsAuthBy.trim() || null : null,
       overrideReason: tdsIsOverridden ? tdsReason.trim() || null : null,
     },
+    notes: notes.trim() || null,
+    digitallySign,
   });
+
+  const previewPayloadStr =
+    showBuilder && clientId && lines.length > 0 ? JSON.stringify(buildPayload()) : '';
+
+  useEffect(() => {
+    if (!showBuilder || !clientId || lines.length === 0 || !previewPayloadStr) {
+      return;
+    }
+    setPreviewStatus((prev) => (prev === 'ready' ? 'stale' : 'calculating'));
+    const seq = ++previewSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      setPreviewStatus('calculating');
+      try {
+        const res = await apiRequest<{ calculation: any }>(
+          `/businesses/${businessId}/invoices/preview`,
+          {
+            method: 'POST',
+            body: previewPayloadStr,
+          }
+        );
+        if (previewSeqRef.current !== seq) return;
+        setPreview(res.calculation);
+        setPreviewError(null);
+        setPreviewStatus('ready');
+      } catch (err: any) {
+        if (previewSeqRef.current !== seq) return;
+        setPreviewError(err?.message || 'Unable to compute preview');
+        setPreviewStatus('error');
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [businessId, showBuilder, clientId, lines.length, previewPayloadStr]);
 
   const runPreview = async () => {
     if (!clientId) return;
     setMsg(null);
     setBusyPreview(true);
+    setPreviewStatus('calculating');
+    const seq = ++previewSeqRef.current;
     try {
       const res = await apiRequest<{ calculation: any }>(
         `/businesses/${businessId}/invoices/preview`,
@@ -317,11 +410,171 @@ export const InvoicesTab: React.FC<Props> = ({
           body: JSON.stringify(buildPayload()),
         }
       );
+      if (previewSeqRef.current !== seq) return;
       setPreview(res.calculation);
+      setPreviewError(null);
+      setPreviewStatus('ready');
     } catch (err: any) {
+      if (previewSeqRef.current !== seq) return;
+      setPreviewError(err?.message || 'Unable to compute preview');
+      setPreviewStatus('error');
       setMsg({ type: 'error', text: err.message });
     } finally {
       setBusyPreview(false);
+    }
+  };
+
+  const openNewBuilder = () => {
+    setEditingInvoice(null);
+    setRevisionReason('');
+    setMsg(null);
+    setInvoiceDate(new Date().toISOString().slice(0, 10));
+    setDueDate('');
+    setDurationMode('MONTHS');
+    setStartMonth(new Date().toISOString().slice(0, 7));
+    setDurationMonths('1');
+    setCustomFromDate('');
+    setCustomToDate('');
+    setPricingMode('EXCLUSIVE');
+    setRoundingMode('NEAREST_RUPEE');
+    setDiscountType('NONE');
+    setDiscountInput('0');
+    setSupplyOverride('');
+    setSupplyAuthBy('');
+    setSupplyReason('');
+    setTdsRuleId('');
+    setTdsMode('');
+    setTdsCustomBase('');
+    setTdsRateOverridePct('');
+    setTdsIsOverridden(false);
+    setTdsAuthBy('');
+    setTdsReason('');
+    setEnforceThreshold(false);
+    setNotes('');
+    setDigitallySign(false);
+    setLines([
+      {
+        serviceId: '',
+        description: 'Consultant Charges',
+        sacCode: '998314',
+        qty: '1',
+        unitPrice: '25000',
+        discount: '0',
+        gstRateId: '',
+      },
+    ]);
+    setPreview(null);
+    setShowBuilder(true);
+  };
+
+  const startModifyInvoice = async (invoiceId: number) => {
+    setMsg(null);
+    try {
+      const detail = await apiRequest<{
+        invoice: any;
+        items: any[];
+        taxDetails: any;
+        tdsDetails: any;
+      }>(`/businesses/${businessId}/invoices/${invoiceId}`);
+      const inv = detail.invoice;
+      if (inv.status === 'CANCELLED') {
+        setMsg({ type: 'error', text: 'Cancelled invoices cannot be modified.' });
+        return;
+      }
+
+      setEditingInvoice({
+        id: inv.id,
+        invoice_number: inv.invoice_number,
+        revision_number: Number(inv.revision_number || 0),
+        status: inv.status,
+        digitally_signed: Number(inv.digitally_signed || 0),
+      });
+      setRevisionReason('');
+      setClientId(String(inv.client_id));
+      setTemplateId(inv.template_id ? String(inv.template_id) : '');
+      setBankAccountId(inv.bank_account_id ? String(inv.bank_account_id) : '');
+      setInvoiceDate(inv.invoice_date);
+      setDueDate(inv.due_date || '');
+
+      if (inv.duration_months && inv.billing_period_from) {
+        setDurationMode('MONTHS');
+        setStartMonth(String(inv.billing_period_from).slice(0, 7));
+        setDurationMonths(String(inv.duration_months));
+        setCustomFromDate('');
+        setCustomToDate('');
+      } else if (inv.billing_period_from || inv.billing_period_to) {
+        setDurationMode('CUSTOM_DATES');
+        setCustomFromDate(inv.billing_period_from || '');
+        setCustomToDate(inv.billing_period_to || '');
+      } else {
+        setDurationMode('ONE_TIME');
+        setCustomFromDate('');
+        setCustomToDate('');
+      }
+
+      setPosStateCode(inv.place_of_supply_state_code || '');
+      const tax = detail.taxDetails;
+      if (tax?.is_supply_type_overridden === 1) {
+        setSupplyOverride(tax.supply_type || '');
+        setSupplyAuthBy(tax.authorized_by || '');
+        setSupplyReason(tax.override_reason || '');
+      } else {
+        setSupplyOverride('');
+        setSupplyAuthBy('');
+        setSupplyReason('');
+      }
+
+      setPricingMode(inv.pricing_mode || 'EXCLUSIVE');
+      setRoundingMode(inv.rounding_mode || 'NEAREST_RUPEE');
+      setDiscountType(inv.discount_type || 'NONE');
+      setDiscountInput(
+        inv.discount_type === 'PERCENTAGE'
+          ? bpsToInput(inv.discount_value)
+          : inv.discount_type === 'FIXED'
+            ? paiseToInput(inv.discount_value)
+            : '0'
+      );
+
+      const loadedLines: LineDraft[] = (detail.items || []).map((it: any) => ({
+        serviceId: it.service_id ? String(it.service_id) : '',
+        description: it.description || '',
+        sacCode: it.sac_code || '',
+        qty: String(Number((it.quantity_milli / 1000).toFixed(3))),
+        unitPrice: paiseToInput(it.unit_price_paise),
+        discount: paiseToInput(it.discount_paise || 0),
+        gstRateId: it.gst_rate_id ? String(it.gst_rate_id) : '',
+      }));
+      setLines(
+        loadedLines.length > 0
+          ? loadedLines
+          : [
+              {
+                serviceId: '',
+                description: 'Consultant Charges',
+                sacCode: '998314',
+                qty: '1',
+                unitPrice: '25000',
+                discount: '0',
+                gstRateId: '',
+              },
+            ]
+      );
+
+      const tds = detail.tdsDetails;
+      setTdsRuleId(tds?.tds_rule_id ? String(tds.tds_rule_id) : '');
+      setTdsMode(tds?.deduction_mode || '');
+      setTdsCustomBase(tds?.custom_base_paise ? paiseToInput(tds.custom_base_paise) : '');
+      setTdsIsOverridden(tds?.is_overridden === 1);
+      setTdsRateOverridePct(tds?.is_overridden === 1 ? bpsToInput(tds.rate_bps) : '');
+      setTdsAuthBy(tds?.authorized_by || '');
+      setTdsReason(tds?.override_reason || '');
+      setEnforceThreshold(false);
+      setNotes(inv.notes || '');
+      setDigitallySign(inv.digitally_signed === 1);
+      setPreview(null);
+      setShowBuilder(true);
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.message });
     }
   };
 
@@ -330,13 +583,35 @@ export const InvoicesTab: React.FC<Props> = ({
     setMsg(null);
     setBusyCreate(true);
     try {
-      await apiRequest(`/businesses/${businessId}/invoices`, {
-        method: 'POST',
-        body: JSON.stringify(buildPayload()),
-      });
-      setShowBuilder(false);
-      setPreview(null);
-      setMsg({ type: 'success', text: 'Invoice created and GST/TDS ledgers updated.' });
+      if (editingInvoice) {
+        const nextRev = editingInvoice.revision_number + 1;
+        await apiRequest(`/businesses/${businessId}/invoices/${editingInvoice.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            ...buildPayload(),
+            status: editingInvoice.status === 'DRAFT' ? 'DRAFT' : 'ISSUED',
+            revisionReason: revisionReason.trim() || `Modified invoice (Rev ${nextRev})`,
+          }),
+        });
+        setShowBuilder(false);
+        setEditingInvoice(null);
+        setRevisionReason('');
+        setPreview(null);
+        setMsg({
+          type: 'success',
+          text: `Saved Revision Rev ${nextRev} for ${editingInvoice.invoice_number} and updated GST/TDS ledgers.`,
+        });
+      } else {
+        await apiRequest(`/businesses/${businessId}/invoices`, {
+          method: 'POST',
+          body: JSON.stringify(buildPayload()),
+        });
+        setShowBuilder(false);
+        setPreview(null);
+        setNotes('');
+        setDigitallySign(false);
+        setMsg({ type: 'success', text: 'Invoice created and GST/TDS ledgers updated.' });
+      }
       await loadInvoices();
       onRefresh();
     } catch (err: any) {
@@ -414,13 +689,25 @@ export const InvoicesTab: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-                New Tax Invoice
+                {editingInvoice
+                  ? `Modify Invoice ${editingInvoice.invoice_number} (Creates Rev ${editingInvoice.revision_number + 1})`
+                  : 'New Tax Invoice'}
               </h1>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                Configure billing duration, GST place-of-supply, line items, and TDS settings
+                {editingInvoice
+                  ? 'Prior revision is archived automatically in revision history; cancelled invoices cannot be modified.'
+                  : 'Configure billing duration, GST place-of-supply, line items, and TDS settings'}
               </p>
             </div>
-            <Button variant="outline" size="sm" onClick={() => setShowBuilder(false)}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setShowBuilder(false);
+                setEditingInvoice(null);
+                setRevisionReason('');
+              }}
+            >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               <span>Back to Invoices List</span>
             </Button>
@@ -640,27 +927,33 @@ export const InvoicesTab: React.FC<Props> = ({
                       Add services or custom charges; quantities and unit prices support exact paise
                     </CardDescription>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      setLines((prev) => [
-                        ...prev,
-                        {
-                          serviceId: '',
-                          description: '',
-                          sacCode: '998314',
-                          qty: '1',
-                          unitPrice: '10000',
-                          discount: '0',
-                          gstRateId: '',
-                        },
-                      ])
-                    }
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Add Line Item</span>
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" onClick={() => setShowRatesModal(true)}>
+                      <CurrencyInr className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Tenant Default Rates</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setLines((prev) => [
+                          ...prev,
+                          {
+                            serviceId: '',
+                            description: '',
+                            sacCode: '998314',
+                            qty: '1',
+                            unitPrice: '10000',
+                            discount: '0',
+                            gstRateId: '',
+                          },
+                        ])
+                      }
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Add Line Item</span>
+                    </Button>
+                  </div>
                 </CardHeader>
                 <CardContent className="space-y-5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -690,7 +983,7 @@ export const InvoicesTab: React.FC<Props> = ({
                       >
                         <option value="">
                           Business Default (
-                          {templates.find((t) => t.is_default === 1)?.name || 'Executive Navy'})
+                          {templates.find((t) => t.is_default === 1)?.name || 'Executive Clean'})
                         </option>
                         {templates.map((t) => (
                           <option key={t.id} value={t.id}>
@@ -806,10 +1099,53 @@ export const InvoicesTab: React.FC<Props> = ({
                               <option value="">Custom Service</option>
                               {services.map((s) => (
                                 <option key={s.id} value={s.id}>
-                                  {s.name}
+                                  {s.name} ({formatInr(s.default_unit_price_paise)})
                                 </option>
                               ))}
                             </Select>
+                            {(() => {
+                              const selectedSrv = services.find((s) => String(s.id) === line.serviceId);
+                              const cleaned = line.unitPrice.replace(/,/g, '').trim();
+                              const isValid = /^\d+(?:\.\d{1,2})?$/.test(cleaned);
+                              if (!selectedSrv || !isValid) return null;
+                              const nextPaise = parseRupeesToPaise(cleaned);
+                              if (nextPaise === selectedSrv.default_unit_price_paise) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={savingDefaultLineIdx === idx}
+                                  className="mt-1 text-[11px] font-medium text-[var(--accent-primary)] hover:underline disabled:opacity-50"
+                                  onClick={async () => {
+                                    setSavingDefaultLineIdx(idx);
+                                    setMsg(null);
+                                    try {
+                                      await apiRequest(
+                                        `/businesses/${businessId}/services/${selectedSrv.id}`,
+                                        {
+                                          method: 'PUT',
+                                          body: JSON.stringify({
+                                            default_unit_price_paise: nextPaise,
+                                          }),
+                                        }
+                                      );
+                                      setMsg({
+                                        type: 'success',
+                                        text: `Saved ₹${cleaned} as default "${selectedSrv.name}" rate for this tenant.`,
+                                      });
+                                      onRefresh();
+                                    } catch (err: any) {
+                                      setMsg({ type: 'error', text: err.message });
+                                    } finally {
+                                      setSavingDefaultLineIdx(null);
+                                    }
+                                  }}
+                                >
+                                  {savingDefaultLineIdx === idx
+                                    ? 'Saving default...'
+                                    : `Save ₹${cleaned} as tenant default`}
+                                </button>
+                              );
+                            })()}
                           </div>
                           <div className="md:col-span-5">
                             <Label htmlFor={`l-desc-${idx}`}>Description *</Label>
@@ -1065,18 +1401,50 @@ export const InvoicesTab: React.FC<Props> = ({
                     </div>
                   )}
                 </Card>
+
+                <Card className="p-4 space-y-2">
+                  <Label htmlFor="inv-notes">
+                    Additional Payment Terms / Invoice Notes (Optional — appends to Template Terms)
+                  </Label>
+                  <Textarea
+                    id="inv-notes"
+                    rows={2}
+                    className="text-xs"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="e.g. PO #4501 · 30 days net payment terms · Bank charges borne by remitter."
+                  />
+                </Card>
               </div>
             </div>
 
             {/* Right 4 Columns: Sticky Live Financial Breakdown */}
             <div className="xl:col-span-4 xl:sticky xl:top-4 space-y-4">
               <div className="summary-box p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-3">
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] pb-3">
                   <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
                     9-Step Live Breakdown
                   </span>
-                  {preview && <Badge variant="info">{preview.supplyType}</Badge>}
+                  <div className="flex items-center gap-1.5">
+                    {previewStatus === 'calculating' && (
+                      <Badge variant="amber">Calculating...</Badge>
+                    )}
+                    {previewStatus === 'stale' && (
+                      <Badge variant="amber">Updating...</Badge>
+                    )}
+                    {previewStatus === 'ready' && (
+                      <Badge variant="success">Live</Badge>
+                    )}
+                    {previewStatus === 'error' && (
+                      <Badge variant="danger">Error</Badge>
+                    )}
+                    {preview && <Badge variant="info">{preview.supplyType}</Badge>}
+                  </div>
                 </div>
+
+                {previewError && (
+                  <Alert variant="warning">{previewError}</Alert>
+                )}
 
                 {!preview ? (
                   <div className="py-8 text-center text-xs text-[var(--text-secondary)] space-y-2.5">
@@ -1086,8 +1454,8 @@ export const InvoicesTab: React.FC<Props> = ({
                       aria-hidden="true"
                     />
                     <p>
-                      Click <strong>Calculate Preview</strong> to run exact paise GST &amp; TDS
-                      computation before issuing.
+                      Select a client and add line items to see live GST &amp; TDS computation, or
+                      click <strong>Recalculate</strong>.
                     </p>
                   </div>
                 ) : (
@@ -1158,6 +1526,26 @@ export const InvoicesTab: React.FC<Props> = ({
                 )}
 
                 <div className="flex flex-col gap-2.5 pt-2">
+                  {editingInvoice && (
+                    <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 dark:bg-amber-950/20 p-2.5 space-y-1.5">
+                      <Label htmlFor="rev-reason" className="text-[11px] font-semibold">
+                        Revision Reason (for Rev {editingInvoice.revision_number + 1}) *
+                      </Label>
+                      <Input
+                        id="rev-reason"
+                        placeholder="e.g. Updated consulting hours / rate"
+                        value={revisionReason}
+                        onChange={(e) => setRevisionReason(e.target.value)}
+                        required
+                      />
+                      {editingInvoice.digitally_signed === 1 && (
+                        <p className="text-[10px] text-[var(--text-secondary)]">
+                          Prior signature will be cleared on edit; keep digital sign checked to sign Rev{' '}
+                          {editingInvoice.revision_number + 1}.
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <Button
                     type="button"
                     variant="outline"
@@ -1166,16 +1554,44 @@ export const InvoicesTab: React.FC<Props> = ({
                     disabled={busyPreview || !clientId}
                   >
                     <Calculator className="h-4 w-4" aria-hidden="true" />
-                    <span>{busyPreview ? 'Calculating...' : 'Calculate Preview'}</span>
+                    <span>{busyPreview ? 'Calculating...' : 'Recalculate'}</span>
                   </Button>
+                  <label className="flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={digitallySign}
+                      onChange={(e) => setDigitallySign(e.target.checked)}
+                      className="rounded border-[var(--border-strong)]"
+                    />
+                    <span>
+                      <strong className="text-[var(--text-primary)]">
+                        {editingInvoice
+                          ? `Digitally sign Rev ${editingInvoice.revision_number + 1} by Tenant`
+                          : 'Digitally sign by Tenant upon issue'}
+                      </strong>{' '}
+                      (Ed25519 key seal)
+                    </span>
+                  </label>
                   <Button
                     type="submit"
                     variant="primary"
                     className="w-full"
                     disabled={busyCreate || !clientId}
                   >
-                    <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                    <span>{busyCreate ? 'Creating...' : 'Create & Issue Invoice'}</span>
+                    {editingInvoice ? (
+                      <PencilSimple className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>
+                      {busyCreate
+                        ? editingInvoice
+                          ? 'Saving Revision...'
+                          : 'Creating...'
+                        : editingInvoice
+                          ? `Save Revision (Rev ${editingInvoice.revision_number + 1})`
+                          : 'Create & Issue Invoice'}
+                    </span>
                   </Button>
                 </div>
               </div>
@@ -1249,7 +1665,7 @@ export const InvoicesTab: React.FC<Props> = ({
                   <option value="CANCELLED">Cancelled</option>
                 </Select>
               </div>
-              <Button variant="primary" size="md" onClick={() => setShowBuilder(true)}>
+              <Button variant="primary" size="md" onClick={openNewBuilder}>
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>New Invoice</span>
               </Button>
@@ -1266,7 +1682,7 @@ export const InvoicesTab: React.FC<Props> = ({
                   }
                   action={
                     invoices.length === 0 ? (
-                      <Button size="sm" variant="primary" onClick={() => setShowBuilder(true)}>
+                      <Button size="sm" variant="primary" onClick={openNewBuilder}>
                         <Plus className="h-4 w-4" aria-hidden="true" />
                         <span>New Invoice</span>
                       </Button>
@@ -1290,9 +1706,14 @@ export const InvoicesTab: React.FC<Props> = ({
                     {filteredInvoices.map((inv) => (
                       <TableRow key={inv.id}>
                         <TableCell className="py-3.5">
-                          <strong className="text-[var(--accent-primary)]">
-                            {inv.invoice_number}
-                          </strong>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <strong className="text-[var(--accent-primary)]">
+                              {inv.invoice_number}
+                            </strong>
+                            {(inv.revision_number ?? 0) > 0 && (
+                              <Badge variant="amber">Rev {inv.revision_number}</Badge>
+                            )}
+                          </div>
                           <div className="text-[11px] text-[var(--text-muted)]">
                             FY {inv.financial_year}
                           </div>
@@ -1351,6 +1772,17 @@ export const InvoicesTab: React.FC<Props> = ({
                                 >
                                   <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>View</span>
+                                </Button>
+                              )}
+                              {inv.status !== 'CANCELLED' && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => void startModifyInvoice(inv.id)}
+                                  title="Modify invoice and add revision"
+                                >
+                                  <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Modify</span>
                                 </Button>
                               )}
                               {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && (
@@ -1478,6 +1910,13 @@ export const InvoicesTab: React.FC<Props> = ({
           </DialogFooter>
         </form>
       </Dialog>
+
+      <TenantServicesModal
+        open={showRatesModal}
+        onOpenChange={setShowRatesModal}
+        business={{ id: businessId, name: businessName || 'Current Tenant' }}
+        onUpdated={onRefresh}
+      />
     </div>
   );
 };

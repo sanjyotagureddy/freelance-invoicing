@@ -18,6 +18,10 @@ import {
 import type { DbContext } from '../services/backupService.js';
 import { generateInvoicePdfBuffer } from '../services/invoicePdf.js';
 import {
+  digitallySignInvoice,
+  verifyInvoiceSignature,
+} from '../services/signatureService.js';
+import {
   generateReportData,
   reportToCsv,
   reportToPdfBuffer,
@@ -98,8 +102,11 @@ function enrichBusinessWithStats(db: DatabaseSync, row: Record<string, any>) {
     )
     .get(row.id) as { cnt: number; gross: number; pending: number };
 
+  const { signing_private_key_encrypted: _omitKey, signing_public_key_pem: _omitPub, ...safeRow } =
+    row;
+
   return {
-    ...row,
+    ...safeRow,
     stats: {
       clientCount,
       invoiceCount: invStats.cnt,
@@ -159,6 +166,15 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
     address: z.string().min(1),
     pan: z.string().nullable().optional(),
     signatory_name: z.string().nullable().optional(),
+    signature_image_data: z
+      .string()
+      .max(850_000, 'Signature image too large (max ~600 KB)')
+      .refine(
+        (val) => /^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=\s]+$/i.test(val.trim()),
+        'Signature image must be a valid PNG or JPEG image'
+      )
+      .nullable()
+      .optional(),
     email: z.string().nullable().optional(),
     phone: z.string().nullable().optional(),
     base_currency: z.string().default('INR'),
@@ -190,9 +206,9 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
         const info = db
           .prepare(
             `INSERT INTO businesses (
-              name, legal_name, state_code, state_name, address, pan, signatory_name, email, phone,
+              name, legal_name, state_code, state_name, address, pan, signatory_name, signature_image_data, email, phone,
               base_currency, invoice_prefix, next_invoice_seq, seq_padding, is_default, is_active
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             data.name,
@@ -202,6 +218,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
             data.address,
             data.pan ?? null,
             data.signatory_name ?? null,
+            data.signature_image_data ?? null,
             data.email ?? null,
             data.phone ?? null,
             data.base_currency,
@@ -271,7 +288,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
         }
         db.prepare(
           `UPDATE businesses SET name = ?, legal_name = ?, state_code = ?, state_name = ?,
-           address = ?, pan = ?, signatory_name = ?, email = ?, phone = ?, base_currency = ?,
+           address = ?, pan = ?, signatory_name = ?, signature_image_data = ?, email = ?, phone = ?, base_currency = ?,
            invoice_prefix = ?, next_invoice_seq = ?, seq_padding = ?,
            is_default = ?, is_active = ?, updated_at = datetime('now')
            WHERE id = ?`
@@ -283,6 +300,9 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
           data.address ?? oldBiz.address,
           data.pan !== undefined ? data.pan : oldBiz.pan,
           data.signatory_name !== undefined ? data.signatory_name : oldBiz.signatory_name,
+          data.signature_image_data !== undefined
+            ? data.signature_image_data
+            : oldBiz.signature_image_data,
           data.email !== undefined ? data.email : oldBiz.email,
           data.phone !== undefined ? data.phone : oldBiz.phone,
           data.base_currency ?? oldBiz.base_currency,
@@ -1553,7 +1573,9 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
 
   const templateSchema = z.object({
     name: z.string().min(1),
-    layout_style: z.enum(['EXECUTIVE_BAND', 'CLASSIC_LEDGER', 'MINIMAL_SLATE']).default('EXECUTIVE_BAND'),
+    layout_style: z
+      .enum(['EXECUTIVE_BAND', 'CLASSIC_LEDGER', 'MINIMAL_SLATE', 'PRINTER_FRIENDLY'])
+      .default('EXECUTIVE_BAND'),
     show_tax_section: z.boolean().default(true),
     show_bank_section: z.boolean().default(true),
     show_upi: z.boolean().default(true),
@@ -1755,7 +1777,290 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
       })
       .optional(),
     notes: z.string().nullable().optional(),
+    digitallySign: z.boolean().optional(),
   });
+
+  const invoiceRevisionSchema = invoiceRequestSchema.extend({
+    revisionReason: z.string().trim().min(1).optional(),
+  });
+
+  const getInvoiceRevisions = (db: DatabaseSync, businessId: number, invoiceId: number) => {
+    const rows = db
+      .prepare(
+        `SELECT id, revision_number, revision_reason, revised_by, snapshot_json, created_at
+         FROM invoice_revisions
+         WHERE invoice_id = ? AND business_id = ?
+         ORDER BY revision_number DESC, id DESC`
+      )
+      .all(invoiceId, businessId) as Array<Record<string, any>>;
+    return rows.map((r) => {
+      let snapshot: any = null;
+      try {
+        snapshot = JSON.parse(r.snapshot_json);
+      } catch {
+        snapshot = null;
+      }
+      return {
+        id: r.id,
+        revision_number: r.revision_number,
+        revision_reason: r.revision_reason,
+        revised_by: r.revised_by,
+        created_at: r.created_at,
+        snapshot,
+      };
+    });
+  };
+
+  const captureInvoiceSnapshot = (db: DatabaseSync, businessId: number, invoiceId: number) => {
+    const invoice = db
+      .prepare('SELECT * FROM invoices WHERE id = ? AND business_id = ?')
+      .get(invoiceId, businessId) as Record<string, any> | undefined;
+    if (!invoice) return null;
+    const items = db
+      .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? AND business_id = ? ORDER BY id ASC')
+      .all(invoiceId, businessId);
+    const taxDetails = db
+      .prepare('SELECT * FROM invoice_tax_details WHERE invoice_id = ? AND business_id = ?')
+      .get(invoiceId, businessId);
+    const tdsDetails = db
+      .prepare('SELECT * FROM invoice_tds_details WHERE invoice_id = ? AND business_id = ?')
+      .get(invoiceId, businessId);
+    return { invoice, items, taxDetails, tdsDetails };
+  };
+
+  const resolveInvoiceParties = (
+    db: DatabaseSync,
+    businessId: number,
+    data: z.infer<typeof invoiceRequestSchema>
+  ) => {
+    const client = db
+      .prepare('SELECT * FROM clients WHERE id = ? AND business_id = ?')
+      .get(data.clientId, businessId) as Record<string, any> | undefined;
+    if (!client) {
+      const err: any = new Error('Client not found for this business');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    let bankAccountId = data.bankAccountId ?? client.preferred_bank_account_id ?? null;
+    if (bankAccountId) {
+      const bank = db
+        .prepare('SELECT id FROM bank_accounts WHERE id = ? AND business_id = ? AND is_active = 1')
+        .get(bankAccountId, businessId);
+      if (!bank) {
+        throw new Error('Selected bank account does not belong to this business');
+      }
+    } else {
+      const defBank = db
+        .prepare(
+          'SELECT id FROM bank_accounts WHERE business_id = ? AND is_active = 1 ORDER BY is_default DESC, id ASC LIMIT 1'
+        )
+        .get(businessId) as { id: number } | undefined;
+      bankAccountId = defBank?.id ?? null;
+    }
+
+    let templateId = data.templateId ?? null;
+    if (templateId) {
+      const tmpl = db
+        .prepare('SELECT id FROM invoice_templates WHERE id = ? AND business_id = ?')
+        .get(templateId, businessId);
+      if (!tmpl) {
+        throw new Error('Template does not belong to this business');
+      }
+    } else {
+      const defTmpl = db
+        .prepare(
+          'SELECT id FROM invoice_templates WHERE business_id = ? ORDER BY is_default DESC, id ASC LIMIT 1'
+        )
+        .get(businessId) as { id: number } | undefined;
+      templateId = defTmpl?.id ?? null;
+    }
+
+    return { client, bankAccountId, templateId };
+  };
+
+  const syncInvoiceDerivedRecords = (
+    db: DatabaseSync,
+    businessId: number,
+    invoiceId: number,
+    client: Record<string, any>,
+    invoiceDate: string,
+    calc: ReturnType<typeof calculateInvoiceFinancials>,
+    replaceExisting: boolean
+  ) => {
+    if (replaceExisting) {
+      db.prepare('DELETE FROM invoice_items WHERE invoice_id = ? AND business_id = ?').run(
+        invoiceId,
+        businessId
+      );
+      db.prepare('DELETE FROM invoice_tax_details WHERE invoice_id = ? AND business_id = ?').run(
+        invoiceId,
+        businessId
+      );
+      db.prepare('DELETE FROM invoice_tds_details WHERE invoice_id = ? AND business_id = ?').run(
+        invoiceId,
+        businessId
+      );
+    }
+
+    const insertItem = db.prepare(
+      `INSERT INTO invoice_items (
+        business_id, invoice_id, service_id, description, sac_code, quantity_milli,
+        unit_price_paise, discount_paise, pricing_mode, gst_taxability, gst_rate_id,
+        gst_rate_bps, service_value_paise, taxable_value_paise, cgst_paise, sgst_paise,
+        igst_paise, total_gst_paise, line_total_paise
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    for (const item of calc.items) {
+      insertItem.run(
+        businessId,
+        invoiceId,
+        item.serviceId,
+        item.description,
+        item.sacCode,
+        item.quantityMilli,
+        item.unitPricePaise,
+        item.lineDiscountPaise + item.allocatedInvoiceDiscountPaise,
+        item.pricingMode,
+        item.gstTaxability,
+        item.gstRateId,
+        item.gstRateBps,
+        item.serviceValuePaise,
+        item.taxableValuePaise,
+        item.cgstPaise,
+        item.sgstPaise,
+        item.igstPaise,
+        item.totalGstPaise,
+        item.lineTotalPaise
+      );
+    }
+
+    db.prepare(
+      `INSERT INTO invoice_tax_details (
+        business_id, invoice_id, gst_enabled, gstin, registration_type,
+        business_state_code, business_state_name, place_of_supply_state_code,
+        place_of_supply_state_name, supply_type, auto_determined_supply_type,
+        is_supply_type_overridden, override_reason, authorized_by, pricing_mode,
+        taxable_amount_paise, cgst_paise, sgst_paise, igst_paise, total_gst_paise,
+        rounding_adjustment_paise, gross_invoice_amount_paise, tax_breakdown_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      businessId,
+      invoiceId,
+      calc.gstEnabled ? 1 : 0,
+      calc.gstin,
+      calc.registrationType,
+      calc.businessStateCode,
+      calc.businessStateName,
+      calc.placeOfSupplyStateCode,
+      calc.placeOfSupplyStateName,
+      calc.supplyType,
+      calc.autoDeterminedSupplyType,
+      calc.isSupplyTypeOverridden ? 1 : 0,
+      calc.supplyTypeOverrideReason,
+      calc.supplyTypeAuthorizedBy,
+      calc.pricingMode,
+      calc.taxableValuePaise,
+      calc.cgstPaise,
+      calc.sgstPaise,
+      calc.igstPaise,
+      calc.gstAmountPaise,
+      calc.roundingAdjustmentPaise,
+      calc.grossInvoiceAmountPaise,
+      JSON.stringify(calc.rateBreakdown)
+    );
+
+    db.prepare(
+      `INSERT INTO invoice_tds_details (
+        business_id, invoice_id, tds_applicable, tds_rule_id, tds_name, tds_section,
+        deduction_mode, rate_bps, threshold_paise, threshold_exceeded,
+        deduction_base_paise, custom_base_paise, tds_amount_paise, net_payable_paise,
+        is_overridden, override_reason, authorized_by, financial_year
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      businessId,
+      invoiceId,
+      calc.tds.tdsApplicable ? 1 : 0,
+      calc.tds.tdsRuleId,
+      calc.tds.tdsName,
+      calc.tds.tdsSection,
+      calc.tds.deductionMode,
+      calc.tds.rateBps,
+      calc.tds.thresholdPaise,
+      calc.tds.thresholdExceeded ? 1 : 0,
+      calc.tds.deductionBasePaise,
+      calc.tds.customBasePaise,
+      calc.tds.tdsAmountPaise,
+      calc.netPayablePaise,
+      calc.tds.isOverridden ? 1 : 0,
+      calc.tds.overrideReason,
+      calc.tds.authorizedBy,
+      calc.financialYear
+    );
+
+    const existingTdsTx = db
+      .prepare('SELECT id, deducted_amount_paise, certificate_id, reconciliation_status FROM tds_transactions WHERE invoice_id = ? AND business_id = ?')
+      .get(invoiceId, businessId) as
+      | { id: number; deducted_amount_paise: number; certificate_id: number | null; reconciliation_status: string }
+      | undefined;
+
+    if (calc.tds.tdsApplicable && calc.tds.tdsAmountPaise > 0) {
+      if (existingTdsTx) {
+        const nextReconcileStatus =
+          existingTdsTx.deducted_amount_paise !== calc.tds.tdsAmountPaise &&
+          existingTdsTx.reconciliation_status === 'RECONCILED' &&
+          !existingTdsTx.certificate_id
+            ? 'PENDING'
+            : existingTdsTx.reconciliation_status;
+        db.prepare(
+          `UPDATE tds_transactions
+           SET client_id = ?, tds_rule_id = ?, tds_section = ?, tds_rate_bps = ?,
+               deduction_base_paise = ?, deducted_amount_paise = ?, deduction_date = ?,
+               financial_year = ?, client_pan = ?, reconciliation_status = ?, updated_at = datetime('now')
+           WHERE id = ? AND business_id = ?`
+        ).run(
+          client.id,
+          calc.tds.tdsRuleId,
+          calc.tds.tdsSection || 'CUSTOM',
+          calc.tds.rateBps,
+          calc.tds.deductionBasePaise,
+          calc.tds.tdsAmountPaise,
+          invoiceDate,
+          calc.financialYear,
+          client.pan ?? null,
+          nextReconcileStatus,
+          existingTdsTx.id,
+          businessId
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO tds_transactions (
+            business_id, client_id, invoice_id, tds_rule_id, tds_section, tds_rate_bps,
+            deduction_base_paise, deducted_amount_paise, deduction_date, financial_year,
+            client_pan, form_16a_received, reconciliation_status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDING')`
+        ).run(
+          businessId,
+          client.id,
+          invoiceId,
+          calc.tds.tdsRuleId,
+          calc.tds.tdsSection || 'CUSTOM',
+          calc.tds.rateBps,
+          calc.tds.deductionBasePaise,
+          calc.tds.tdsAmountPaise,
+          invoiceDate,
+          calc.financialYear,
+          client.pan ?? null
+        );
+      }
+    } else if (existingTdsTx) {
+      db.prepare('DELETE FROM tds_transactions WHERE id = ? AND business_id = ?').run(
+        existingTdsTx.id,
+        businessId
+      );
+    }
+  };
 
   router.post('/businesses/:businessId/invoices/preview', (req, res) => {
     const db = ctx.db;
@@ -1854,7 +2159,9 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
         taxDetails,
         tdsDetails,
         payments,
+        revisions: getInvoiceRevisions(db, businessId, invoiceId),
         bankAccount: bankRow ? toPublicBankAccount(bankRow) : null,
+        signatureVerification: verifyInvoiceSignature(db, businessId, invoiceId),
       });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -1867,47 +2174,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const data = invoiceRequestSchema.parse(req.body);
-
-      const client = db
-        .prepare('SELECT * FROM clients WHERE id = ? AND business_id = ?')
-        .get(data.clientId, businessId) as Record<string, any> | undefined;
-      if (!client) {
-        return res.status(404).json({ error: 'Client not found for this business' });
-      }
-
-      let bankAccountId = data.bankAccountId ?? client.preferred_bank_account_id ?? null;
-      if (bankAccountId) {
-        const bank = db
-          .prepare('SELECT id FROM bank_accounts WHERE id = ? AND business_id = ? AND is_active = 1')
-          .get(bankAccountId, businessId);
-        if (!bank) {
-          return res.status(400).json({ error: 'Selected bank account does not belong to this business' });
-        }
-      } else {
-        const defBank = db
-          .prepare(
-            'SELECT id FROM bank_accounts WHERE business_id = ? AND is_active = 1 ORDER BY is_default DESC, id ASC LIMIT 1'
-          )
-          .get(businessId) as { id: number } | undefined;
-        bankAccountId = defBank?.id ?? null;
-      }
-
-      let templateId = data.templateId ?? null;
-      if (templateId) {
-        const tmpl = db
-          .prepare('SELECT id FROM invoice_templates WHERE id = ? AND business_id = ?')
-          .get(templateId, businessId);
-        if (!tmpl) {
-          return res.status(400).json({ error: 'Template does not belong to this business' });
-        }
-      } else {
-        const defTmpl = db
-          .prepare(
-            'SELECT id FROM invoice_templates WHERE business_id = ? ORDER BY is_default DESC, id ASC LIMIT 1'
-          )
-          .get(businessId) as { id: number } | undefined;
-        templateId = defTmpl?.id ?? null;
-      }
+      const { client, bankAccountId, templateId } = resolveInvoiceParties(db, businessId, data);
 
       const calc = calculateInvoiceFinancials(db, {
         businessId,
@@ -1934,13 +2201,29 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
           seq_padding: number;
         };
         const prefix = bizMeta?.invoice_prefix || 'INV';
-        const seqNum = bizMeta?.next_invoice_seq || 1;
         const pad = bizMeta?.seq_padding || 4;
-        const invoiceNumber =
-          data.invoiceNumber ||
-          `${prefix}-${calc.financialYear}-${String(seqNum).padStart(pad, '0')}`;
+        const existsInvoiceStmt = db.prepare(
+          'SELECT 1 FROM invoices WHERE business_id = ? AND invoice_number = ?'
+        );
+        const manualNumber = data.invoiceNumber?.trim();
 
-        if (!data.invoiceNumber) {
+        let invoiceNumber: string;
+        if (manualNumber) {
+          invoiceNumber = manualNumber;
+          if (existsInvoiceStmt.get(businessId, invoiceNumber)) {
+            const err: any = new Error(
+              `Invoice number "${invoiceNumber}" already exists for this business.`
+            );
+            err.statusCode = 409;
+            throw err;
+          }
+        } else {
+          let seqNum = Math.max(1, bizMeta?.next_invoice_seq || 1);
+          invoiceNumber = `${prefix}-${calc.financialYear}-${String(seqNum).padStart(pad, '0')}`;
+          while (existsInvoiceStmt.get(businessId, invoiceNumber)) {
+            seqNum += 1;
+            invoiceNumber = `${prefix}-${calc.financialYear}-${String(seqNum).padStart(pad, '0')}`;
+          }
           db.prepare('UPDATE businesses SET next_invoice_seq = ? WHERE id = ?').run(
             seqNum + 1,
             businessId
@@ -1993,124 +2276,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
             data.notes ?? null
           );
         const invoiceId = Number(invInfo.lastInsertRowid);
-
-        const insertItem = db.prepare(
-          `INSERT INTO invoice_items (
-            business_id, invoice_id, service_id, description, sac_code, quantity_milli,
-            unit_price_paise, discount_paise, pricing_mode, gst_taxability, gst_rate_id,
-            gst_rate_bps, service_value_paise, taxable_value_paise, cgst_paise, sgst_paise,
-            igst_paise, total_gst_paise, line_total_paise
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        );
-
-        for (const item of calc.items) {
-          insertItem.run(
-            businessId,
-            invoiceId,
-            item.serviceId,
-            item.description,
-            item.sacCode,
-            item.quantityMilli,
-            item.unitPricePaise,
-            item.lineDiscountPaise + item.allocatedInvoiceDiscountPaise,
-            item.pricingMode,
-            item.gstTaxability,
-            item.gstRateId,
-            item.gstRateBps,
-            item.serviceValuePaise,
-            item.taxableValuePaise,
-            item.cgstPaise,
-            item.sgstPaise,
-            item.igstPaise,
-            item.totalGstPaise,
-            item.lineTotalPaise
-          );
-        }
-
-        db.prepare(
-          `INSERT INTO invoice_tax_details (
-            business_id, invoice_id, gst_enabled, gstin, registration_type,
-            business_state_code, business_state_name, place_of_supply_state_code,
-            place_of_supply_state_name, supply_type, auto_determined_supply_type,
-            is_supply_type_overridden, override_reason, authorized_by, pricing_mode,
-            taxable_amount_paise, cgst_paise, sgst_paise, igst_paise, total_gst_paise,
-            rounding_adjustment_paise, gross_invoice_amount_paise, tax_breakdown_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          businessId,
-          invoiceId,
-          calc.gstEnabled ? 1 : 0,
-          calc.gstin,
-          calc.registrationType,
-          calc.businessStateCode,
-          calc.businessStateName,
-          calc.placeOfSupplyStateCode,
-          calc.placeOfSupplyStateName,
-          calc.supplyType,
-          calc.autoDeterminedSupplyType,
-          calc.isSupplyTypeOverridden ? 1 : 0,
-          calc.supplyTypeOverrideReason,
-          calc.supplyTypeAuthorizedBy,
-          calc.pricingMode,
-          calc.taxableValuePaise,
-          calc.cgstPaise,
-          calc.sgstPaise,
-          calc.igstPaise,
-          calc.gstAmountPaise,
-          calc.roundingAdjustmentPaise,
-          calc.grossInvoiceAmountPaise,
-          JSON.stringify(calc.rateBreakdown)
-        );
-
-        db.prepare(
-          `INSERT INTO invoice_tds_details (
-            business_id, invoice_id, tds_applicable, tds_rule_id, tds_name, tds_section,
-            deduction_mode, rate_bps, threshold_paise, threshold_exceeded,
-            deduction_base_paise, custom_base_paise, tds_amount_paise, net_payable_paise,
-            is_overridden, override_reason, authorized_by, financial_year
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          businessId,
-          invoiceId,
-          calc.tds.tdsApplicable ? 1 : 0,
-          calc.tds.tdsRuleId,
-          calc.tds.tdsName,
-          calc.tds.tdsSection,
-          calc.tds.deductionMode,
-          calc.tds.rateBps,
-          calc.tds.thresholdPaise,
-          calc.tds.thresholdExceeded ? 1 : 0,
-          calc.tds.deductionBasePaise,
-          calc.tds.customBasePaise,
-          calc.tds.tdsAmountPaise,
-          calc.netPayablePaise,
-          calc.tds.isOverridden ? 1 : 0,
-          calc.tds.overrideReason,
-          calc.tds.authorizedBy,
-          calc.financialYear
-        );
-
-        if (calc.tds.tdsApplicable && calc.tds.tdsAmountPaise > 0) {
-          db.prepare(
-            `INSERT INTO tds_transactions (
-              business_id, client_id, invoice_id, tds_rule_id, tds_section, tds_rate_bps,
-              deduction_base_paise, deducted_amount_paise, deduction_date, financial_year,
-              client_pan, form_16a_received, reconciliation_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDING')`
-          ).run(
-            businessId,
-            data.clientId,
-            invoiceId,
-            calc.tds.tdsRuleId,
-            calc.tds.tdsSection || 'CUSTOM',
-            calc.tds.rateBps,
-            calc.tds.deductionBasePaise,
-            calc.tds.tdsAmountPaise,
-            data.invoiceDate,
-            calc.financialYear,
-            client.pan ?? null
-          );
-        }
+        syncInvoiceDerivedRecords(db, businessId, invoiceId, client, data.invoiceDate, calc, false);
 
         if (calc.isSupplyTypeOverridden) {
           logAudit(db, {
@@ -2152,12 +2318,207 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
           },
         });
 
+        if (data.digitallySign && data.status !== 'DRAFT') {
+          digitallySignInvoice(db, businessId, invoiceId, req.authUser!.username);
+        }
+
         return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
       });
 
       res.status(201).json({ invoice: created, calculation: calc });
     } catch (err: any) {
-      res.status(400).json({ error: err.message });
+      const status = typeof err?.statusCode === 'number' ? err.statusCode : 400;
+      res.status(status).json({ error: err.message });
+    }
+  });
+
+  router.put('/businesses/:businessId/invoices/:invoiceId', requireWriteRole, (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const invoiceId = parseId(req.params.invoiceId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+
+      const existing = db
+        .prepare('SELECT * FROM invoices WHERE id = ? AND business_id = ?')
+        .get(invoiceId, businessId) as Record<string, any> | undefined;
+      if (!existing) return res.status(404).json({ error: 'Invoice not found' });
+      if (existing.status === 'CANCELLED') {
+        return res.status(409).json({ error: 'Cancelled invoices cannot be modified.' });
+      }
+
+      const data = invoiceRevisionSchema.parse(req.body);
+      const revisionReason = data.revisionReason || 'Invoice revised by user';
+      const { client, bankAccountId, templateId } = resolveInvoiceParties(db, businessId, data);
+
+      const calc = calculateInvoiceFinancials(db, {
+        businessId,
+        clientId: data.clientId,
+        invoiceDate: data.invoiceDate,
+        placeOfSupplyStateCode: data.placeOfSupplyStateCode,
+        supplyTypeOverride: data.supplyTypeOverride,
+        supplyTypeOverrideReason: data.supplyTypeOverrideReason,
+        supplyTypeAuthorizedBy: data.supplyTypeAuthorizedBy,
+        pricingMode: data.pricingMode,
+        roundingMode: data.roundingMode,
+        discountType: data.discountType,
+        discountValue: data.discountValue,
+        items: data.items,
+        tds: data.tds,
+      });
+
+      const result = withTransaction(db, () => {
+        const payRow = db
+          .prepare(
+            'SELECT COALESCE(SUM(amount_paise), 0) AS total_paid FROM payments WHERE invoice_id = ? AND business_id = ?'
+          )
+          .get(invoiceId, businessId) as { total_paid: number };
+        const actualCash = Number(payRow.total_paid || 0);
+        if (calc.netPayablePaise < actualCash) {
+          const err: any = new Error(
+            `Revised net payable cannot be less than cash already received (${actualCash} paise).`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+
+        const oldRev = Number(existing.revision_number || 0);
+        const baselineExists = db
+          .prepare(
+            'SELECT 1 FROM invoice_revisions WHERE business_id = ? AND invoice_id = ? AND revision_number = ?'
+          )
+          .get(businessId, invoiceId, oldRev);
+        const oldSnapshot = captureInvoiceSnapshot(db, businessId, invoiceId);
+        if (!baselineExists && oldSnapshot) {
+          db.prepare(
+            `INSERT INTO invoice_revisions (
+              business_id, invoice_id, revision_number, revision_reason, revised_by, snapshot_json
+            ) VALUES (?, ?, ?, ?, ?, ?)`
+          ).run(
+            businessId,
+            invoiceId,
+            oldRev,
+            oldRev === 0 ? 'Original invoice' : existing.last_revision_reason || 'Prior revision',
+            req.authUser!.username,
+            JSON.stringify(oldSnapshot)
+          );
+        }
+
+        const nextRev = oldRev + 1;
+        const remaining = calc.netPayablePaise - actualCash;
+        const nextStatus =
+          actualCash > 0
+            ? remaining <= 0
+              ? 'PAID'
+              : 'PARTIALLY_PAID'
+            : data.status;
+
+        db.prepare(
+          `UPDATE invoices SET
+            client_id = ?, template_id = ?, bank_account_id = ?, invoice_date = ?, due_date = ?,
+            billing_period_from = ?, billing_period_to = ?, duration_months = ?, billing_period_label = ?,
+            financial_year = ?, place_of_supply_state_code = ?, place_of_supply_state_name = ?,
+            status = ?, pricing_mode = ?, discount_type = ?, discount_value = ?,
+            service_value_paise = ?, discount_paise = ?, taxable_value_paise = ?, gst_amount_paise = ?,
+            rounding_mode = ?, rounding_adjustment_paise = ?, gross_invoice_amount_paise = ?,
+            tds_deduction_paise = ?, net_payable_paise = ?, actual_cash_received_paise = ?,
+            tds_credit_receivable_paise = ?, remaining_balance_paise = ?, notes = ?,
+            digitally_signed = 0, signed_at = NULL, signed_by = NULL,
+            signature_digest = NULL, signature_value = NULL, signer_fingerprint = NULL,
+            revision_number = ?, last_revision_reason = ?, last_revised_at = datetime('now'),
+            updated_at = datetime('now')
+           WHERE id = ? AND business_id = ?`
+        ).run(
+          data.clientId,
+          templateId,
+          bankAccountId,
+          data.invoiceDate,
+          data.dueDate ?? null,
+          data.billingPeriodFrom ?? null,
+          data.billingPeriodTo ?? null,
+          data.durationMonths ?? null,
+          data.billingPeriodLabel ?? null,
+          calc.financialYear,
+          calc.placeOfSupplyStateCode,
+          calc.placeOfSupplyStateName,
+          nextStatus,
+          calc.pricingMode,
+          data.discountType,
+          data.discountValue,
+          calc.serviceValuePaise,
+          calc.discountPaise,
+          calc.taxableValuePaise,
+          calc.gstAmountPaise,
+          calc.roundingMode,
+          calc.roundingAdjustmentPaise,
+          calc.grossInvoiceAmountPaise,
+          calc.tdsDeductionPaise,
+          calc.netPayablePaise,
+          actualCash,
+          calc.tdsCreditReceivablePaise,
+          remaining,
+          data.notes ?? null,
+          nextRev,
+          revisionReason,
+          invoiceId,
+          businessId
+        );
+
+        syncInvoiceDerivedRecords(db, businessId, invoiceId, client, data.invoiceDate, calc, true);
+
+        if (data.digitallySign && nextStatus !== 'DRAFT') {
+          digitallySignInvoice(db, businessId, invoiceId, req.authUser!.username);
+        }
+
+        const newSnapshot = captureInvoiceSnapshot(db, businessId, invoiceId);
+        db.prepare(
+          `INSERT INTO invoice_revisions (
+            business_id, invoice_id, revision_number, revision_reason, revised_by, snapshot_json
+          ) VALUES (?, ?, ?, ?, ?, ?)`
+        ).run(
+          businessId,
+          invoiceId,
+          nextRev,
+          revisionReason,
+          req.authUser!.username,
+          JSON.stringify(newSnapshot)
+        );
+
+        logAudit(db, {
+          businessId,
+          entityType: 'invoice',
+          entityId: invoiceId,
+          action: 'REVISE',
+          changedBy: req.authUser!.username,
+          reason: revisionReason,
+          oldValues: {
+            revisionNumber: oldRev,
+            gross: existing.gross_invoice_amount_paise,
+            netPayable: existing.net_payable_paise,
+          },
+          newValues: {
+            revisionNumber: nextRev,
+            gross: calc.grossInvoiceAmountPaise,
+            gst: calc.gstAmountPaise,
+            tds: calc.tdsDeductionPaise,
+            netPayable: calc.netPayablePaise,
+          },
+        });
+
+        return {
+          invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId),
+          revisions: getInvoiceRevisions(db, businessId, invoiceId),
+        };
+      });
+
+      res.json({
+        invoice: result.invoice,
+        revisions: result.revisions,
+        calculation: calc,
+      });
+    } catch (err: any) {
+      const status = typeof err?.statusCode === 'number' ? err.statusCode : 400;
+      res.status(status).json({ error: err.message });
     }
   });
 
@@ -2291,12 +2652,97 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
     }
   });
 
+  router.post(
+    '/businesses/:businessId/invoices/:invoiceId/sign',
+    requireWriteRole,
+    (req, res) => {
+      const db = ctx.db;
+      try {
+        const businessId = parseId(req.params.businessId);
+        const invoiceId = parseId(req.params.invoiceId);
+        const signerName =
+          typeof req.body?.signerName === 'string' ? req.body.signerName : undefined;
+        const signatureVerification = withTransaction(db, () =>
+          digitallySignInvoice(db, businessId, invoiceId, req.authUser!.username, signerName)
+        );
+        const invoice = db
+          .prepare('SELECT * FROM invoices WHERE id = ? AND business_id = ?')
+          .get(invoiceId, businessId);
+        res.json({ invoice, signatureVerification });
+      } catch (err: any) {
+        res.status(400).json({ error: err.message });
+      }
+    }
+  );
+
+  router.put(
+    '/businesses/:businessId/invoices/:invoiceId/template',
+    requireWriteRole,
+    (req, res) => {
+      const db = ctx.db;
+      try {
+        const businessId = parseId(req.params.businessId);
+        const invoiceId = parseId(req.params.invoiceId);
+        const existing = db
+          .prepare('SELECT id, invoice_number, template_id FROM invoices WHERE id = ? AND business_id = ?')
+          .get(invoiceId, businessId) as Record<string, any> | undefined;
+        if (!existing) return res.status(404).json({ error: 'Invoice not found' });
+
+        const rawId = req.body?.templateId;
+        const templateId = rawId === null || rawId === '' || rawId === undefined ? null : Number(rawId);
+        if (templateId !== null) {
+          if (!Number.isInteger(templateId) || templateId <= 0) {
+            return res.status(400).json({ error: 'Invalid template ID' });
+          }
+          const tmpl = db
+            .prepare('SELECT id, name FROM invoice_templates WHERE id = ? AND business_id = ?')
+            .get(templateId, businessId) as { id: number; name: string } | undefined;
+          if (!tmpl) {
+            return res.status(400).json({ error: 'Template does not belong to this business' });
+          }
+        }
+
+        withTransaction(db, () => {
+          db.prepare(
+            "UPDATE invoices SET template_id = ?, updated_at = datetime('now') WHERE id = ? AND business_id = ?"
+          ).run(templateId, invoiceId, businessId);
+          logAudit(db, {
+            businessId,
+            entityType: 'invoice',
+            entityId: invoiceId,
+            action: 'TEMPLATE_CHANGED',
+            changedBy: req.authUser!.username,
+            oldValues: { template_id: existing.template_id },
+            newValues: { template_id: templateId },
+          });
+        });
+
+        const invoice = db
+          .prepare('SELECT * FROM invoices WHERE id = ? AND business_id = ?')
+          .get(invoiceId, businessId);
+        res.json({ invoice });
+      } catch (err: any) {
+        res.status(400).json({ error: err.message });
+      }
+    }
+  );
+
   router.get('/businesses/:businessId/invoices/:invoiceId/pdf', async (req, res) => {
     const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
       const invoiceId = parseId(req.params.invoiceId);
-      const { buffer, invoiceNumber } = await generateInvoicePdfBuffer(db, businessId, invoiceId);
+      const rawTemplateId = req.query.templateId ? Number(req.query.templateId) : undefined;
+      const templateIdOverride =
+        rawTemplateId && Number.isInteger(rawTemplateId) && rawTemplateId > 0
+          ? rawTemplateId
+          : undefined;
+      const printerFriendly =
+        req.query.printerFriendly === '1' || req.query.printerFriendly === 'true';
+      const { buffer, invoiceNumber } = await generateInvoicePdfBuffer(db, businessId, invoiceId, {
+        templateIdOverride,
+        printerFriendly,
+      });
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
         'Content-Disposition',

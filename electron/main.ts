@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell } from 'electron';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import {
   exportDatabaseSnapshot,
   type DbContext,
 } from '../server/services/backupService.js';
+import { registerMasterKeyProtector } from '../server/utils/crypto.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,9 +35,17 @@ async function startLocalServer(): Promise<number> {
   const userDataDir = path.join(app.getPath('userData'), 'data');
   process.env.DATA_DIR = userDataDir;
 
+  registerMasterKeyProtector({
+    isAvailable: () => safeStorage.isEncryptionAvailable(),
+    encryptHex: (hexKey) => safeStorage.encryptString(hexKey),
+    decryptBuffer: (buf) => safeStorage.decryptString(buf),
+  });
+
   const paths = getDataPaths();
   const db = openDatabase(paths.databasePath);
-  seedDemoDataIfEmpty(db);
+  if (process.env.SEED_DEMO === '1') {
+    seedDemoDataIfEmpty(db);
+  }
 
   dbCtx = { db, paths };
 
@@ -67,7 +76,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('desktop:chooseBackupFile', async () => {
     const opts: Electron.OpenDialogOptions = {
-      title: 'Select BharatLedger SQLite Backup File',
+      title: 'Select Lekhyra SQLite Backup File',
       filters: [{ name: 'SQLite Database', extensions: ['db', 'sqlite'] }],
       properties: ['openFile'],
     };
@@ -81,7 +90,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('desktop:saveDatabaseDialog', async (_event, defaultName?: string) => {
     const opts: Electron.SaveDialogOptions = {
       title: 'Export SQLite Database Snapshot',
-      defaultPath: defaultName || `bharatledger-backup-${new Date().toISOString().slice(0, 10)}.db`,
+      defaultPath: defaultName || `lekhyra-backup-${new Date().toISOString().slice(0, 10)}.db`,
       filters: [{ name: 'SQLite Database', extensions: ['db'] }],
     };
     const res = mainWindow
@@ -113,7 +122,7 @@ function createMainWindow(port: number): void {
     height: 880,
     minWidth: 1024,
     minHeight: 700,
-    title: 'BharatLedger Invoicing',
+    title: 'Lekhyra',
     icon: iconPath,
     autoHideMenuBar: true,
     webPreferences: {
@@ -144,6 +153,10 @@ function createMainWindow(port: number): void {
         },
       };
     }
+    if (url.startsWith('https://github.com/sanjyotagureddy')) {
+      void shell.openExternal(url);
+      return { action: 'deny' };
+    }
     return { action: 'deny' };
   });
 
@@ -170,7 +183,7 @@ app.whenReady().then(async () => {
   } catch (err: any) {
     dialog.showErrorBox(
       'Startup Error',
-      `Failed to initialize BharatLedger Invoicing:\n${err?.stack || err?.message || String(err)}`
+      `Failed to initialize Lekhyra:\n${err?.stack || err?.message || String(err)}`
     );
     app.quit();
   }

@@ -48,10 +48,12 @@ const isEntryPoint =
 if (isEntryPoint) {
   const paths = getDataPaths();
   const db = openDatabase(paths.databasePath);
-  seedDemoDataIfEmpty(db);
+  if (process.env.SEED_DEMO === '1') {
+    seedDemoDataIfEmpty(db);
+  }
   const app = createApp({ db, paths });
   const port = Number(process.env.PORT || 3001);
   app.listen(port, () => {
-    console.log(`BharatLedger API listening on http://localhost:${port}`);
+    console.log(`Lekhyra API listening on http://localhost:${port}`);
   });
 }

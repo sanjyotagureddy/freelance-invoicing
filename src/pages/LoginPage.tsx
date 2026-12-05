@@ -9,8 +9,17 @@ import {
   ShieldCheck,
   Sun,
 } from '@phosphor-icons/react';
-import type { UserDTO } from '../../shared/types';
+import type { LegalDocId } from '../../shared/legal';
+import {
+  APP_AUTHOR,
+  APP_AUTHOR_GITHUB_HANDLE,
+  APP_AUTHOR_GITHUB_URL,
+  APP_NAME,
+  APP_TAGLINE,
+  type UserDTO,
+} from '../../shared/types';
 import { apiRequest, setAuthToken } from '../api';
+import { LegalModal } from '../components/LegalModal';
 import { useTheme } from '../lib/theme';
 import { Alert } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
@@ -18,11 +27,12 @@ import { Input, Label } from '../components/ui/input';
 
 export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
   const { theme, toggleTheme } = useTheme();
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,11 +77,11 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
 
           <div className="flex items-center gap-4">
             <div className="rounded-2xl bg-white/10 p-1.5 ring-1 ring-white/20 shadow-lg shrink-0">
-              <img src="/logo.png" alt="BharatLedger" className="h-12 w-12 rounded-xl block" />
+              <img src="/logo.png" alt={APP_NAME} className="h-12 w-12 rounded-xl block" />
             </div>
             <div>
-              <h1 className="text-3xl font-bold tracking-tight text-white">BharatLedger</h1>
-              <p className="text-slate-300 text-sm">Indian GST, TDS &amp; Banking Invoicing Suite</p>
+              <h1 className="text-3xl font-bold tracking-tight text-white">{APP_NAME}</h1>
+              <p className="text-slate-300 text-sm">{APP_TAGLINE}</p>
             </div>
           </div>
 
@@ -95,11 +105,23 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
               <span>Integer-paise GST, TDS 194J/194C &amp; Net Payable calculations</span>
             </div>
           </div>
+
+          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300">
+            <span className="text-slate-400">Created by</span>
+            <a
+              href={APP_AUTHOR_GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-white hover:text-indigo-200 tracking-tight underline underline-offset-2"
+            >
+              {APP_AUTHOR} (@{APP_AUTHOR_GITHUB_HANDLE})
+            </a>
+          </div>
         </div>
 
         <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6 shadow-2xl">
           <h2 className="text-xl font-bold text-[var(--text-primary)] tracking-tight">
-            Sign in to BharatLedger
+            Sign in to {APP_NAME}
           </h2>
           <p className="text-xs text-[var(--text-secondary)] mt-1 mb-5">
             Authenticate using your local operator or administrator account.
@@ -116,7 +138,7 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="admin or accountant"
+                placeholder="Enter username"
                 required
               />
             </div>
@@ -153,49 +175,50 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
               {busy ? 'Signing In...' : 'Sign In Locally'}
             </Button>
 
-            <div className="rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-default)] p-3.5 text-xs text-[var(--text-secondary)] space-y-2">
-              <div className="font-semibold text-[var(--text-primary)]">
-                Default Local Accounts (change password in Settings):
-              </div>
-              <div className="flex justify-between items-center gap-2">
-                <span>
-                  Admin: <code className="font-mono text-[var(--text-primary)]">admin</code> /{' '}
-                  <code className="font-mono text-[var(--text-primary)]">admin123</code>
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setUsername('admin');
-                    setPassword('admin123');
-                  }}
-                >
-                  Fill
-                </Button>
-              </div>
-              <div className="flex justify-between items-center gap-2">
-                <span>
-                  Accountant:{' '}
-                  <code className="font-mono text-[var(--text-primary)]">accountant</code> /{' '}
-                  <code className="font-mono text-[var(--text-primary)]">accountant123</code>
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setUsername('accountant');
-                    setPassword('accountant123');
-                  }}
-                >
-                  Fill
-                </Button>
-              </div>
+            <p className="text-[11px] text-center text-[var(--text-muted)] pt-1">
+              Local accounts are stored solely on this workstation. Not an accredited tax platform —
+              always consult a CA or tax authority before filing.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-[var(--text-secondary)]">
+              <button
+                type="button"
+                onClick={() => setLegalDoc('disclaimer')}
+                className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+              >
+                Tax Disclaimer
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalDoc('terms')}
+                className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+              >
+                Terms &amp; Conditions
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalDoc('privacy')}
+                className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+              >
+                Privacy
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalDoc('licenses')}
+                className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+              >
+                Licenses
+              </button>
             </div>
           </form>
         </div>
       </div>
+      <LegalModal
+        open={Boolean(legalDoc)}
+        initialDoc={legalDoc ?? 'disclaimer'}
+        onOpenChange={(open) => {
+          if (!open) setLegalDoc(null);
+        }}
+      />
     </div>
   );
 }

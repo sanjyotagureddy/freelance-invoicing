@@ -8,8 +8,13 @@ import type {
   DatabaseRecordSummaryDTO,
   DataPathsDTO,
 } from '../../shared/types.js';
-import { logAudit, openDatabase } from '../db/database.js';
-import { resetMasterKeyCache } from '../utils/crypto.js';
+import { logAudit, openDatabase, withTransaction } from '../db/database.js';
+import {
+  decryptWithKey,
+  encryptWithKey,
+  prepareKeyRotation,
+  resetMasterKeyCache,
+} from '../utils/crypto.js';
 import { getAppSettings } from './settingsService.js';
 
 export interface DbContext {
@@ -39,7 +44,7 @@ function probeDirectoryWritable(dir: string): { accessible: boolean; error: stri
     if (!stat.isDirectory()) {
       return { accessible: false, error: 'Configured backup path is not a directory.' };
     }
-    const probeFile = path.join(dir, `.bharatledger-write-test-${process.pid}`);
+    const probeFile = path.join(dir, `.lekhyra-write-test-${process.pid}`);
     fs.writeFileSync(probeFile, 'ok');
     fs.unlinkSync(probeFile);
     return { accessible: true, error: null };
@@ -154,9 +159,10 @@ export function verifyBackupFile(ctx: DbContext, backupFilePath: string): Backup
   }
 
   const currentSummary = readRecordSummary(ctx.db);
-  const hasPairedKey = fs.existsSync(
-    path.join(path.dirname(backupFilePath), 'BharatLedger-Keys', 'master.key.bak')
-  );
+  const backupDir = path.dirname(backupFilePath);
+  const hasPairedKey =
+    fs.existsSync(path.join(backupDir, 'Lekhyra-Keys', 'master.key.bak')) ||
+    fs.existsSync(path.join(backupDir, 'BharatLedger-Keys', 'master.key.bak'));
 
   const probe = new DatabaseSync(backupFilePath, { readOnly: true });
   try {
@@ -224,7 +230,7 @@ export function createBackup(
   }
 
   const prefix = isAutomatic ? 'auto' : 'manual';
-  const fileName = `${prefix}-bharatledger-${formatStamp()}.db`;
+  const fileName = `${prefix}-lekhyra-${formatStamp()}.db`;
   const destPath = path.join(dir, fileName);
 
   // Hot consistent snapshot using SQLite VACUUM INTO
@@ -233,7 +239,7 @@ export function createBackup(
 
   // Mirror local bank encryption key alongside external backup when enabled
   if (settings.includeKeyInBackup && fs.existsSync(ctx.paths.keyPath)) {
-    const keysDir = path.join(dir, 'BharatLedger-Keys');
+    const keysDir = path.join(dir, 'Lekhyra-Keys');
     fs.mkdirSync(keysDir, { recursive: true });
     fs.copyFileSync(ctx.paths.keyPath, path.join(keysDir, 'master.key.bak'));
   }
@@ -311,7 +317,7 @@ export function restoreBackup(
   }
   if (verification.missingTables.length > 0) {
     throw new Error(
-      `Invalid BharatLedger backup: missing required table(s): ${verification.missingTables.join(', ')}.`
+      `Invalid Lekhyra backup: missing required table(s): ${verification.missingTables.join(', ')}.`
     );
   }
 
@@ -335,7 +341,10 @@ export function restoreBackup(
 
   fs.copyFileSync(backupFilePath, dbPath);
 
-  const pairedKey = path.join(path.dirname(backupFilePath), 'BharatLedger-Keys', 'master.key.bak');
+  const backupDir = path.dirname(backupFilePath);
+  const newPairedKey = path.join(backupDir, 'Lekhyra-Keys', 'master.key.bak');
+  const legacyPairedKey = path.join(backupDir, 'BharatLedger-Keys', 'master.key.bak');
+  const pairedKey = fs.existsSync(newPairedKey) ? newPairedKey : legacyPairedKey;
   if (fs.existsSync(pairedKey)) {
     if (fs.existsSync(ctx.paths.keyPath)) {
       fs.copyFileSync(
@@ -384,4 +393,62 @@ export function exportDatabaseSnapshot(
     newValues: { destPath },
   });
   return destPath;
+}
+
+export function rotateMasterKey(
+  ctx: DbContext,
+  actorUsername: string
+): { rotatedAccounts: number } {
+  const { currentKey, nextKey, commitNextKey } = prepareKeyRotation();
+  const rows = ctx.db
+    .prepare('SELECT id, account_number_encrypted FROM bank_accounts')
+    .all() as Array<{ id: number; account_number_encrypted: string }>;
+
+  const reencrypted = rows.map((row) => ({
+    id: row.id,
+    ciphertext: encryptWithKey(decryptWithKey(row.account_number_encrypted, currentKey), nextKey),
+  }));
+
+  const signingRows = ctx.db
+    .prepare(
+      'SELECT id, signing_private_key_encrypted FROM businesses WHERE signing_private_key_encrypted IS NOT NULL'
+    )
+    .all() as Array<{ id: number; signing_private_key_encrypted: string }>;
+
+  const reencryptedSigningKeys = signingRows.map((row) => ({
+    id: row.id,
+    ciphertext: encryptWithKey(
+      decryptWithKey(row.signing_private_key_encrypted, currentKey),
+      nextKey
+    ),
+  }));
+
+  withTransaction(ctx.db, () => {
+    const stmt = ctx.db.prepare('UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?');
+    for (const item of reencrypted) {
+      stmt.run(item.ciphertext, item.id);
+    }
+    const sigStmt = ctx.db.prepare(
+      'UPDATE businesses SET signing_private_key_encrypted = ? WHERE id = ?'
+    );
+    for (const item of reencryptedSigningKeys) {
+      sigStmt.run(item.ciphertext, item.id);
+    }
+  });
+
+  commitNextKey();
+
+  logAudit(ctx.db, {
+    businessId: null,
+    entityType: 'security',
+    entityId: 0,
+    action: 'BANK_KEY_ROTATED',
+    changedBy: actorUsername,
+    newValues: {
+      rotatedAccounts: reencrypted.length,
+      rotatedSigningKeys: reencryptedSigningKeys.length,
+    },
+  });
+
+  return { rotatedAccounts: reencrypted.length };
 }

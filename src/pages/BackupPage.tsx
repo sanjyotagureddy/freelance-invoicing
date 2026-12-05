@@ -59,6 +59,8 @@ export const BackupPage: React.FC<Props> = ({
   const [status, setStatus] = useState<BackupStatusDTO | null>(null);
   const [paths, setPaths] = useState<DataPathsDTO | null>(null);
   const [integrity, setIntegrity] = useState<{ ok: boolean; details: string[] } | null>(null);
+  const [keyProtected, setKeyProtected] = useState<boolean>(false);
+  const [rotatingKey, setRotatingKey] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [askFolderOpen, setAskFolderOpen] = useState(false);
@@ -83,11 +85,13 @@ export const BackupPage: React.FC<Props> = ({
         status: BackupStatusDTO;
         paths: DataPathsDTO;
         integrity: { ok: boolean; details: string[] };
+        keyProtected?: boolean;
       }>('/backups');
       setBackups(res.backups);
       setStatus(res.status);
       setPaths(res.paths);
       setIntegrity(res.integrity);
+      setKeyProtected(Boolean(res.keyProtected));
     } catch (err: any) {
       const msg = err?.message || 'Unable to load backup information';
       setLoadError(msg);
@@ -154,7 +158,7 @@ export const BackupPage: React.FC<Props> = ({
         setManualPathPrompt({
           mode: andBackupImmediately ? 'persistent_and_backup' : 'persistent',
           title: 'Set Auto-Backup Folder Path',
-          label: 'Enter full local folder path (e.g. C:\\Users\\...\\OneDrive\\BharatLedgerBackups)',
+          label: 'Enter full local folder path (e.g. C:\\Users\\...\\OneDrive\\LekhyraBackups)',
           value: settings.backupDirectory,
         });
         return;
@@ -303,12 +307,32 @@ export const BackupPage: React.FC<Props> = ({
       } else {
         await downloadAuthenticatedFile(
           '/backups/export-db',
-          `bharatledger-backup-${new Date().toISOString().slice(0, 10)}.db`
+          `lekhyra-backup-${new Date().toISOString().slice(0, 10)}.db`
         );
         notify({ type: 'success', title: 'SQLite Snapshot Downloaded' });
       }
     } catch (err: any) {
       notify({ type: 'error', title: 'Export Failed', description: err.message });
+    }
+  };
+
+  const handleRotateMasterKey = async () => {
+    setRotatingKey(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; rotatedAccounts: number }>(
+        '/backups/rotate-key',
+        { method: 'POST' }
+      );
+      notify({
+        type: 'success',
+        title: 'Master Key Rotated',
+        description: `Re-encrypted ${res.rotatedAccounts} bank account record(s) with a fresh 256-bit key.`,
+      });
+      await load();
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Key Rotation Failed', description: err.message });
+    } finally {
+      setRotatingKey(false);
     }
   };
 
@@ -530,7 +554,7 @@ export const BackupPage: React.FC<Props> = ({
           <div>
             <div className="text-xs font-semibold text-[var(--text-primary)]">
               Include Encrypted Bank Master Key (
-              <code className="font-mono">BharatLedger-Keys/master.key.bak</code>)
+              <code className="font-mono">Lekhyra-Keys/master.key.bak</code>)
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
               Required if restoring backups onto another computer so saved bank accounts decrypt cleanly.
@@ -543,6 +567,13 @@ export const BackupPage: React.FC<Props> = ({
             onCheckedChange={(checked) => void handleToggleIncludeKey(checked)}
           />
         </div>
+        {settings.includeKeyInBackup && (
+          <Alert variant="warning" title="Key Backup Enabled">
+            An unwrapped copy of <code className="font-mono">master.key.bak</code> is written beside
+            your backups so another PC can decrypt bank accounts. Keep your backup folder inside an
+            encrypted or access-controlled location.
+          </Alert>
+        )}
       </Card>
 
       {/* Local Paths & Guided Disaster Recovery */}
@@ -557,9 +588,14 @@ export const BackupPage: React.FC<Props> = ({
               />
               <span>Local Storage Paths</span>
             </CardTitle>
-            <Badge variant={integrity?.ok ? 'success' : 'danger'}>
-              {integrity?.ok ? 'PRAGMA integrity_check = OK' : 'Integrity Issue'}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={keyProtected ? 'success' : 'amber'}>
+                {keyProtected ? 'OS Keychain Sealed' : 'Raw Key File'}
+              </Badge>
+              <Badge variant={integrity?.ok ? 'success' : 'danger'}>
+                {integrity?.ok ? 'PRAGMA integrity_check = OK' : 'Integrity Issue'}
+              </Badge>
+            </div>
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
             {paths &&
@@ -605,19 +641,32 @@ export const BackupPage: React.FC<Props> = ({
           </CardHeader>
           <CardContent>
             {isAdmin ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Button variant="outline" onClick={() => void handleExportDb()}>
-                  <Database className="h-4 w-4" aria-hidden="true" />
-                  <span>Export SQLite (.db)</span>
-                </Button>
-                <Button
-                  variant="primary"
-                  onClick={() => void startRestoreFlow(undefined)}
-                  disabled={busy || verifying}
-                >
-                  <ArrowCounterClockwise className="h-4 w-4" aria-hidden="true" />
-                  <span>{verifying ? 'Verifying...' : 'Verify & Restore from File...'}</span>
-                </Button>
+              <div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Button variant="outline" onClick={() => void handleExportDb()}>
+                    <Database className="h-4 w-4" aria-hidden="true" />
+                    <span>Export SQLite (.db)</span>
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => void startRestoreFlow(undefined)}
+                    disabled={busy || verifying}
+                  >
+                    <ArrowCounterClockwise className="h-4 w-4" aria-hidden="true" />
+                    <span>{verifying ? 'Verifying...' : 'Verify & Restore from File...'}</span>
+                  </Button>
+                </div>
+                <div className="pt-3 mt-3 border-t border-[var(--border-default)]">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={rotatingKey}
+                    onClick={() => void handleRotateMasterKey()}
+                  >
+                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                    <span>{rotatingKey ? 'Rotating Key...' : 'Rotate Bank Master Key'}</span>
+                  </Button>
+                </div>
               </div>
             ) : (
               <Alert variant="warning">

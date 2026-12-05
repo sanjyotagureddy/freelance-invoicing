@@ -235,3 +235,85 @@ test('Indian currency words converter and GSTIN PAN extraction work accurately',
   assert.equal(extractPanFromGstin('27AADCO0620J1ZO'), 'AADCO0620J');
   assert.equal(extractPanFromGstin('invalid'), null);
 });
+
+test('selectGstRateById enforces is_active and effective date range and resolves replacement versions', () => {
+  const { db, bizId, clientMh } = createTestBizAndClient();
+
+  const inactiveRateId = Number(
+    db
+      .prepare(
+        `INSERT INTO gst_rates (
+          business_id, name, rate_bps, cgst_bps, sgst_bps, igst_bps,
+          taxability_type, effective_from, effective_to, is_default, is_active
+        ) VALUES (?, 'Deactivated Slab', 1200, 600, 600, 1200, 'TAXABLE', '2025-04-01', NULL, 0, 0)`
+      )
+      .run(bizId).lastInsertRowid
+  );
+
+  assert.throws(() => {
+    calculateInvoiceFinancials(db, {
+      businessId: bizId,
+      clientId: clientMh,
+      invoiceDate: '2026-07-01',
+      items: [
+        {
+          description: 'Service',
+          quantityMilli: 1000,
+          unitPricePaise: 100000,
+          gstRateId: inactiveRateId,
+        },
+      ],
+    });
+  }, /inactive or not effective/);
+
+  const expiredRateId = Number(
+    db
+      .prepare(
+        `INSERT INTO gst_rates (
+          business_id, name, rate_bps, cgst_bps, sgst_bps, igst_bps,
+          taxability_type, effective_from, effective_to, is_default, is_active
+        ) VALUES (?, 'Versioned Slab', 1200, 600, 600, 1200, 'TAXABLE', '2025-04-01', '2026-03-31', 0, 1)`
+      )
+      .run(bizId).lastInsertRowid
+  );
+
+  // Without a replacement effective on 2026-07-01, expired rate is rejected
+  assert.throws(() => {
+    calculateInvoiceFinancials(db, {
+      businessId: bizId,
+      clientId: clientMh,
+      invoiceDate: '2026-07-01',
+      items: [
+        {
+          description: 'Service',
+          quantityMilli: 1000,
+          unitPricePaise: 100000,
+          gstRateId: expiredRateId,
+        },
+      ],
+    });
+  }, /inactive or not effective/);
+
+  // Adding an active replacement version effective from 2026-04-01 resolves automatically
+  db.prepare(
+    `INSERT INTO gst_rates (
+      business_id, name, rate_bps, cgst_bps, sgst_bps, igst_bps,
+      taxability_type, effective_from, effective_to, is_default, is_active
+    ) VALUES (?, 'Versioned Slab', 1800, 900, 900, 1800, 'TAXABLE', '2026-04-01', NULL, 0, 1)`
+  ).run(bizId);
+
+  const calc = calculateInvoiceFinancials(db, {
+    businessId: bizId,
+    clientId: clientMh,
+    invoiceDate: '2026-07-01',
+    items: [
+      {
+        description: 'Service',
+        quantityMilli: 1000,
+        unitPricePaise: 100000,
+        gstRateId: expiredRateId,
+      },
+    ],
+  });
+  assert.equal(calc.gstAmountPaise, 18000);
+});

@@ -1,0 +1,54 @@
+LEKHYRA — LICENSE, NON-ACCREDITATION NOTICE & TERMS SUMMARY
+Created by Sanjyot Agureddy (https://github.com/sanjyotagureddy)
+
+========================================================================
+1. STATUTORY & NON-ACCREDITATION NOTICE (CONSULT A CHARTERED ACCOUNTANT)
+========================================================================
+Lekhyra is an independent local bookkeeping and invoicing application.
+It is NOT accredited, certified, registered, audited, or approved by:
+  - GSTN (Goods and Services Tax Network) or CBIC
+  - CBDT / Income Tax Department of India / TRACES
+  - ICAI (Institute of Chartered Accountants of India)
+  - NPCI / RBI / any statutory or tax authority
+
+All GST, TDS, place-of-supply, threshold, and invoice outputs are
+computed solely from user-configured rules for internal bookkeeping and
+reconciliation. They do NOT constitute tax, accounting, or legal advice.
+Lekhyra operates 100% offline and does not submit IRN/e-Invoices or file
+statutory returns. Always consult a practicing Chartered Accountant (CA)
+or qualified tax/legal authority before statutory reliance or filing.
+
+========================================================================
+2. PRIVACY SUMMARY
+========================================================================
+Lekhyra stores data strictly on your local computer in SQLite and sends
+zero telemetry or analytics. Bank account numbers are encrypted with
+AES-256-GCM and protected using your OS credential store when running
+on Electron desktop. Review PRIVACY.md and TERMS.md in the installed
+legal folder for complete details.
+
+========================================================================
+3. DUAL LICENSE: GNU AGPL-3.0-OR-LATER / COMMERCIAL LICENSE
+========================================================================
+Copyright (c) 2026 Sanjyot Agureddy (https://github.com/sanjyotagureddy)
+
+Lekhyra is dual-licensed:
+1) Open-Source License (GNU Affero General Public License v3.0 or later):
+   This software is free software: you can use, redistribute, and modify
+   it under the terms of the GNU Affero General Public License as
+   published by the Free Software Foundation, either version 3 of the
+   License, or (at your option) any later version, provided copyright and
+   attribution notices remain intact and any modified, redistributed, or
+   network-hosted version discloses complete corresponding source code.
+
+2) Commercial License (Proprietary / White-Label / OEM / SaaS):
+   To embed, bundle, white-label, or host Lekhyra without publishing
+   corresponding source code under GNU AGPL-3.0, a separate Commercial
+   License from Sanjyot Agureddy is required (see COMMERCIAL_LICENSE.md).
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Complete GNU AGPL-3.0, Commercial License, and third-party license texts
+are installed inside the application's legal\ directory.

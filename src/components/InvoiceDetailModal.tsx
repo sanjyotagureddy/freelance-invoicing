@@ -1,20 +1,25 @@
 import React, { useEffect, useState } from 'react';
-import { CurrencyInr, FilePdf, Prohibit } from '@phosphor-icons/react';
+import { CurrencyInr, FilePdf, PencilSimple, Prohibit, SealCheck } from '@phosphor-icons/react';
 import { apiRequest, openAuthenticatedPdf } from '../api';
 import { paiseToIndianWords } from '../../shared/amountInWords';
+import type { InvoiceTemplate } from '../../shared/types';
 import { useToast } from '../lib/toast';
 import { formatBps, formatInr } from '../utils/format';
+import { Alert } from './ui/alert';
 import { Badge, type BadgeVariant } from './ui/badge';
 import { Button } from './ui/button';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
+import { Input, Label, Select } from './ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 
 interface Props {
   businessId: number;
   invoiceId: number | null;
+  templates?: InvoiceTemplate[];
   onClose: () => void;
   onUpdated: () => void;
   onRecordPayment?: (inv: any) => void;
+  onModifyInvoice?: (invoiceId: number) => void;
 }
 
 const statusVariant = (status: string): BadgeVariant => {
@@ -27,15 +32,24 @@ const statusVariant = (status: string): BadgeVariant => {
 export const InvoiceDetailModal: React.FC<Props> = ({
   businessId,
   invoiceId,
+  templates = [],
   onClose,
   onUpdated,
   onRecordPayment,
+  onModifyInvoice,
 }) => {
   const { notify } = useToast();
   const [detail, setDetail] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [signing, setSigning] = useState(false);
+  const [updatingTemplate, setUpdatingTemplate] = useState(false);
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
+    setConfirmCancelOpen(false);
+    setCancelReason('');
     if (!invoiceId) {
       setDetail(null);
       return;
@@ -49,29 +63,92 @@ export const InvoiceDetailModal: React.FC<Props> = ({
       .finally(() => setLoading(false));
   }, [businessId, invoiceId, notify]);
 
-  const handleCancel = async () => {
+  const handleConfirmCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!invoiceId) return;
-    if (!window.confirm('Cancel this invoice? This marks it CANCELLED in reports and TDS ledgers.')) {
-      return;
-    }
+    setCancelling(true);
     try {
       await apiRequest(`/businesses/${businessId}/invoices/${invoiceId}/cancel`, {
         method: 'PUT',
-        body: JSON.stringify({ reason: 'Cancelled via invoice detail view' }),
+        body: JSON.stringify({
+          reason: cancelReason.trim() || 'Cancelled via invoice detail view',
+        }),
       });
-      notify({ type: 'info', title: 'Invoice Cancelled' });
+      notify({
+        type: 'info',
+        title: 'Invoice Cancelled',
+        description: detail?.invoice ? `${detail.invoice.invoice_number} marked CANCELLED.` : undefined,
+      });
+      setConfirmCancelOpen(false);
       onUpdated();
       onClose();
     } catch (err: any) {
       notify({ type: 'error', title: 'Cancel Failed', description: err.message });
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleDigitallySign = async () => {
+    if (!invoiceId) return;
+    setSigning(true);
+    try {
+      const res = await apiRequest<{ invoice: any; signatureVerification: any }>(
+        `/businesses/${businessId}/invoices/${invoiceId}/sign`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      setDetail((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              invoice: { ...prev.invoice, ...res.invoice },
+              signatureVerification: res.signatureVerification,
+            }
+          : prev
+      );
+      notify({
+        type: 'success',
+        title: 'Invoice Digitally Signed',
+        description: `Signed with Ed25519 key (${res.signatureVerification?.signerFingerprint || ''})`,
+      });
+      onUpdated();
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Digital Signing Failed', description: err.message });
+    } finally {
+      setSigning(false);
+    }
+  };
+
+  const handleTemplateChange = async (nextTemplateId: string) => {
+    if (!invoiceId) return;
+    setUpdatingTemplate(true);
+    try {
+      const templateIdVal = nextTemplateId ? Number(nextTemplateId) : null;
+      const res = await apiRequest<{ invoice: any }>(
+        `/businesses/${businessId}/invoices/${invoiceId}/template`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ templateId: templateIdVal }),
+        }
+      );
+      setDetail((prev: any) =>
+        prev ? { ...prev, invoice: { ...prev.invoice, ...res.invoice } } : prev
+      );
+      notify({ type: 'success', title: 'Invoice PDF Template Updated' });
+      onUpdated();
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Template Update Failed', description: err.message });
+    } finally {
+      setUpdatingTemplate(false);
     }
   };
 
   return (
+    <>
     <Dialog
       open={Boolean(invoiceId)}
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !confirmCancelOpen) onClose();
       }}
       labelledBy="invoice-detail-title"
       maxWidthClassName="max-w-4xl"
@@ -81,12 +158,21 @@ export const InvoiceDetailModal: React.FC<Props> = ({
         title={detail?.invoice ? `Invoice ${detail.invoice.invoice_number}` : 'Invoice Details'}
         subtitle={
           detail?.invoice
-            ? `Date: ${detail.invoice.invoice_date} • FY: ${detail.invoice.financial_year}`
+            ? `Date: ${detail.invoice.invoice_date} • FY: ${detail.invoice.financial_year}${
+                Number(detail.invoice.revision_number || 0) > 0
+                  ? ` • Revision: Rev ${detail.invoice.revision_number}`
+                  : ''
+              }`
             : undefined
         }
         badge={
           detail?.invoice ? (
-            <Badge variant={statusVariant(detail.invoice.status)}>{detail.invoice.status}</Badge>
+            <div className="flex items-center gap-1.5">
+              {Number(detail.invoice.revision_number || 0) > 0 && (
+                <Badge variant="amber">Rev {detail.invoice.revision_number}</Badge>
+              )}
+              <Badge variant={statusVariant(detail.invoice.status)}>{detail.invoice.status}</Badge>
+            </div>
           ) : undefined
         }
         onClose={onClose}
@@ -152,6 +238,26 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                     ? `${detail.bankAccount.bank_name} (${detail.bankAccount.masked_account_number})`
                     : 'Not assigned'}
                 </div>
+                {templates.length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-[var(--border-default)] flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">PDF Template</span>
+                    <Select
+                      aria-label="Invoice PDF Template"
+                      className="h-7 w-48 text-xs py-0.5"
+                      disabled={updatingTemplate}
+                      value={detail.invoice.template_id ? String(detail.invoice.template_id) : ''}
+                      onChange={(e) => void handleTemplateChange(e.target.value)}
+                    >
+                      <option value="">Business Default</option>
+                      {templates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                          {t.is_default === 1 ? ' (Default)' : ''}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -210,6 +316,47 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                     <span className="tabular-nums">
                       {formatInr(detail.invoice.rounding_adjustment_paise)}
                     </span>
+                  </div>
+                  <div className="pt-2 mt-2 border-t border-[var(--border-default)] text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-secondary)]">Electronic Signature</span>
+                      <div className="flex items-center gap-2">
+                        {detail.signatureVerification?.signed ? (
+                          <Badge variant={detail.signatureVerification.valid ? 'success' : 'danger'}>
+                            {detail.signatureVerification.valid
+                              ? 'Digitally Signed (Verified)'
+                              : 'Signature Mismatch'}
+                          </Badge>
+                        ) : (
+                          <>
+                            <Badge variant="neutral">Unsigned</Badge>
+                            {detail.invoice.status !== 'CANCELLED' && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-6 px-2 text-[11px]"
+                                disabled={signing}
+                                onClick={() => void handleDigitallySign()}
+                              >
+                                <SealCheck
+                                  className="h-3.5 w-3.5 text-emerald-600"
+                                  weight="duotone"
+                                  aria-hidden="true"
+                                />
+                                <span>{signing ? 'Signing...' : 'Sign Now'}</span>
+                              </Button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {detail.signatureVerification?.signed && (
+                      <div className="text-[11px] text-[var(--text-secondary)] font-mono">
+                        Tenant: {detail.signatureVerification.signedBy} · Key{' '}
+                        {detail.signatureVerification.signerFingerprint?.slice(0, 12)} · SHA256{' '}
+                        {detail.signatureVerification.digest?.slice(0, 12)}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div>
@@ -281,17 +428,82 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                 </Table>
               </div>
             )}
+            {detail.revisions?.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)] uppercase tracking-wider">
+                  Revision History ({detail.revisions.length})
+                </h3>
+                <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/30">
+                  {detail.revisions.map((rev: any) => {
+                    const snapInv = rev.snapshot?.invoice;
+                    const itemCount = Array.isArray(rev.snapshot?.items) ? rev.snapshot.items.length : 0;
+                    return (
+                      <div
+                        key={rev.id}
+                        className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={rev.revision_number === 0 ? 'neutral' : 'amber'}>
+                              {rev.revision_number === 0
+                                ? 'Original (Rev 0)'
+                                : `Rev ${rev.revision_number}`}
+                            </Badge>
+                            <span className="font-medium text-[var(--text-primary)]">
+                              {rev.revision_reason}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                            By {rev.revised_by} &bull; {rev.created_at}
+                            {itemCount > 0 ? ` • ${itemCount} item(s)` : ''}
+                          </div>
+                        </div>
+                        {snapInv && (
+                          <div className="text-right tabular-nums shrink-0">
+                            <div className="font-semibold text-[var(--text-primary)]">
+                              Gross {formatInr(snapInv.gross_invoice_amount_paise)}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-secondary)]">
+                              Net Payable {formatInr(snapInv.net_payable_paise)}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </DialogBody>
 
-      <DialogFooter className="justify-between">
-        <div>
+      <DialogFooter className="justify-between flex-wrap gap-2">
+        <div className="flex items-center gap-2">
           {detail?.invoice && detail.invoice.status !== 'CANCELLED' && (
-            <Button size="sm" variant="danger" onClick={handleCancel}>
-              <Prohibit className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Cancel Invoice</span>
-            </Button>
+            <>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => {
+                  setCancelReason('');
+                  setConfirmCancelOpen(true);
+                }}
+              >
+                <Prohibit className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cancel Invoice</span>
+              </Button>
+              {onModifyInvoice && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onModifyInvoice(detail.invoice.id)}
+                >
+                  <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Modify / Revise</span>
+                </Button>
+              )}
+            </>
           )}
         </div>
         <div className="flex items-center gap-2">
@@ -333,5 +545,59 @@ export const InvoiceDetailModal: React.FC<Props> = ({
         </div>
       </DialogFooter>
     </Dialog>
+
+    <Dialog
+      open={confirmCancelOpen && Boolean(detail?.invoice)}
+      onOpenChange={(open) => {
+        if (!open && !cancelling) setConfirmCancelOpen(false);
+      }}
+      labelledBy="cancel-invoice-title"
+      maxWidthClassName="max-w-md"
+    >
+      <DialogHeader
+        titleId="cancel-invoice-title"
+        title="Cancel Invoice — Permanent Action"
+        subtitle={
+          detail?.invoice ? `${detail.invoice.invoice_number} • ${detail.invoice.client_name}` : undefined
+        }
+        onClose={() => {
+          if (!cancelling) setConfirmCancelOpen(false);
+        }}
+      />
+      <form onSubmit={handleConfirmCancel}>
+        <DialogBody className="space-y-4">
+          <Alert variant="danger" title="This action cannot be undone">
+            Cancelling <strong>{detail?.invoice?.invoice_number}</strong> permanently locks this
+            invoice as <strong>CANCELLED</strong> in your reports and TDS ledgers. You will not be
+            able to modify or reopen it — you will have to issue a <strong>new invoice</strong>{' '}
+            instead.
+          </Alert>
+          <div>
+            <Label htmlFor="cancel-inv-reason">Cancellation Reason (optional)</Label>
+            <Input
+              id="cancel-inv-reason"
+              placeholder="e.g. Duplicate entry or scope cancelled by client"
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+            />
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={cancelling}
+            onClick={() => setConfirmCancelOpen(false)}
+          >
+            Keep Invoice Open
+          </Button>
+          <Button type="submit" variant="danger" disabled={cancelling}>
+            <Prohibit className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{cancelling ? 'Cancelling...' : 'Yes, Cancel Permanently'}</span>
+          </Button>
+        </DialogFooter>
+      </form>
+    </Dialog>
+  </>
   );
 };

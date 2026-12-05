@@ -4,9 +4,33 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { getDataPaths, openDatabase } from '../server/db/database.ts';
 import { seedDemoDataIfEmpty } from '../server/db/seedDemo.ts';
 import { createApp } from '../server/index.ts';
+import { resetMasterKeyCache } from '../server/utils/crypto.ts';
+
+function extractPdfStreamText(pdfBuf: Buffer): string {
+  const rawPdfLatin1 = pdfBuf.toString('latin1');
+  let inflatedText = '';
+  for (const m of rawPdfLatin1.matchAll(/stream\r?\n([\s\S]*?)endstream/g)) {
+    const payload = m[1].replace(/\r?\n$/, '');
+    try {
+      inflatedText += zlib.inflateSync(Buffer.from(payload, 'latin1')).toString('latin1');
+    } catch {
+      // non-deflate stream (e.g., raw image)
+    }
+  }
+  return inflatedText
+    .replace(/>\s*-?\d+(?:\.\d+)?\s*</g, '')
+    .replace(/<([0-9a-fA-F]+)>/g, (_full, hex) => {
+      try {
+        return Buffer.from(hex, 'hex').toString('latin1');
+      } catch {
+        return '';
+      }
+    });
+}
 
 async function startTestServer(dbPath = ':memory:') {
   const paths = getDataPaths(dbPath);
@@ -59,6 +83,20 @@ async function loginAs(baseUrl: string, username: string, password: string): Pro
   return res.data.token as string;
 }
 
+async function setupAdmin(
+  baseUrl: string,
+  username = 'admin',
+  password = 'AdminPassword123!'
+): Promise<string> {
+  const res = await jsonReq(baseUrl, '/auth/setup', 'POST', {
+    username,
+    fullName: 'Workspace Admin',
+    password,
+  });
+  assert.equal(res.status, 201, `First-run setup failed for ${username}`);
+  return res.data.token as string;
+}
+
 test('End-to-end API: auth, multi-business isolation, encrypted banking, invoicing, TDS Form 16A, PDF & 7 reports', async () => {
   const srv = await startTestServer();
   try {
@@ -66,7 +104,7 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     const unauth = await jsonReq(srv.baseUrl, '/businesses');
     assert.equal(unauth.status, 401);
 
-    const token = await loginAs(srv.baseUrl, 'admin', 'admin123');
+    const token = await setupAdmin(srv.baseUrl);
 
     // 1. Create two independent businesses with custom invoice prefixes
     const b1Res = await jsonReq(
@@ -298,10 +336,44 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
       undefined,
       token
     );
-    assert.equal(tmplsRes.data.templates.length, 3);
+    assert.equal(tmplsRes.data.templates.length, 4);
     const classic = tmplsRes.data.templates.find((t: any) => t.layout_style === 'CLASSIC_LEDGER');
     const minimal = tmplsRes.data.templates.find((t: any) => t.layout_style === 'MINIMAL_SLATE');
-    assert.ok(classic && minimal);
+    const printerTmpl = tmplsRes.data.templates.find(
+      (t: any) => t.layout_style === 'PRINTER_FRIENDLY'
+    );
+    assert.ok(classic && minimal && printerTmpl);
+
+    // Prebuilt configurable services & common expenses exist by default
+    const srvListRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/services`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(srvListRes.status, 200);
+    const presetNames = srvListRes.data.services.map((s: any) => s.name);
+    for (const expected of [
+      'Consultant Charges',
+      'Special Charges',
+      'Food & Meal Expense',
+      'Travel & Conveyance Expense',
+    ]) {
+      assert.ok(presetNames.includes(expected), `Expected prebuilt service: ${expected}`);
+    }
+    const consultantPreset = srvListRes.data.services.find(
+      (s: any) => s.name === 'Consultant Charges'
+    );
+    const consultantUpd = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/services/${consultantPreset.id}`,
+      'PUT',
+      { default_unit_price_paise: 7500000 },
+      token
+    );
+    assert.equal(consultantUpd.status, 200);
+    assert.equal(consultantUpd.data.service.default_unit_price_paise, 7500000);
 
     const setDefRes = await jsonReq(
       srv.baseUrl,
@@ -334,12 +406,83 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
       token
     );
     assert.equal(minInvRes.status, 201);
+    // Digitally sign invoice & attach stamp/signature image to business
+    const TINY_PNG_DATA_URL =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const stampUpd = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}`,
+      'PUT',
+      { signature_image_data: TINY_PNG_DATA_URL },
+      token
+    );
+    assert.equal(stampUpd.status, 200);
+
+    const signRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}/sign`,
+      'POST',
+      {},
+      token
+    );
+    assert.equal(signRes.status, 200);
+    assert.equal(signRes.data.invoice.digitally_signed, 1);
+    assert.equal(signRes.data.signatureVerification.signed, true);
+    assert.equal(signRes.data.signatureVerification.valid, true);
+    assert.equal(signRes.data.signatureVerification.signedBy, 'Alpha Consulting LLP');
+
+    const signedDetail = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(signedDetail.data.signatureVerification.valid, true);
+
     const minPdf = await fetch(
       `${srv.baseUrl}/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}/pdf`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     assert.equal(minPdf.status, 200);
-    assert.equal(Buffer.from(await minPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
+    const minPdfBuf = Buffer.from(await minPdf.arrayBuffer());
+    assert.equal(minPdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
+
+    // Verify PDF streams do NOT contain non-accreditation notice, and DO reflect digital sign marker
+    const cleanedHexChunks = extractPdfStreamText(minPdfBuf);
+    assert.ok(cleanedHexChunks.length > 0);
+    assert.equal(cleanedHexChunks.includes('NOT accredited'), false);
+    assert.equal(cleanedHexChunks.includes('Chartered Accountant'), false);
+    assert.ok(cleanedHexChunks.includes('DIGITALLY SIGNED'));
+    assert.ok(cleanedHexChunks.includes('Ed25519'));
+    assert.ok(cleanedHexChunks.includes('no physical signature is required'));
+
+    // Change template after invoice creation & verify signature stays valid + printer-friendly PDF renders
+    const switchTmplRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}/template`,
+      'PUT',
+      { templateId: printerTmpl.id },
+      token
+    );
+    assert.equal(switchTmplRes.status, 200);
+    assert.equal(switchTmplRes.data.invoice.template_id, printerTmpl.id);
+
+    const detailAfterTmplSwitch = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(detailAfterTmplSwitch.data.signatureVerification.valid, true);
+
+    const pfPdf = await fetch(
+      `${srv.baseUrl}/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}/pdf?printerFriendly=1`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(pfPdf.status, 200);
+    assert.equal(Buffer.from(await pfPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
 
     // 8. All 7 reports in JSON, CSV, and PDF
     const reportTypes = [
@@ -383,10 +526,10 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
   }
 });
 
-test('User management, RBAC, and per-tenant access control', async () => {
+test('User management, RBAC, and fail-closed per-tenant access control', async () => {
   const srv = await startTestServer();
   try {
-    const adminToken = await loginAs(srv.baseUrl, 'admin', 'admin123');
+    const adminToken = await setupAdmin(srv.baseUrl);
 
     // Create two businesses
     const b1 = await jsonReq(
@@ -416,7 +559,7 @@ test('User management, RBAC, and per-tenant access control', async () => {
     const b1Id = b1.data.business.id;
     const b2Id = b2.data.business.id;
 
-    // Create a viewer user
+    // Create a viewer user (minimum 10 chars)
     const viewerCreate = await jsonReq(
       srv.baseUrl,
       '/users',
@@ -424,13 +567,26 @@ test('User management, RBAC, and per-tenant access control', async () => {
       {
         username: 'auditor',
         fullName: 'External Auditor',
-        password: 'password123',
+        password: 'AuditorPassword123!',
         role: 'viewer',
       },
       adminToken
     );
     assert.equal(viewerCreate.status, 201);
     const viewerId = viewerCreate.data.user.id;
+
+    // Without assignment, non-admin viewer has NO business access (fail-closed)
+    const viewerToken = await loginAs(srv.baseUrl, 'auditor', 'AuditorPassword123!');
+    const unassignedBizList = await jsonReq(srv.baseUrl, '/businesses', 'GET', undefined, viewerToken);
+    assert.equal(unassignedBizList.data.businesses.length, 0);
+    const unassignedClientRead = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}/clients`,
+      'GET',
+      undefined,
+      viewerToken
+    );
+    assert.equal(unassignedClientRead.status, 403);
 
     // Restrict viewer to Tenant One only
     const accessUpdate = await jsonReq(
@@ -442,7 +598,6 @@ test('User management, RBAC, and per-tenant access control', async () => {
     );
     assert.equal(accessUpdate.status, 200);
 
-    const viewerToken = await loginAs(srv.baseUrl, 'auditor', 'password123');
     const viewerBizList = await jsonReq(srv.baseUrl, '/businesses', 'GET', undefined, viewerToken);
     assert.equal(viewerBizList.data.businesses.length, 1);
     assert.equal(viewerBizList.data.businesses[0].id, b1Id);
@@ -466,13 +621,26 @@ test('User management, RBAC, and per-tenant access control', async () => {
     );
     assert.equal(viewerWrite.status, 403);
 
-    // Accountant cannot create users or restore backups
-    const accToken = await loginAs(srv.baseUrl, 'accountant', 'accountant123');
+    // Accountant created explicitly cannot create users or read unassigned businesses
+    const accCreate = await jsonReq(
+      srv.baseUrl,
+      '/users',
+      'POST',
+      {
+        username: 'staffacc',
+        fullName: 'Staff Accountant',
+        password: 'StaffPassword123!',
+        role: 'accountant',
+      },
+      adminToken
+    );
+    assert.equal(accCreate.status, 201);
+    const accToken = await loginAs(srv.baseUrl, 'staffacc', 'StaffPassword123!');
     const accUserCreate = await jsonReq(
       srv.baseUrl,
       '/users',
       'POST',
-      { username: 'x', fullName: 'X', password: 'password123', role: 'viewer' },
+      { username: 'x', fullName: 'X', password: 'StrongPassword123!', role: 'viewer' },
       accToken
     );
     assert.equal(accUserCreate.status, 403);
@@ -501,7 +669,10 @@ test('Hot SQLite backup, integrity verification, and disaster recovery restore',
   const dbPath = path.join(tempRoot, 'live.db');
   const srv = await startTestServer(dbPath);
   try {
-    const token = await loginAs(srv.baseUrl, 'admin', 'admin123');
+    const token = await setupAdmin(srv.baseUrl);
+    const settingsRes = await jsonReq(srv.baseUrl, '/settings', 'GET', undefined, token);
+    assert.equal(settingsRes.status, 200);
+    assert.equal(settingsRes.data.settings.includeKeyInBackup, false);
     const bRes = await jsonReq(
       srv.baseUrl,
       '/businesses',
@@ -609,6 +780,7 @@ test('Hot SQLite backup, integrity verification, and disaster recovery restore',
     await srv.close();
     if (prevDataDir !== undefined) process.env.DATA_DIR = prevDataDir;
     else delete process.env.DATA_DIR;
+    resetMasterKeyCache();
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
@@ -638,17 +810,22 @@ test('Seeded defaults include Sandeep Pralhad Agureddy and client OM MHE TECH PV
 test('Tenant deletion removes scoped records, blocks deleting last tenant, and promotes fallback default', async () => {
   const srv = await startTestServer(':memory:');
   try {
-    const loginAdmin = await jsonReq(srv.baseUrl, '/auth/login', 'POST', {
-      username: 'admin',
-      password: 'admin123',
-    });
-    const adminToken = loginAdmin.data.token as string;
+    const adminToken = await setupAdmin(srv.baseUrl);
 
-    const loginAcc = await jsonReq(srv.baseUrl, '/auth/login', 'POST', {
-      username: 'accountant',
-      password: 'accountant123',
-    });
-    const accToken = loginAcc.data.token as string;
+    const accCreate = await jsonReq(
+      srv.baseUrl,
+      '/users',
+      'POST',
+      {
+        username: 'accountant',
+        fullName: 'Bookkeeper',
+        password: 'AccountantPass123!',
+        role: 'accountant',
+      },
+      adminToken
+    );
+    assert.equal(accCreate.status, 201);
+    const accToken = await loginAs(srv.baseUrl, 'accountant', 'AccountantPass123!');
 
     // Seed first default business with a client and invoice
     const b1Res = await jsonReq(
@@ -759,5 +936,320 @@ test('Tenant deletion removes scoped records, blocks deleting last tenant, and p
     assert.equal(orphanInvoices.cnt, 0);
   } finally {
     await srv.close();
+  }
+});
+
+test('First-run setup, password policy, forced password change, opt-in demo load, and master key rotation', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bharatledger-p0-sec-'));
+  const prevDataDir = process.env.DATA_DIR;
+  process.env.DATA_DIR = tempRoot;
+  resetMasterKeyCache();
+  const dbPath = path.join(tempRoot, 'sec.db');
+  const srv = await startTestServer(dbPath);
+  try {
+    // 1. Setup status is incomplete and legacy default passwords fail
+    const statusBefore = await jsonReq(srv.baseUrl, '/auth/setup-status');
+    assert.equal(statusBefore.status, 200);
+    assert.equal(statusBefore.data.needsSetup, true);
+    assert.equal(statusBefore.data.hasBusinesses, false);
+
+    const legacyAdminLogin = await jsonReq(srv.baseUrl, '/auth/login', 'POST', {
+      username: 'admin',
+      password: 'admin123',
+    });
+    assert.equal(legacyAdminLogin.status, 401);
+
+    // 2. Short password is rejected on setup
+    const weakSetup = await jsonReq(srv.baseUrl, '/auth/setup', 'POST', {
+      username: 'admin',
+      fullName: 'Owner',
+      password: 'short',
+    });
+    assert.equal(weakSetup.status, 400);
+
+    // 3. Valid setup completes and locks setup endpoint
+    const adminToken = await setupAdmin(srv.baseUrl, 'owneradmin', 'StrongAdminPass123!');
+    const statusAfter = await jsonReq(srv.baseUrl, '/auth/setup-status');
+    assert.equal(statusAfter.data.needsSetup, false);
+
+    const repeatSetup = await jsonReq(srv.baseUrl, '/auth/setup', 'POST', {
+      username: 'another',
+      fullName: 'Another',
+      password: 'StrongAdminPass123!',
+    });
+    assert.equal(repeatSetup.status, 409);
+
+    // 4. Forced password change workflow
+    const tempUserRes = await jsonReq(
+      srv.baseUrl,
+      '/users',
+      'POST',
+      {
+        username: 'tempuser',
+        fullName: 'Temporary User',
+        password: 'TempPassword123!',
+        role: 'viewer',
+        mustChangePassword: true,
+      },
+      adminToken
+    );
+    assert.equal(tempUserRes.status, 201);
+    assert.equal(tempUserRes.data.user.mustChangePassword, true);
+
+    const tempLogin = await jsonReq(srv.baseUrl, '/auth/login', 'POST', {
+      username: 'tempuser',
+      password: 'TempPassword123!',
+    });
+    assert.equal(tempLogin.data.user.mustChangePassword, true);
+
+    const pwUpdate = await jsonReq(
+      srv.baseUrl,
+      '/auth/change-password',
+      'POST',
+      { currentPassword: 'TempPassword123!', newPassword: 'RotatedUserPass123!' },
+      tempLogin.data.token
+    );
+    assert.equal(pwUpdate.status, 200);
+    assert.equal(pwUpdate.data.user.mustChangePassword, false);
+
+    // 5. Explicit opt-in demo data load works once on empty workspace and blocks once populated
+    const demoLoad = await jsonReq(srv.baseUrl, '/demo/load', 'POST', {}, adminToken);
+    assert.equal(demoLoad.status, 201);
+    const demoLoadAgain = await jsonReq(srv.baseUrl, '/demo/load', 'POST', {}, adminToken);
+    assert.equal(demoLoadAgain.status, 400);
+
+    const bizList = await jsonReq(srv.baseUrl, '/businesses', 'GET', undefined, adminToken);
+    assert.ok(bizList.data.businesses.length >= 1);
+    const bizId = bizList.data.businesses[0].id as number;
+
+    // 6. Bank account creation & master key rotation round-trip
+    const bankAdd = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/bank-accounts`,
+      'POST',
+      {
+        account_holder: 'Rotation Check Account',
+        bank_name: 'HDFC Bank',
+        account_number: '50200099887766',
+        ifsc: 'HDFC0000001',
+        is_default: true,
+      },
+      adminToken
+    );
+    assert.equal(bankAdd.status, 201);
+    const bankId = bankAdd.data.bankAccount.id as number;
+
+    const rotateRes = await jsonReq(srv.baseUrl, '/backups/rotate-key', 'POST', {}, adminToken);
+    assert.equal(rotateRes.status, 200);
+    assert.ok(rotateRes.data.rotatedAccounts >= 1);
+
+    // Confirm signing key creation & rotation round-trip cleanly
+    const cRes2 = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'POST',
+      { name: 'Signed Client', billing_address: 'Mumbai', state_code: '27' },
+      adminToken
+    );
+    assert.equal(cRes2.status, 201);
+    const invSignedCreate = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-15',
+        digitallySign: true,
+        items: [{ description: 'Advisory', quantityMilli: 1000, unitPricePaise: 500000 }],
+      },
+      adminToken
+    );
+    assert.equal(invSignedCreate.status, 201);
+    assert.equal(invSignedCreate.data.invoice.digitally_signed, 1);
+
+    // Rotate key AFTER business already has encrypted signing private key
+    const rotateRes2 = await jsonReq(srv.baseUrl, '/backups/rotate-key', 'POST', {}, adminToken);
+    assert.equal(rotateRes2.status, 200);
+
+    // Sign a second invoice using the re-encrypted signing key
+    const invSecond = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-16',
+        digitallySign: true,
+        items: [{ description: 'Retainer', quantityMilli: 1000, unitPricePaise: 600000 }],
+      },
+      adminToken
+    );
+    assert.equal(invSecond.status, 201);
+    assert.equal(invSecond.data.invoice.digitally_signed, 1);
+
+    const revealAfterRotate = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/bank-accounts/${bankId}/reveal`,
+      'POST',
+      { reason: 'Verify rotation round-trip' },
+      adminToken
+    );
+    assert.equal(revealAfterRotate.status, 200);
+    assert.equal(revealAfterRotate.data.accountNumber, '50200099887766');
+
+    // Regression: lowering next_invoice_seq behind existing invoices skips collisions on auto-generation
+    const resetSeqRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}`,
+      'PUT',
+      { next_invoice_seq: 1 },
+      adminToken
+    );
+    assert.equal(resetSeqRes.status, 200);
+
+    const invAutoAdvance = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-17',
+        items: [{ description: 'Advisory Follow-up', quantityMilli: 1000, unitPricePaise: 400000 }],
+      },
+      adminToken
+    );
+    assert.equal(invAutoAdvance.status, 201);
+    const createdNumber = invAutoAdvance.data.invoice.invoice_number as string;
+    assert.ok(createdNumber.endsWith('-0003'), `Expected collision skip to -0003, got ${createdNumber}`);
+
+    // Duplicate manual invoice number returns 409 Conflict instead of raw SQLite UNIQUE error
+    const dupManualRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-18',
+        invoiceNumber: createdNumber,
+        items: [{ description: 'Duplicate Test', quantityMilli: 1000, unitPricePaise: 100000 }],
+      },
+      adminToken
+    );
+    assert.equal(dupManualRes.status, 409);
+
+    // Revise an open invoice (creates Rev 1, updates GST/TDS/PDF, re-signs, preserves history)
+    const targetInvId = invAutoAdvance.data.invoice.id as number;
+    const rev1Res = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}`,
+      'PUT',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-17',
+        revisionReason: 'Added extended sprint scope',
+        digitallySign: true,
+        items: [{ description: 'Advisory & Sprint Scope', quantityMilli: 2000, unitPricePaise: 500000 }],
+      },
+      adminToken
+    );
+    assert.equal(rev1Res.status, 200);
+    assert.equal(rev1Res.data.invoice.revision_number, 1);
+    assert.equal(rev1Res.data.invoice.digitally_signed, 1);
+    assert.equal(rev1Res.data.invoice.last_revision_reason, 'Added extended sprint scope');
+
+    // Detail GET includes Rev 0 (Original) + Rev 1 and valid cryptographic verification
+    const detailRev1 = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(detailRev1.status, 200);
+    assert.equal(detailRev1.data.revisions.length, 2);
+    assert.equal(detailRev1.data.revisions[0].revision_number, 1);
+    assert.equal(detailRev1.data.revisions[1].revision_number, 0);
+    assert.equal(detailRev1.data.signatureVerification.valid, true);
+
+    // PDF includes Rev 1 label
+    const revPdfRes = await fetch(
+      `${srv.baseUrl}/businesses/${bizId}/invoices/${targetInvId}/pdf`,
+      { headers: { Authorization: `Bearer ${adminToken}` } }
+    );
+    assert.equal(revPdfRes.status, 200);
+    const revPdfBuf = Buffer.from(await revPdfRes.arrayBuffer());
+    assert.ok(extractPdfStreamText(revPdfBuf).includes('Rev 1'));
+
+    // Modifying again without digitallySign clears old signature and increments to Rev 2
+    const rev2Res = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}`,
+      'PUT',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-17',
+        revisionReason: 'Adjusted quantity',
+        digitallySign: false,
+        items: [{ description: 'Advisory & Sprint Scope', quantityMilli: 1500, unitPricePaise: 500000 }],
+      },
+      adminToken
+    );
+    assert.equal(rev2Res.status, 200);
+    assert.equal(rev2Res.data.invoice.revision_number, 2);
+    assert.equal(rev2Res.data.invoice.digitally_signed, 0);
+
+    // Partial payment guard: cannot revise below cash received
+    const partPayRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}/payments`,
+      'POST',
+      { paymentDate: '2026-08-19', amountPaise: 300000, paymentMode: 'NEFT' },
+      adminToken
+    );
+    assert.equal(partPayRes.status, 201);
+
+    const belowPaidRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}`,
+      'PUT',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-17',
+        revisionReason: 'Attempt below paid amount',
+        items: [{ description: 'Small fee', quantityMilli: 1000, unitPricePaise: 100000 }],
+      },
+      adminToken
+    );
+    assert.equal(belowPaidRes.status, 400);
+
+    // Cancelled invoice cannot be modified (409 Conflict)
+    const cancelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}/cancel`,
+      'PUT',
+      { reason: 'Cancel for test' },
+      adminToken
+    );
+    assert.equal(cancelRes.status, 200);
+
+    const cancelledModifyRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}`,
+      'PUT',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-17',
+        revisionReason: 'Should fail',
+        items: [{ description: 'Blocked edit', quantityMilli: 1000, unitPricePaise: 400000 }],
+      },
+      adminToken
+    );
+    assert.equal(cancelledModifyRes.status, 409);
+  } finally {
+    await srv.close();
+    if (prevDataDir !== undefined) process.env.DATA_DIR = prevDataDir;
+    else delete process.env.DATA_DIR;
+    resetMasterKeyCache();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });

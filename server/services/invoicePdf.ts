@@ -3,7 +3,6 @@ import QRCode from 'qrcode';
 import type { DatabaseSync } from 'node:sqlite';
 import { paiseToIndianWords } from '../../shared/amountInWords.js';
 import {
-  STATUTORY_DISCLAIMER,
   type InvoiceTemplateLayoutStyle,
 } from '../../shared/types.js';
 import { bpsToPercentString, formatInrPaise, paiseToDecimalString } from '../engine/money.js';
@@ -17,68 +16,101 @@ interface StylePalette {
   softBorder: string;
   headerBg: string;
   headerText: string;
+  headerBorder: string;
   tableHeaderBg: string;
   tableHeaderText: string;
   zebraBg: string;
   border: string;
+  cardHeaderFill: string;
   verticalGrid: boolean;
   fullFrame: boolean;
   minimalOpen: boolean;
+  inkSaver: boolean;
 }
 
 function getPalette(style: InvoiceTemplateLayoutStyle): StylePalette {
+  if (style === 'PRINTER_FRIENDLY') {
+    return {
+      style,
+      primary: '#111827',
+      secondary: '#4b5563',
+      softFill: '#ffffff',
+      softBorder: '#9ca3af',
+      headerBg: '#ffffff',
+      headerText: '#111827',
+      headerBorder: '#4b5563',
+      tableHeaderBg: '#ffffff',
+      tableHeaderText: '#111827',
+      zebraBg: '#ffffff',
+      border: '#6b7280',
+      cardHeaderFill: '#ffffff',
+      verticalGrid: false,
+      fullFrame: false,
+      minimalOpen: true,
+      inkSaver: true,
+    };
+  }
   if (style === 'CLASSIC_LEDGER') {
     return {
       style,
-      primary: '#0f172a',
-      secondary: '#334155',
+      primary: '#1e293b',
+      secondary: '#475569',
       softFill: '#f8fafc',
-      softBorder: '#334155',
-      headerBg: '#f1f5f9',
+      softBorder: '#cbd5e1',
+      headerBg: '#f8fafc',
       headerText: '#0f172a',
-      tableHeaderBg: '#e2e8f0',
+      headerBorder: '#64748b',
+      tableHeaderBg: '#f1f5f9',
       tableHeaderText: '#0f172a',
       zebraBg: '#ffffff',
-      border: '#475569',
+      border: '#64748b',
+      cardHeaderFill: '#f1f5f9',
       verticalGrid: true,
       fullFrame: true,
       minimalOpen: false,
+      inkSaver: false,
     };
   }
   if (style === 'MINIMAL_SLATE') {
     return {
       style,
       primary: '#0f766e',
-      secondary: '#115e59',
+      secondary: '#14b8a6',
       softFill: '#f0fdfa',
       softBorder: '#99f6e4',
       headerBg: '#f0fdfa',
       headerText: '#0f766e',
+      headerBorder: '#99f6e4',
       tableHeaderBg: '#f8fafc',
       tableHeaderText: '#0f172a',
       zebraBg: '#fafafa',
       border: '#cbd5e1',
+      cardHeaderFill: '#f8fafc',
       verticalGrid: false,
       fullFrame: false,
       minimalOpen: true,
+      inkSaver: false,
     };
   }
-  // EXECUTIVE_BAND
+  // EXECUTIVE_BAND (Light Paper Edition — zero dark filled banners)
   return {
     style: 'EXECUTIVE_BAND',
-    primary: '#1e3a8a',
-    secondary: '#4f46e5',
-    softFill: '#eef2ff',
-    softBorder: '#c7d2fe',
-    headerBg: '#1e3a8a',
-    headerText: '#ffffff',
-    tableHeaderBg: '#1e293b',
-    tableHeaderText: '#ffffff',
+    primary: '#1d4ed8',
+    secondary: '#60a5fa',
+    softFill: '#eff6ff',
+    softBorder: '#bfdbfe',
+    headerBg: '#eff6ff',
+    headerText: '#1e40af',
+    headerBorder: '#93c5fd',
+    tableHeaderBg: '#eff6ff',
+    tableHeaderText: '#1e3a8a',
     zebraBg: '#f8fafc',
     border: '#cbd5e1',
+    cardHeaderFill: '#f8fafc',
     verticalGrid: false,
     fullFrame: false,
     minimalOpen: false,
+    inkSaver: false,
   };
 }
 
@@ -106,15 +138,22 @@ function drawVectorQr(
   doc.restore();
 }
 
+export interface InvoicePdfOptions {
+  templateIdOverride?: number | null;
+  printerFriendly?: boolean;
+}
+
 export function generateInvoicePdfBuffer(
   db: DatabaseSync,
   businessId: number,
-  invoiceId: number
+  invoiceId: number,
+  options?: InvoicePdfOptions
 ): Promise<{ buffer: Buffer; invoiceNumber: string }> {
   const invoice = db
     .prepare(
       `SELECT i.*, b.name AS biz_name, b.legal_name AS biz_legal_name, b.address AS biz_address,
-              b.pan AS biz_pan, b.signatory_name AS biz_signatory_name, b.email AS biz_email, b.phone AS biz_phone,
+              b.pan AS biz_pan, b.signatory_name AS biz_signatory_name,
+              b.signature_image_data AS biz_signature_image_data, b.email AS biz_email, b.phone AS biz_phone,
               b.state_code AS biz_state_code, b.state_name AS biz_state_name,
               c.name AS client_name, c.billing_address AS client_address, c.email AS client_email,
               c.phone AS client_phone, c.pan AS client_pan, c.gstin AS client_gstin,
@@ -142,11 +181,12 @@ export function generateInvoicePdfBuffer(
     .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? AND business_id = ? ORDER BY id ASC')
     .all(invoiceId, businessId) as Record<string, any>[];
 
+  const requestedTemplateId = options?.templateIdOverride ?? invoice.template_id;
   const template =
-    (invoice.template_id
+    (requestedTemplateId
       ? (db
           .prepare('SELECT * FROM invoice_templates WHERE id = ? AND business_id = ?')
-          .get(invoice.template_id, businessId) as Record<string, any> | undefined)
+          .get(requestedTemplateId, businessId) as Record<string, any> | undefined)
       : undefined) ||
     (db
       .prepare(
@@ -164,7 +204,11 @@ export function generateInvoicePdfBuffer(
         )
         .get(businessId) as Record<string, any> | undefined);
 
-  const layoutStyle = (template?.layout_style || 'EXECUTIVE_BAND') as InvoiceTemplateLayoutStyle;
+  const layoutStyle = (
+    options?.printerFriendly
+      ? 'PRINTER_FRIENDLY'
+      : template?.layout_style || 'EXECUTIVE_BAND'
+  ) as InvoiceTemplateLayoutStyle;
   const palette = getPalette(layoutStyle);
 
   const showTax = template ? template.show_tax_section === 1 : true;
@@ -202,20 +246,25 @@ export function generateInvoicePdfBuffer(
     const invoiceHeading = showTax && taxDetails?.gst_enabled === 1 ? 'TAX INVOICE' : 'INVOICE';
 
     const drawPageChrome = () => {
-      if (palette.style === 'EXECUTIVE_BAND') {
-        doc.rect(0, 0, doc.page.width, 7).fill(palette.primary);
-        doc.rect(0, 7, doc.page.width, 2).fill(palette.secondary);
+      if (palette.inkSaver) {
+        doc.moveTo(left, 14).lineTo(rightEdge, 14).strokeColor('#d1d5db').lineWidth(0.75).stroke();
+      } else if (palette.style === 'EXECUTIVE_BAND') {
+        doc.rect(0, 0, doc.page.width, 3).fill('#93c5fd');
+        doc.rect(0, 3, doc.page.width, 1).fill('#bfdbfe');
       } else if (palette.style === 'MINIMAL_SLATE') {
-        doc.rect(0, 0, doc.page.width, 4).fill(palette.primary);
+        doc.rect(0, 0, doc.page.width, 3).fill('#99f6e4');
       } else {
-        doc.rect(0, 0, doc.page.width, 4).fill('#334155');
+        doc.rect(0, 0, doc.page.width, 2).fill('#94a3b8');
       }
     };
 
     drawPageChrome();
 
+    const revisionNum = Number(invoice.revision_number || 0);
+    const revSuffix = revisionNum > 0 ? ` (Rev ${revisionNum})` : '';
     const metaLines: Array<[string, string]> = [
       ['Invoice No:', String(invoice.invoice_number)],
+      ...(revisionNum > 0 ? ([['Revision:', `Rev ${revisionNum}`]] as Array<[string, string]>) : []),
       ['Invoice Date:', String(invoice.invoice_date)],
       ['Financial Year:', String(invoice.financial_year)],
       ...(invoice.due_date ? ([['Due Date:', String(invoice.due_date)]] as Array<[string, string]>) : []),
@@ -268,7 +317,7 @@ export function generateInvoicePdfBuffer(
     if (palette.style === 'CLASSIC_LEDGER') {
       // Classic Indian CA Statutory Boxed Ledger Header
       const bannerY = 22;
-      doc.rect(left, bannerY, pageWidth, 22).fillAndStroke('#f1f5f9', '#334155');
+      doc.rect(left, bannerY, pageWidth, 22).fillAndStroke(palette.headerBg, palette.border);
       doc
         .font('Helvetica-Bold')
         .fontSize(11.5)
@@ -371,8 +420,8 @@ export function generateInvoicePdfBuffer(
         sry += 13;
       }
       afterPartnerY = row2Y + row2H + 10;
-    } else if (palette.style === 'MINIMAL_SLATE') {
-      // Minimal Studio Slate Header (Open Typographic Layout)
+    } else if (palette.style === 'MINIMAL_SLATE' || palette.style === 'PRINTER_FRIENDLY') {
+      // Open Clean Minimal / Printer-Friendly Layout
       const headerY = 24;
       doc.font('Helvetica-Bold').fontSize(17).fillColor('#0f172a').text(bizDisplay, left, headerY, {
         width: 315,
@@ -398,7 +447,7 @@ export function generateInvoicePdfBuffer(
         .font('Helvetica-Bold')
         .fontSize(10.5)
         .fillColor('#0f172a')
-        .text(`# ${invoice.invoice_number}`, rightEdge - 190, headerY + 24, {
+        .text(`# ${invoice.invoice_number}${revSuffix}`, rightEdge - 190, headerY + 24, {
           width: 190,
           align: 'right',
         });
@@ -519,12 +568,18 @@ export function generateInvoicePdfBuffer(
       const metaW = 202;
       const metaX = rightEdge - metaW;
       const metaBoxH = 32 + metaLines.length * 13.5 + 6;
-      doc.roundedRect(metaX, headerY, metaW, metaBoxH, 4).fillAndStroke('#f8fafc', '#cbd5e1');
-      doc.rect(metaX, headerY, metaW, 25).fill(palette.primary);
+      doc.roundedRect(metaX, headerY, metaW, metaBoxH, 4).fillAndStroke('#ffffff', palette.headerBorder);
+      doc.rect(metaX + 0.5, headerY + 0.5, metaW - 1, 24).fill(palette.headerBg);
+      doc
+        .moveTo(metaX, headerY + 25)
+        .lineTo(metaX + metaW, headerY + 25)
+        .strokeColor(palette.headerBorder)
+        .lineWidth(0.75)
+        .stroke();
       doc
         .font('Helvetica-Bold')
         .fontSize(12)
-        .fillColor('#ffffff')
+        .fillColor(palette.headerText)
         .text(invoiceHeading, metaX + 10, headerY + 6.5, { width: metaW - 20, align: 'right' });
 
       let my = headerY + 32;
@@ -548,8 +603,16 @@ export function generateInvoicePdfBuffer(
       const cardH = Math.max(billMinH, supplyMinH);
 
       // Left Card: BILL TO
-      doc.roundedRect(left, partnerY, cardW, cardH, 4).fillAndStroke('#ffffff', '#cbd5e1');
-      doc.rect(left, partnerY, cardW, 18).fill('#f1f5f9');
+      doc.roundedRect(left, partnerY, cardW, cardH, 4).fillAndStroke('#ffffff', palette.border);
+      if (!palette.inkSaver) {
+        doc.rect(left + 0.5, partnerY + 0.5, cardW - 1, 18).fill(palette.cardHeaderFill);
+      }
+      doc
+        .moveTo(left, partnerY + 18)
+        .lineTo(left + cardW, partnerY + 18)
+        .strokeColor('#e2e8f0')
+        .lineWidth(0.5)
+        .stroke();
       doc
         .font('Helvetica-Bold')
         .fontSize(7.8)
@@ -588,8 +651,16 @@ export function generateInvoicePdfBuffer(
         );
 
       // Right Card: SUPPLY & COMPLIANCE DETAILS
-      doc.roundedRect(rightCardX, partnerY, cardW, cardH, 4).fillAndStroke('#ffffff', '#cbd5e1');
-      doc.rect(rightCardX, partnerY, cardW, 18).fill('#f1f5f9');
+      doc.roundedRect(rightCardX, partnerY, cardW, cardH, 4).fillAndStroke('#ffffff', palette.border);
+      if (!palette.inkSaver) {
+        doc.rect(rightCardX + 0.5, partnerY + 0.5, cardW - 1, 18).fill(palette.cardHeaderFill);
+      }
+      doc
+        .moveTo(rightCardX, partnerY + 18)
+        .lineTo(rightCardX + cardW, partnerY + 18)
+        .strokeColor('#e2e8f0')
+        .lineWidth(0.5)
+        .stroke();
       doc
         .font('Helvetica-Bold')
         .fontSize(7.8)
@@ -638,13 +709,15 @@ export function generateInvoicePdfBuffer(
 
     const drawTableHeader = (y: number) => {
       if (palette.minimalOpen) {
-        doc.rect(left, y, pageWidth, 21).fill(palette.tableHeaderBg);
-        doc.moveTo(left, y).lineTo(rightEdge, y).strokeColor(palette.primary).lineWidth(1.5).stroke();
+        if (!palette.inkSaver) {
+          doc.rect(left, y, pageWidth, 21).fill(palette.tableHeaderBg);
+        }
+        doc.moveTo(left, y).lineTo(rightEdge, y).strokeColor(palette.headerBorder).lineWidth(1.25).stroke();
         doc.moveTo(left, y + 21).lineTo(rightEdge, y + 21).strokeColor('#94a3b8').lineWidth(0.75).stroke();
       } else if (palette.fullFrame) {
         doc.rect(left, y, pageWidth, 21).fillAndStroke(palette.tableHeaderBg, palette.border);
       } else {
-        doc.rect(left, y, pageWidth, 21).fill(palette.tableHeaderBg);
+        doc.rect(left, y, pageWidth, 21).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
       }
       doc.font('Helvetica-Bold').fontSize(7.8).fillColor(palette.tableHeaderText);
       for (const col of cols) {
@@ -685,7 +758,7 @@ export function generateInvoicePdfBuffer(
         tableY = drawTableHeader(24);
       }
 
-      if (index % 2 === 1 && !palette.verticalGrid) {
+      if (index % 2 === 1 && !palette.verticalGrid && !palette.inkSaver) {
         doc.rect(left, tableY, pageWidth, rowHeight).fill(palette.zebraBg);
       }
 
@@ -776,7 +849,9 @@ export function generateInvoicePdfBuffer(
         cursorY = 24;
       }
 
-      if (palette.fullFrame) {
+      if (palette.inkSaver) {
+        doc.roundedRect(left, cursorY, pageWidth, boxH, 3).fillAndStroke('#ffffff', palette.border);
+      } else if (palette.fullFrame) {
         doc.rect(left, cursorY, pageWidth, boxH).fillAndStroke('#f8fafc', palette.border);
       } else {
         doc.roundedRect(left, cursorY, pageWidth, boxH, 3).fillAndStroke(palette.softFill, palette.softBorder);
@@ -810,133 +885,17 @@ export function generateInvoicePdfBuffer(
     // =========================================================================
     // LOWER GRID: Left (Bank + Vector QR) | Right (Totals + Authorised Signatory)
     // =========================================================================
-    if (cursorY > 545) {
+    if (cursorY > 480) {
       doc.addPage();
       drawPageChrome();
       cursorY = 24;
     }
 
-    const leftPaneW = 266;
-    const rightPaneX = left + leftPaneW + 11;
-    const rightPaneW = pageWidth - leftPaneW - 11;
+    const leftPaneW = 246;
+    const rightPaneX = left + leftPaneW + 12;
+    const rightPaneW = pageWidth - leftPaneW - 12;
 
-    if ((showBank && bankAccount) || showQr) {
-      const qrBoxSize = 72;
-      const hasBankInfo = Boolean(showBank && bankAccount);
-      const bankTextW = showQr ? leftPaneW - qrBoxSize - 26 : leftPaneW - 20;
-      const bankCardH = 148;
-
-      if (palette.fullFrame) {
-        doc.rect(left, cursorY, leftPaneW, bankCardH).fillAndStroke('#ffffff', palette.border);
-      } else {
-        doc.roundedRect(left, cursorY, leftPaneW, bankCardH, 4).fillAndStroke('#ffffff', '#cbd5e1');
-      }
-      doc.rect(left, cursorY, leftPaneW, 18).fill('#f1f5f9');
-      doc
-        .font('Helvetica-Bold')
-        .fontSize(7.8)
-        .fillColor('#334155')
-        .text(
-          hasBankInfo && showQr
-            ? 'BANK REMITTANCE & SCAN QR'
-            : hasBankInfo
-              ? 'BANK & PAYMENT DETAILS'
-              : 'INVOICE VERIFICATION QR',
-          left + 10,
-          cursorY + 5
-        );
-
-      if (hasBankInfo && bankAccount) {
-        let by = cursorY + 25;
-        doc.font('Helvetica-Bold').fontSize(8.2).fillColor('#0f172a').text(bankAccount.bank_name, left + 10, by, {
-          width: bankTextW,
-        });
-        by = doc.y + 2;
-        doc.font('Helvetica').fontSize(7.7).fillColor('#334155');
-        doc.text(`Holder: ${bankAccount.account_holder}`, left + 10, by, { width: bankTextW });
-        by = doc.y + 2;
-        doc.text(`A/C: ${decryptedAccountNumber}`, left + 10, by, { width: bankTextW });
-        by = doc.y + 2;
-        doc.text(`IFSC: ${bankAccount.ifsc}`, left + 10, by, { width: bankTextW });
-        by = doc.y + 2;
-        if (bankAccount.branch) {
-          doc.text(`Branch: ${bankAccount.branch}`, left + 10, by, { width: bankTextW });
-          by = doc.y + 2;
-        }
-        if (bankAccount.swift_bic) {
-          doc.text(`SWIFT: ${bankAccount.swift_bic}`, left + 10, by, { width: bankTextW });
-          by = doc.y + 2;
-        }
-        if (showUpi && bankAccount.upi_id) {
-          doc
-            .font('Helvetica-Bold')
-            .fillColor(palette.primary)
-            .text(`UPI: ${bankAccount.upi_id}`, left + 10, by, { width: bankTextW });
-          doc.font('Helvetica').fillColor('#475569');
-          by = doc.y + 2;
-        }
-        if (bankAccount.payment_instructions && by < cursorY + bankCardH - 18) {
-          doc.fontSize(7.2).fillColor('#64748b').text(bankAccount.payment_instructions, left + 10, by + 2, {
-            width: bankTextW,
-            height: cursorY + bankCardH - by - 6,
-            ellipsis: true,
-          });
-        }
-      } else if (showQr) {
-        doc
-          .font('Helvetica')
-          .fontSize(7.8)
-          .fillColor('#475569')
-          .text(
-            `Scan the QR code to verify invoice ${invoice.invoice_number} details offline.`,
-            left + 10,
-            cursorY + 32,
-            { width: leftPaneW - qrBoxSize - 30 }
-          );
-      }
-
-      if (showQr) {
-        const qrX = hasBankInfo ? left + leftPaneW - qrBoxSize - 10 : left + leftPaneW - qrBoxSize - 14;
-        const qrY = cursorY + 26;
-        const payPaise =
-          invoice.remaining_balance_paise > 0
-            ? invoice.remaining_balance_paise
-            : invoice.net_payable_paise;
-        const hasUpiQr = Boolean(showUpi && bankAccount?.upi_id && payPaise > 0);
-        const qrPayload = hasUpiQr
-          ? `upi://pay?pa=${encodeURIComponent(bankAccount!.upi_id)}&pn=${encodeURIComponent(bizDisplay)}&am=${paiseToDecimalString(payPaise)}&cu=INR&tn=${encodeURIComponent(`Inv ${invoice.invoice_number}`)}`
-          : `BHARATLEDGER|INV:${invoice.invoice_number}|DT:${invoice.invoice_date}|NET:${paiseToDecimalString(invoice.net_payable_paise)}|GSTIN:${taxDetails?.gstin || 'NA'}|PAN:${invoice.biz_pan || 'NA'}`;
-
-        drawVectorQr(doc, qrPayload, qrX, qrY, qrBoxSize);
-        doc
-          .roundedRect(qrX - 3, qrY - 3, qrBoxSize + 6, qrBoxSize + 6, 2)
-          .strokeColor('#cbd5e1')
-          .lineWidth(0.75)
-          .stroke();
-
-        doc
-          .font('Helvetica-Bold')
-          .fontSize(6.5)
-          .fillColor('#1e293b')
-          .text(
-            hasUpiQr ? 'SCAN TO PAY VIA UPI' : 'INVOICE QR VERIFY',
-            qrX - 5,
-            qrY + qrBoxSize + 6,
-            { width: qrBoxSize + 10, align: 'center' }
-          );
-        if (hasUpiQr) {
-          doc
-            .font('Helvetica')
-            .fontSize(6.5)
-            .fillColor('#475569')
-            .text(formatInrPaise(payPaise), qrX - 5, qrY + qrBoxSize + 15, {
-              width: qrBoxSize + 10,
-              align: 'center',
-            });
-        }
-      }
-    }
-
+    // 1) Pre-build Totals Summary rows to compute exact Row 1 height
     const totalsRows: Array<{ label: string; val: string; bold?: boolean; color?: string; highlight?: boolean }> = [
       { label: 'Taxable Amount', val: formatInrPaise(invoice.taxable_value_paise) },
     ];
@@ -992,32 +951,252 @@ export function generateInvoicePdfBuffer(
       bold: true,
     });
 
-    const totalsBoxH = 12 + totalsRows.length * 16 + 6;
-    if (palette.fullFrame) {
-      doc.rect(rightPaneX, cursorY, rightPaneW, totalsBoxH).fillAndStroke('#ffffff', palette.border);
-    } else {
-      doc.roundedRect(rightPaneX, cursorY, rightPaneW, totalsBoxH, 4).fillAndStroke('#ffffff', '#cbd5e1');
+    const totalsBoxH = 12 + totalsRows.length * 16 + 8;
+    const hasBankBox = Boolean((showBank && bankAccount) || showQr);
+    const bankMinH = hasBankBox ? 148 : 0;
+    const row1H = Math.max(bankMinH, totalsBoxH);
+
+    if (cursorY + row1H + 20 > 775) {
+      doc.addPage();
+      drawPageChrome();
+      cursorY = 24;
     }
 
-    let sy = cursorY + 8;
+    const row1Y = cursorY;
+
+    // 2) Render Left Box of Row 1 (Bank + Vector QR), matching row1H
+    if (hasBankBox) {
+      const qrBoxSize = 72;
+      const hasBankInfo = Boolean(showBank && bankAccount);
+      const bankTextW = showQr ? leftPaneW - qrBoxSize - 26 : leftPaneW - 20;
+
+      if (palette.fullFrame) {
+        doc.rect(left, row1Y, leftPaneW, row1H).fillAndStroke('#ffffff', palette.border);
+      } else {
+        doc.roundedRect(left, row1Y, leftPaneW, row1H, 4).fillAndStroke('#ffffff', palette.border);
+      }
+      if (!palette.inkSaver) {
+        doc.rect(left + 0.5, row1Y + 0.5, leftPaneW - 1, 18).fill(palette.cardHeaderFill);
+      }
+      doc
+        .moveTo(left, row1Y + 18)
+        .lineTo(left + leftPaneW, row1Y + 18)
+        .strokeColor('#e2e8f0')
+        .lineWidth(0.5)
+        .stroke();
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(7.8)
+        .fillColor('#334155')
+        .text(
+          hasBankInfo && showQr
+            ? 'BANK REMITTANCE & SCAN QR'
+            : hasBankInfo
+              ? 'BANK & PAYMENT DETAILS'
+              : 'INVOICE VERIFICATION QR',
+          left + 10,
+          row1Y + 5
+        );
+
+      if (hasBankInfo && bankAccount) {
+        let by = row1Y + 25;
+        doc.font('Helvetica-Bold').fontSize(8.2).fillColor('#0f172a').text(bankAccount.bank_name, left + 10, by, {
+          width: bankTextW,
+        });
+        by = doc.y + 2;
+        doc.font('Helvetica').fontSize(7.7).fillColor('#334155');
+        doc.text(`Holder: ${bankAccount.account_holder}`, left + 10, by, { width: bankTextW });
+        by = doc.y + 2;
+        doc.text(`A/C: ${decryptedAccountNumber}`, left + 10, by, { width: bankTextW });
+        by = doc.y + 2;
+        doc.text(`IFSC: ${bankAccount.ifsc}`, left + 10, by, { width: bankTextW });
+        by = doc.y + 2;
+        if (bankAccount.branch) {
+          doc.text(`Branch: ${bankAccount.branch}`, left + 10, by, { width: bankTextW });
+          by = doc.y + 2;
+        }
+        if (bankAccount.swift_bic) {
+          doc.text(`SWIFT: ${bankAccount.swift_bic}`, left + 10, by, { width: bankTextW });
+          by = doc.y + 2;
+        }
+        if (showUpi && bankAccount.upi_id) {
+          doc
+            .font('Helvetica-Bold')
+            .fillColor(palette.primary)
+            .text(`UPI: ${bankAccount.upi_id}`, left + 10, by, { width: bankTextW });
+          doc.font('Helvetica').fillColor('#475569');
+          by = doc.y + 2;
+        }
+        if (bankAccount.payment_instructions && by < row1Y + row1H - 18) {
+          doc.fontSize(7.2).fillColor('#64748b').text(bankAccount.payment_instructions, left + 10, by + 2, {
+            width: bankTextW,
+            height: row1Y + row1H - by - 6,
+            ellipsis: true,
+          });
+        }
+      } else if (showQr) {
+        doc
+          .font('Helvetica')
+          .fontSize(7.8)
+          .fillColor('#475569')
+          .text(
+            `Scan the QR code to verify invoice ${invoice.invoice_number} details offline.`,
+            left + 10,
+            row1Y + 32,
+            { width: leftPaneW - qrBoxSize - 30 }
+          );
+      }
+
+      if (showQr) {
+        const qrX = hasBankInfo ? left + leftPaneW - qrBoxSize - 10 : left + leftPaneW - qrBoxSize - 14;
+        const qrY = row1Y + 26;
+        const payPaise =
+          invoice.remaining_balance_paise > 0
+            ? invoice.remaining_balance_paise
+            : invoice.net_payable_paise;
+        const hasUpiQr = Boolean(showUpi && bankAccount?.upi_id && payPaise > 0);
+        const sigSuffix =
+          invoice.digitally_signed === 1 && invoice.signature_digest
+            ? `|SIG:${String(invoice.signature_digest).slice(0, 8)}`
+            : '';
+        const qrPayload = hasUpiQr
+          ? `upi://pay?pa=${encodeURIComponent(bankAccount!.upi_id)}&pn=${encodeURIComponent(bizDisplay)}&am=${paiseToDecimalString(payPaise)}&cu=INR&tn=${encodeURIComponent(`Inv ${invoice.invoice_number}`)}`
+          : `LEKHYRA|INV:${invoice.invoice_number}|DT:${invoice.invoice_date}|NET:${paiseToDecimalString(invoice.net_payable_paise)}|GSTIN:${taxDetails?.gstin || 'NA'}|PAN:${invoice.biz_pan || 'NA'}${sigSuffix}`;
+
+        drawVectorQr(doc, qrPayload, qrX, qrY, qrBoxSize);
+        doc
+          .roundedRect(qrX - 3, qrY - 3, qrBoxSize + 6, qrBoxSize + 6, 2)
+          .strokeColor('#cbd5e1')
+          .lineWidth(0.75)
+          .stroke();
+
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(6.5)
+          .fillColor('#1e293b')
+          .text(
+            hasUpiQr ? 'SCAN TO PAY VIA UPI' : 'INVOICE QR VERIFY',
+            qrX - 5,
+            qrY + qrBoxSize + 6,
+            { width: qrBoxSize + 10, align: 'center' }
+          );
+        if (hasUpiQr) {
+          doc
+            .font('Helvetica')
+            .fontSize(6.5)
+            .fillColor('#475569')
+            .text(formatInrPaise(payPaise), qrX - 5, qrY + qrBoxSize + 15, {
+              width: qrBoxSize + 10,
+              align: 'center',
+            });
+        }
+      }
+    }
+
+    // 3) Render Right Box of Row 1 (Totals Summary), matched to exact same height row1H
+    const totalsBoxX = hasBankBox ? rightPaneX : left;
+    const totalsBoxW = hasBankBox ? rightPaneW : pageWidth;
+    if (palette.fullFrame) {
+      doc.rect(totalsBoxX, row1Y, totalsBoxW, row1H).fillAndStroke('#ffffff', palette.border);
+    } else {
+      doc.roundedRect(totalsBoxX, row1Y, totalsBoxW, row1H, 4).fillAndStroke('#ffffff', '#cbd5e1');
+    }
+
+    const innerTotalsPad = Math.max(10, Math.floor((row1H - totalsRows.length * 16) / 2));
+    let sy = row1Y + innerTotalsPad;
     for (const row of totalsRows) {
-      if (row.highlight) {
-        doc.rect(rightPaneX + 1, sy - 3, rightPaneW - 2, 18).fill(palette.softFill);
+      if (row.highlight && !palette.inkSaver) {
+        doc.rect(totalsBoxX + 1, sy - 3, totalsBoxW - 2, 18).fill(palette.softFill);
+      } else if (row.highlight && palette.inkSaver) {
+        doc
+          .moveTo(totalsBoxX + 6, sy - 3)
+          .lineTo(totalsBoxX + totalsBoxW - 6, sy - 3)
+          .strokeColor('#6b7280')
+          .lineWidth(0.6)
+          .stroke();
       }
       doc
         .font(row.bold ? 'Helvetica-Bold' : 'Helvetica')
         .fontSize(row.highlight ? 9.2 : 8.3)
         .fillColor(row.color || '#0f172a');
-      doc.text(row.label, rightPaneX + 10, sy, { width: 130, align: 'left' });
-      doc.text(row.val, rightPaneX + 135, sy, { width: rightPaneW - 145, align: 'right' });
+      doc.text(row.label, totalsBoxX + 10, sy, { width: 135, align: 'left' });
+      doc.text(row.val, totalsBoxX + 145, sy, { width: totalsBoxW - 155, align: 'right' });
       sy += 16;
     }
 
-    let rightEndY = cursorY + totalsBoxH;
+    // =========================================================================
+    // ROW 2: Left (Unboxed Hanging-Indent Payment Terms) | Right (Signature Box)
+    // Both columns start at exact same row2Y and share equal height row2H
+    // =========================================================================
+    const rawTerms = [template?.footer_notes?.trim(), invoice.notes?.trim()]
+      .filter(Boolean)
+      .join('\n');
+    const bulletLines = rawTerms
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*(?:\d+\.|[•*-])\s*/, '').trim())
+      .filter(Boolean);
+
+    const hasTerms = bulletLines.length > 0;
+    const termsColW = showSignature ? leftPaneW : pageWidth;
+    const bulletTextOffset = 10;
+    const bulletTextW = termsColW - bulletTextOffset - 2;
+
+    let measuredTermsH = 0;
+    if (hasTerms) {
+      doc.font('Helvetica').fontSize(6.8);
+      measuredTermsH = 18; // title + divider spacing
+      for (const b of bulletLines) {
+        measuredTermsH += doc.heightOfString(b, { width: bulletTextW, lineGap: 1.5 }) + 3.5;
+      }
+      measuredTermsH += 4;
+    }
+
+    const sigMinH = showSignature ? 122 : 0;
+    const row2H = Math.max(sigMinH, measuredTermsH);
+    let row2Y = row1Y + row1H + 12;
+
+    if ((hasTerms || showSignature) && row2Y + row2H + 26 > 775) {
+      doc.addPage();
+      drawPageChrome();
+      row2Y = 24;
+    }
+
+    if (hasTerms) {
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(7.4)
+        .fillColor('#334155')
+        .text('PAYMENT TERMS & CONDITIONS', left, row2Y + 2, { width: termsColW });
+      doc
+        .moveTo(left, row2Y + 13)
+        .lineTo(left + termsColW - 4, row2Y + 13)
+        .strokeColor('#e2e8f0')
+        .lineWidth(0.5)
+        .stroke();
+
+      let ty = row2Y + 18;
+      for (const bullet of bulletLines) {
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(6.8)
+          .fillColor('#64748b')
+          .text('•', left + 1, ty, { width: 8 });
+        doc
+          .font('Helvetica')
+          .fontSize(6.8)
+          .fillColor('#475569')
+          .text(bullet, left + bulletTextOffset, ty, {
+            width: bulletTextW,
+            lineGap: 1.5,
+            align: 'left',
+          });
+        ty = doc.y + 3.5;
+      }
+    }
 
     if (showSignature) {
-      const sigY = rightEndY + 10;
-      const sigH = 72;
+      const sigY = row2Y;
+      const sigH = row2H;
       if (palette.fullFrame) {
         doc.rect(rightPaneX, sigY, rightPaneW, sigH).fillAndStroke('#ffffff', palette.border);
       } else {
@@ -1032,51 +1211,114 @@ export function generateInvoicePdfBuffer(
           align: 'right',
         });
 
-      const lineY = sigY + 45;
+      const rawSigImg = invoice.biz_signature_image_data
+        ? String(invoice.biz_signature_image_data).trim()
+        : '';
+      const imgMatch = rawSigImg.match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/i);
+      if (imgMatch) {
+        try {
+          const imgBuf = Buffer.from(imgMatch[2].replace(/\s+/g, ''), 'base64');
+          doc.image(imgBuf, rightPaneX + 10, sigY + 22, {
+            fit: [108, Math.max(60, sigH - 60)],
+            valign: 'center',
+          });
+        } catch {
+          // Ignore malformed uploaded signature image cleanly
+        }
+      }
+
+      if (invoice.digitally_signed === 1) {
+        const sealW = 136;
+        const sealX = rightPaneX + rightPaneW - sealW - 10;
+        const sealY = sigY + 22;
+        const sealFill = palette.inkSaver ? '#ffffff' : '#ecfdf5';
+        const sealBorder = palette.inkSaver ? '#4b5563' : '#10b981';
+        const sealTitleColor = palette.inkSaver ? '#111827' : '#047857';
+        const sealBodyColor = palette.inkSaver ? '#374151' : '#065f46';
+        doc.roundedRect(sealX, sealY, sealW, 56, 3).fillAndStroke(sealFill, sealBorder);
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(6.4)
+          .fillColor(sealTitleColor)
+          .text('DIGITALLY SIGNED BY TENANT', sealX + 6, sealY + 5, { width: sealW - 12 });
+        doc
+          .font('Helvetica')
+          .fontSize(6.1)
+          .fillColor(sealBodyColor)
+          .text(`Tenant: ${invoice.signed_by || bizDisplay}`, sealX + 6, sealY + 15, {
+            width: sealW - 12,
+            ellipsis: true,
+          })
+          .text(
+            `At: ${String(invoice.signed_at || '').slice(0, 19).replace('T', ' ')}Z`,
+            sealX + 6,
+            sealY + 24,
+            { width: sealW - 12 }
+          )
+          .text(
+            `Key: ${String(invoice.signer_fingerprint || '').slice(0, 16)}`,
+            sealX + 6,
+            sealY + 33,
+            { width: sealW - 12 }
+          )
+          .text(
+            `Ed25519 · ${String(invoice.signature_digest || '').slice(0, 12)}`,
+            sealX + 6,
+            sealY + 42,
+            { width: sealW - 12 }
+          );
+      }
+
+      const lineY = sigY + sigH - 30;
       doc
-        .moveTo(rightPaneX + 65, lineY)
-        .lineTo(rightPaneX + rightPaneW - 12, lineY)
+        .moveTo(rightPaneX + 114, lineY)
+        .lineTo(rightPaneX + rightPaneW - 10, lineY)
         .strokeColor('#94a3b8')
         .lineWidth(0.75)
         .stroke();
+
+      doc
+        .font('Helvetica')
+        .fontSize(6.4)
+        .fillColor('#94a3b8')
+        .text('Company Stamp / Seal', rightPaneX + 10, sigY + sigH - 16, {
+          width: 96,
+          align: 'left',
+        });
 
       const customSig = invoice.biz_signatory_name ? String(invoice.biz_signatory_name).trim() : '';
       doc
         .font('Helvetica-Bold')
         .fontSize(8.2)
         .fillColor('#0f172a')
-        .text(customSig || 'Authorised Signatory', rightPaneX + 10, lineY + 4, {
-          width: rightPaneW - 20,
+        .text(customSig || 'Authorised Signatory', rightPaneX + 108, lineY + 4, {
+          width: rightPaneW - 118,
           align: 'right',
         });
-      if (customSig) {
+      if (invoice.digitally_signed === 1) {
+        doc
+          .font('Helvetica')
+          .fontSize(6.1)
+          .fillColor(palette.inkSaver ? '#374151' : '#047857')
+          .text('Digitally signed — no physical signature required', rightPaneX + 108, lineY + 15, {
+            width: rightPaneW - 118,
+            align: 'right',
+          });
+      } else if (customSig) {
         doc
           .font('Helvetica')
           .fontSize(7.2)
           .fillColor('#64748b')
-          .text('Authorised Signatory', rightPaneX + 10, lineY + 15, {
-            width: rightPaneW - 20,
+          .text('Authorised Signatory', rightPaneX + 108, lineY + 15, {
+            width: rightPaneW - 118,
             align: 'right',
           });
       }
-      rightEndY = sigY + sigH;
     }
 
-    // =========================================================================
-    // FOOTER NOTES & DISCLAIMER
-    // =========================================================================
-    const leftEndY = (showBank && bankAccount) || showQr ? cursorY + 148 : cursorY;
-    const footerStartY = Math.max(leftEndY, rightEndY) + 14;
-
-    if (template?.footer_notes) {
-      doc
-        .font('Helvetica')
-        .fontSize(8)
-        .fillColor('#475569')
-        .text(template.footer_notes, left, footerStartY, { width: pageWidth });
-    }
-
-    const discY = Math.max(doc.y + 8, 782);
+    const blockBottomY =
+      hasTerms || showSignature ? row2Y + row2H : row1Y + row1H;
+    const discY = Math.max(blockBottomY + 10, 782);
     doc
       .moveTo(left, discY - 5)
       .lineTo(rightEdge, discY - 5)
@@ -1087,7 +1329,14 @@ export function generateInvoicePdfBuffer(
       .font('Helvetica-Oblique')
       .fontSize(7.2)
       .fillColor('#64748b')
-      .text(STATUTORY_DISCLAIMER, left, discY, { width: pageWidth, align: 'center' });
+      .text(
+        invoice.digitally_signed === 1
+          ? 'This invoice is digitally signed by the authorized tenant entity; no physical signature is required.'
+          : 'This is a computer-generated invoice.',
+        left,
+        discY,
+        { width: pageWidth, align: 'center' }
+      );
 
     doc.end();
   });

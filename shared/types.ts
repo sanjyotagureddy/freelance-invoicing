@@ -30,6 +30,8 @@ export interface Business {
   address: string;
   pan: string | null;
   signatory_name: string | null;
+  signature_image_data?: string | null;
+  signing_key_fingerprint?: string | null;
   email: string | null;
   phone: string | null;
   base_currency: string;
@@ -175,7 +177,11 @@ export interface ServiceItem {
   updated_at: string;
 }
 
-export type InvoiceTemplateLayoutStyle = 'EXECUTIVE_BAND' | 'CLASSIC_LEDGER' | 'MINIMAL_SLATE';
+export type InvoiceTemplateLayoutStyle =
+  | 'EXECUTIVE_BAND'
+  | 'CLASSIC_LEDGER'
+  | 'MINIMAL_SLATE'
+  | 'PRINTER_FRIENDLY';
 
 export interface InvoiceTemplate {
   id: number;
@@ -246,6 +252,7 @@ export interface UserDTO {
   fullName: string;
   role: UserRole;
   isActive: boolean;
+  mustChangePassword: boolean;
   createdAt: string;
   lastLoginAt: string | null;
 }
@@ -340,5 +347,21 @@ export interface DashboardStatsDTO {
   }>;
 }
 
+export interface InvoiceSignatureVerificationDTO {
+  signed: boolean;
+  valid: boolean;
+  reason?: string;
+  signedAt: string | null;
+  signedBy: string | null;
+  signerFingerprint: string | null;
+  digest: string | null;
+}
+
+export const APP_NAME = 'Lekhyra';
+export const APP_TAGLINE = 'Indian GST, TDS & Banking Invoicing Suite';
+export const APP_AUTHOR = 'Sanjyot Agureddy';
+export const APP_AUTHOR_GITHUB_HANDLE = 'sanjyotagureddy';
+export const APP_AUTHOR_GITHUB_URL = 'https://github.com/sanjyotagureddy';
+
 export const STATUTORY_DISCLAIMER =
-  'Notice: Tax figures (GST, TDS, place-of-supply, and threshold assessments) are computed from your configured business rules for invoicing and internal reconciliation only. Calculations alone do not establish statutory compliance; verify filings with a qualified tax professional.';
+  'Notice: Lekhyra is NOT accredited or approved by GSTN, CBIC, CBDT, ICAI, or any statutory tax authority. All GST, TDS & invoice outputs are for internal bookkeeping only — consult a Chartered Accountant (CA) or qualified tax/legal authority before filing.';

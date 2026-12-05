@@ -4,7 +4,27 @@ import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_SQL } from './schema.js';
 import { findStateByCode } from '../../shared/indianStates.js';
 import type { DataPathsDTO } from '../../shared/types.js';
-import { getMasterKeyPath, hashPassword } from '../utils/crypto.js';
+import { getMasterKeyPath } from '../utils/crypto.js';
+
+export const DEFAULT_PAYMENT_TERMS_EXECUTIVE = [
+  '1. Payment is due on or before the due date via NEFT/RTGS/IMPS/UPI referencing the Invoice Number.',
+  '2. Delayed payments beyond the due date may attract interest as mutually agreed.',
+  '3. Where TDS applies, remit tax within statutory timelines and share Form 16A / TRACES credit.',
+  '4. Report billing discrepancies within 7 business days. Subject to supplier local jurisdiction.',
+].join('\n');
+
+export const DEFAULT_PAYMENT_TERMS_CLASSIC = [
+  'Certified that the particulars given above are true and correct.',
+  '1. Payment is due on or before the due date via bank transfer referencing this Invoice Number.',
+  '2. Where TDS applies, please remit within statutory timelines and share Form 16A credit.',
+  '3. Subject to jurisdiction of the supplier registered office.',
+].join('\n');
+
+export const DEFAULT_PAYMENT_TERMS_MINIMAL = [
+  '1. Payment due on or before the invoice due date referencing the Invoice Number.',
+  '2. Please furnish Form 16A certificate if TDS has been deducted.',
+  '3. Billing queries must be raised within 7 business days of receipt.',
+].join('\n');
 
 export function getDataPaths(dbPath?: string): DataPathsDTO {
   const dataDir = process.env.DATA_DIR || path.resolve(process.cwd(), '.data');
@@ -36,6 +56,18 @@ function runMigrations(db: DatabaseSync): void {
   if (!colNames.has('signatory_name')) {
     db.exec('ALTER TABLE businesses ADD COLUMN signatory_name TEXT');
   }
+  if (!colNames.has('signature_image_data')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN signature_image_data TEXT');
+  }
+  if (!colNames.has('signing_public_key_pem')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN signing_public_key_pem TEXT');
+  }
+  if (!colNames.has('signing_private_key_encrypted')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN signing_private_key_encrypted TEXT');
+  }
+  if (!colNames.has('signing_key_fingerprint')) {
+    db.exec('ALTER TABLE businesses ADD COLUMN signing_key_fingerprint TEXT');
+  }
 
   const tmplCols = db.prepare('PRAGMA table_info(invoice_templates)').all() as Array<{ name: string }>;
   const tmplColNames = new Set(tmplCols.map((c) => c.name));
@@ -54,7 +86,55 @@ function runMigrations(db: DatabaseSync): void {
     );
   }
 
-  // Upgrade existing businesses that only have 1 template so they get all 3 curated templates
+  // Rebuild invoice_templates if its CHECK constraint lacks PRINTER_FRIENDLY
+  const tmplTableDef = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='invoice_templates'")
+    .get() as { sql: string } | undefined;
+  if (tmplTableDef && !tmplTableDef.sql.includes('PRINTER_FRIENDLY')) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE invoice_templates_mig (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          business_id INTEGER NOT NULL,
+          name TEXT NOT NULL,
+          layout_style TEXT NOT NULL DEFAULT 'EXECUTIVE_BAND' CHECK (layout_style IN ('EXECUTIVE_BAND', 'CLASSIC_LEDGER', 'MINIMAL_SLATE', 'PRINTER_FRIENDLY')),
+          show_tax_section INTEGER NOT NULL DEFAULT 1 CHECK (show_tax_section IN (0, 1)),
+          show_bank_section INTEGER NOT NULL DEFAULT 1 CHECK (show_bank_section IN (0, 1)),
+          show_upi INTEGER NOT NULL DEFAULT 1 CHECK (show_upi IN (0, 1)),
+          show_tds_section INTEGER NOT NULL DEFAULT 1 CHECK (show_tds_section IN (0, 1)),
+          show_sac_code INTEGER NOT NULL DEFAULT 1 CHECK (show_sac_code IN (0, 1)),
+          show_place_of_supply INTEGER NOT NULL DEFAULT 1 CHECK (show_place_of_supply IN (0, 1)),
+          show_rounding_adjustment INTEGER NOT NULL DEFAULT 1 CHECK (show_rounding_adjustment IN (0, 1)),
+          show_amount_in_words INTEGER NOT NULL DEFAULT 1 CHECK (show_amount_in_words IN (0, 1)),
+          show_signature INTEGER NOT NULL DEFAULT 1 CHECK (show_signature IN (0, 1)),
+          show_qr_code INTEGER NOT NULL DEFAULT 1 CHECK (show_qr_code IN (0, 1)),
+          footer_notes TEXT,
+          is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+        );
+        INSERT INTO invoice_templates_mig (
+          id, business_id, name, layout_style, show_tax_section, show_bank_section, show_upi,
+          show_tds_section, show_sac_code, show_place_of_supply, show_rounding_adjustment,
+          show_amount_in_words, show_signature, show_qr_code, footer_notes, is_default, created_at, updated_at
+        )
+        SELECT id, business_id, name, layout_style, show_tax_section, show_bank_section, show_upi,
+          show_tds_section, show_sac_code, show_place_of_supply, show_rounding_adjustment,
+          show_amount_in_words, show_signature, show_qr_code, footer_notes, is_default, created_at, updated_at
+        FROM invoice_templates;
+        DROP TABLE invoice_templates;
+        ALTER TABLE invoice_templates_mig RENAME TO invoice_templates;
+        COMMIT;
+      `);
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  // Upgrade existing businesses so they get all 4 templates (including Printer-Friendly)
   const bizRows = db.prepare('SELECT id FROM businesses').all() as Array<{ id: number }>;
   for (const b of bizRows) {
     const existingTmpls = db
@@ -62,7 +142,7 @@ function runMigrations(db: DatabaseSync): void {
       .all(b.id) as Array<{ id: number; name: string; layout_style: string; is_default: number }>;
     if (existingTmpls.length === 1 && existingTmpls[0].name === 'Standard Indian Tax Invoice') {
       db.prepare(
-        "UPDATE invoice_templates SET name = 'Executive Navy', layout_style = 'EXECUTIVE_BAND' WHERE id = ?"
+        "UPDATE invoice_templates SET name = 'Executive Clean', layout_style = 'EXECUTIVE_BAND' WHERE id = ?"
       ).run(existingTmpls[0].id);
     }
     const stylesPresent = new Set(existingTmpls.map((t) => t.layout_style));
@@ -77,9 +157,9 @@ function runMigrations(db: DatabaseSync): void {
     if (!stylesPresent.has('EXECUTIVE_BAND')) {
       insertTmpl.run(
         b.id,
-        'Executive Navy',
+        'Executive Clean',
         'EXECUTIVE_BAND',
-        'Thank you for your business. Please remit payment by the due date.',
+        DEFAULT_PAYMENT_TERMS_EXECUTIVE,
         hasDefault ? 0 : 1
       );
     }
@@ -88,19 +168,61 @@ function runMigrations(db: DatabaseSync): void {
         b.id,
         'Classic Tax Ledger',
         'CLASSIC_LEDGER',
-        'Certified that the particulars given above are true and correct.',
+        DEFAULT_PAYMENT_TERMS_CLASSIC,
         0
       );
     }
     if (!stylesPresent.has('MINIMAL_SLATE')) {
       insertTmpl.run(
         b.id,
-        'Minimal Studio Slate',
+        'Minimal Studio Light',
         'MINIMAL_SLATE',
-        'Thank you for your continued partnership.',
+        DEFAULT_PAYMENT_TERMS_MINIMAL,
         0
       );
     }
+    if (!stylesPresent.has('PRINTER_FRIENDLY')) {
+      insertTmpl.run(
+        b.id,
+        'Printer-Friendly (B&W)',
+        'PRINTER_FRIENDLY',
+        DEFAULT_PAYMENT_TERMS_MINIMAL,
+        0
+      );
+    }
+  }
+
+  const prebuiltServicesApplied = db
+    .prepare("SELECT 1 FROM applied_migrations WHERE key = 'prebuilt_services_v1'")
+    .get();
+  if (!prebuiltServicesApplied) {
+    for (const b of bizRows) {
+      seedDefaultCatalogPresets(db, b.id);
+    }
+    db.prepare(
+      "INSERT OR IGNORE INTO applied_migrations (key) VALUES ('prebuilt_services_v1')"
+    ).run();
+  }
+
+  const termsUpgraded = db
+    .prepare("SELECT 1 FROM applied_migrations WHERE key = 'invoice_payment_terms_v1'")
+    .get();
+  if (!termsUpgraded) {
+    db.prepare('UPDATE invoice_templates SET footer_notes = ? WHERE footer_notes = ?').run(
+      DEFAULT_PAYMENT_TERMS_EXECUTIVE,
+      'Thank you for your business. Please remit payment by the due date.'
+    );
+    db.prepare('UPDATE invoice_templates SET footer_notes = ? WHERE footer_notes = ?').run(
+      DEFAULT_PAYMENT_TERMS_CLASSIC,
+      'Certified that the particulars given above are true and correct.'
+    );
+    db.prepare('UPDATE invoice_templates SET footer_notes = ? WHERE footer_notes = ?').run(
+      DEFAULT_PAYMENT_TERMS_MINIMAL,
+      'Thank you for your continued partnership.'
+    );
+    db.prepare(
+      "INSERT OR IGNORE INTO applied_migrations (key) VALUES ('invoice_payment_terms_v1')"
+    ).run();
   }
 
   const invCols = db.prepare('PRAGMA table_info(invoices)').all() as Array<{ name: string }>;
@@ -116,6 +238,86 @@ function runMigrations(db: DatabaseSync): void {
   }
   if (!invColNames.has('billing_period_label')) {
     db.exec('ALTER TABLE invoices ADD COLUMN billing_period_label TEXT');
+  }
+  if (!invColNames.has('digitally_signed')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN digitally_signed INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!invColNames.has('signed_at')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN signed_at TEXT');
+  }
+  if (!invColNames.has('signed_by')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN signed_by TEXT');
+  }
+  if (!invColNames.has('signature_digest')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN signature_digest TEXT');
+  }
+  if (!invColNames.has('signature_value')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN signature_value TEXT');
+  }
+  if (!invColNames.has('signer_fingerprint')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN signer_fingerprint TEXT');
+  }
+  if (!invColNames.has('revision_number')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN revision_number INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!invColNames.has('last_revision_reason')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN last_revision_reason TEXT');
+  }
+  if (!invColNames.has('last_revised_at')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN last_revised_at TEXT');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS invoice_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      business_id INTEGER NOT NULL,
+      invoice_id INTEGER NOT NULL,
+      revision_number INTEGER NOT NULL,
+      revision_reason TEXT NOT NULL,
+      revised_by TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+      FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+      UNIQUE (business_id, invoice_id, revision_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_invoice_revisions_invoice
+      ON invoice_revisions(business_id, invoice_id, revision_number);
+  `);
+
+  const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+  const userColNames = new Set(userCols.map((c) => c.name));
+  if (!userColNames.has('must_change_password')) {
+    db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // One-time migration for fail-closed business access: preserve existing non-admin operators
+  // who had zero rows under the previous open default so upgrades never lock them out.
+  const failClosedApplied = db
+    .prepare("SELECT 1 FROM applied_migrations WHERE key = 'fail_closed_business_access_v1'")
+    .get();
+  if (!failClosedApplied) {
+    const legacyUsers = db
+      .prepare(
+        `SELECT u.id, u.role FROM users u
+         WHERE u.role != 'admin'
+           AND NOT EXISTS (SELECT 1 FROM user_business_access uba WHERE uba.user_id = u.id)`
+      )
+      .all() as Array<{ id: number; role: string }>;
+    const allBiz = db.prepare('SELECT id FROM businesses').all() as Array<{ id: number }>;
+    if (legacyUsers.length > 0 && allBiz.length > 0) {
+      const ins = db.prepare(
+        'INSERT OR IGNORE INTO user_business_access (user_id, business_id, role) VALUES (?, ?, ?)'
+      );
+      for (const u of legacyUsers) {
+        for (const b of allBiz) {
+          ins.run(u.id, b.id, u.role);
+        }
+      }
+    }
+    db.prepare(
+      "INSERT OR IGNORE INTO applied_migrations (key) VALUES ('fail_closed_business_access_v1')"
+    ).run();
   }
 
   // Global audit events (such as sign-in and user-management events) do not
@@ -155,31 +357,50 @@ function runMigrations(db: DatabaseSync): void {
       COMMIT;
     `);
   }
+
+  // Heal business invoice sequence counters if existing invoices already exceed next_invoice_seq
+  const seqHealed = db
+    .prepare("SELECT 1 FROM applied_migrations WHERE key = 'heal_invoice_seq_v1'")
+    .get();
+  if (!seqHealed) {
+    const businesses = db
+      .prepare('SELECT id, invoice_prefix, next_invoice_seq FROM businesses')
+      .all() as Array<{ id: number; invoice_prefix: string; next_invoice_seq: number }>;
+    const invStmt = db.prepare('SELECT invoice_number FROM invoices WHERE business_id = ?');
+    const updSeq = db.prepare('UPDATE businesses SET next_invoice_seq = ? WHERE id = ?');
+    for (const biz of businesses) {
+      const prefixUpper = (biz.invoice_prefix || 'INV').toUpperCase();
+      const rows = invStmt.all(biz.id) as Array<{ invoice_number: string }>;
+      let maxSeq = 0;
+      for (const r of rows) {
+        const num = String(r.invoice_number || '').trim();
+        if (!num.toUpperCase().startsWith(`${prefixUpper}-`)) continue;
+        const m = num.match(/-(\d+)$/);
+        if (m) {
+          const parsed = Number(m[1]);
+          if (Number.isInteger(parsed) && parsed > maxSeq) maxSeq = parsed;
+        }
+      }
+      if (maxSeq >= (biz.next_invoice_seq || 1)) {
+        updSeq.run(maxSeq + 1, biz.id);
+      }
+    }
+    db.prepare(
+      "INSERT OR IGNORE INTO applied_migrations (key) VALUES ('heal_invoice_seq_v1')"
+    ).run();
+  }
 }
 
 export function ensureSystemDefaults(db: DatabaseSync, paths: DataPathsDTO): void {
-  // Ensure singleton app_settings row
+  // Ensure singleton app_settings row (include_key_in_backup defaults to 0 for safety)
   const settingsRow = db.prepare('SELECT id FROM app_settings WHERE id = 1').get();
   if (!settingsRow) {
     db.prepare(
       `INSERT INTO app_settings (
         id, backup_directory, backup_folder_configured, auto_backup_enabled,
         auto_backup_frequency, max_backups_to_keep, include_key_in_backup
-      ) VALUES (1, ?, 0, 1, 'daily', 10, 1)`
+      ) VALUES (1, ?, 0, 1, 'daily', 10, 0)`
     ).run(paths.backupsDir);
-  }
-
-  // Ensure default local users exist when users table is empty
-  const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
-  if (userCount.cnt === 0) {
-    db.prepare(
-      `INSERT INTO users (username, full_name, password_hash, role, is_active)
-       VALUES (?, ?, ?, ?, 1)`
-    ).run('admin', 'System Administrator', hashPassword('admin123'), 'admin');
-    db.prepare(
-      `INSERT INTO users (username, full_name, password_hash, role, is_active)
-       VALUES (?, ?, ?, ?, 1)`
-    ).run('accountant', 'Accounts Operator', hashPassword('accountant123'), 'accountant');
   }
 
   // Ensure at least one active business is marked default if businesses exist
@@ -461,7 +682,7 @@ export function seedBusinessDefaults(
     ) VALUES (?, 1, ?, 'EXCLUSIVE_OF_GST', ?, ?, 1)
   `).run(businessId, r194j, options?.tanNumber ?? null, effectiveFrom);
 
-  // Seed 3 Professional Invoice Templates (1 default + 2 selectable styles)
+  // Seed 4 Light, Toner-Conscious Invoice Templates (1 default + 3 selectable styles)
   const insertTemplate = db.prepare(`
     INSERT INTO invoice_templates (
       business_id, name, layout_style, show_tax_section, show_bank_section, show_upi,
@@ -471,23 +692,123 @@ export function seedBusinessDefaults(
   `);
   insertTemplate.run(
     businessId,
-    'Executive Navy',
+    'Executive Clean',
     'EXECUTIVE_BAND',
-    'Thank you for your business. Please remit payment by the due date.',
+    DEFAULT_PAYMENT_TERMS_EXECUTIVE,
     1
   );
   insertTemplate.run(
     businessId,
     'Classic Tax Ledger',
     'CLASSIC_LEDGER',
-    'Certified that the particulars given above are true and correct.',
+    DEFAULT_PAYMENT_TERMS_CLASSIC,
     0
   );
   insertTemplate.run(
     businessId,
-    'Minimal Studio Slate',
+    'Minimal Studio Light',
     'MINIMAL_SLATE',
-    'Thank you for your continued partnership.',
+    DEFAULT_PAYMENT_TERMS_MINIMAL,
     0
   );
+  insertTemplate.run(
+    businessId,
+    'Printer-Friendly (B&W)',
+    'PRINTER_FRIENDLY',
+    DEFAULT_PAYMENT_TERMS_MINIMAL,
+    0
+  );
+
+  // Seed configurable built-in consulting, special charge & reimbursable expense presets
+  seedDefaultCatalogPresets(db, businessId);
+}
+
+export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number): void {
+  const defaultRate = db
+    .prepare(
+      'SELECT id FROM gst_rates WHERE business_id = ? AND is_active = 1 ORDER BY is_default DESC, id ASC LIMIT 1'
+    )
+    .get(businessId) as { id: number } | undefined;
+  const gstRateId = defaultRate?.id ?? null;
+
+  const presets: Array<{
+    name: string;
+    description: string;
+    sacCode: string;
+    defaultPricePaise: number;
+    taxability: 'TAXABLE' | 'EXEMPT' | 'ZERO_RATED' | 'NON_GST';
+  }> = [
+    {
+      name: 'Consultant Charges',
+      description: 'Default professional consulting & advisory engagement fee (configurable)',
+      sacCode: '998314',
+      defaultPricePaise: 2500000, // Rs 25,000
+      taxability: 'TAXABLE',
+    },
+    {
+      name: 'Retainer / Advisory Fee',
+      description: 'Monthly ongoing consulting retainer and strategic advisory',
+      sacCode: '998311',
+      defaultPricePaise: 3000000, // Rs 30,000
+      taxability: 'TAXABLE',
+    },
+    {
+      name: 'Special Charges',
+      description: 'Priority turnaround, weekend support, or special engagement charges',
+      sacCode: '999799',
+      defaultPricePaise: 500000, // Rs 5,000
+      taxability: 'TAXABLE',
+    },
+    {
+      name: 'Travel & Conveyance Expense',
+      description: 'Reimbursable flight, rail, cab & local travel expenses',
+      sacCode: '996411',
+      defaultPricePaise: 0,
+      taxability: 'TAXABLE',
+    },
+    {
+      name: 'Food & Meal Expense',
+      description: 'Reimbursable business meals & subsistence expenses',
+      sacCode: '996331',
+      defaultPricePaise: 0,
+      taxability: 'TAXABLE',
+    },
+    {
+      name: 'Accommodation / Lodging Expense',
+      description: 'Reimbursable hotel & outstation lodging expenses',
+      sacCode: '996311',
+      defaultPricePaise: 0,
+      taxability: 'TAXABLE',
+    },
+    {
+      name: 'Courier, Printing & Misc Expense',
+      description: 'Reimbursable courier, stationery, software & out-of-pocket charges',
+      sacCode: '996812',
+      defaultPricePaise: 0,
+      taxability: 'TAXABLE',
+    },
+  ];
+
+  const existsStmt = db.prepare(
+    'SELECT 1 FROM services WHERE business_id = ? AND lower(name) = lower(?)'
+  );
+  const insertStmt = db.prepare(`
+    INSERT INTO services (
+      business_id, name, description, sac_code, default_unit_price_paise, gst_rate_id, gst_taxability, is_active
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+  `);
+
+  for (const p of presets) {
+    if (!existsStmt.get(businessId, p.name)) {
+      insertStmt.run(
+        businessId,
+        p.name,
+        p.description,
+        p.sacCode,
+        p.defaultPricePaise,
+        gstRateId,
+        p.taxability
+      );
+    }
+  }
 }

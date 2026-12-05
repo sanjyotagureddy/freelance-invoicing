@@ -3,6 +3,8 @@ import type { UserBusinessAccessDTO, UserDTO, UserRole } from '../../shared/type
 import { logAudit } from '../db/database.js';
 import { generateSessionToken, hashPassword, verifyPassword } from '../utils/crypto.js';
 
+export const PASSWORD_MIN_LENGTH = 10;
+
 function toUserDTO(row: Record<string, any>): UserDTO {
   return {
     id: row.id,
@@ -10,9 +12,99 @@ function toUserDTO(row: Record<string, any>): UserDTO {
     fullName: row.full_name,
     role: row.role as UserRole,
     isActive: row.is_active === 1,
+    mustChangePassword: row.must_change_password === 1,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at ?? null,
   };
+}
+
+export function needsFirstRunSetup(db: DatabaseSync): boolean {
+  const row = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+  return row.cnt === 0;
+}
+
+export function createFirstAdmin(
+  db: DatabaseSync,
+  input: { username: string; fullName: string; password: string }
+): { user: UserDTO; token: string } {
+  if (!needsFirstRunSetup(db)) {
+    throw new Error('Initial administrator account already exists.');
+  }
+  const normalized = input.username.trim().toLowerCase();
+  if (!normalized || normalized.length < 2) {
+    throw new Error('Username must be at least 2 characters.');
+  }
+  if (!input.password || input.password.length < PASSWORD_MIN_LENGTH) {
+    throw new Error(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+  }
+  const hash = hashPassword(input.password);
+  const now = new Date().toISOString();
+  const info = db
+    .prepare(
+      `INSERT INTO users (username, full_name, password_hash, role, is_active, must_change_password, created_at)
+       VALUES (?, ?, ?, 'admin', 1, 0, ?)`
+    )
+    .run(normalized, input.fullName.trim(), hash, now);
+  const userId = Number(info.lastInsertRowid);
+
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const token = generateSessionToken();
+  db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, userId);
+  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
+    token,
+    userId,
+    now,
+    expiresAt
+  );
+
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: userId,
+    action: 'FIRST_RUN_ADMIN_CREATED',
+    changedBy: normalized,
+    newValues: { username: normalized, role: 'admin' },
+  });
+
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, any>;
+  return { user: toUserDTO(row), token };
+}
+
+export function changeOwnPassword(
+  db: DatabaseSync,
+  userId: number,
+  currentPassword: string,
+  newPassword: string
+): UserDTO {
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as
+    | Record<string, any>
+    | undefined;
+  if (!row) {
+    throw new Error('User not found.');
+  }
+  if (!verifyPassword(currentPassword, row.password_hash)) {
+    throw new Error('Current password is incorrect.');
+  }
+  if (!newPassword || newPassword.length < PASSWORD_MIN_LENGTH) {
+    throw new Error(`New password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+  }
+  if (newPassword === currentPassword) {
+    throw new Error('New password must differ from current password.');
+  }
+  const nextHash = hashPassword(newPassword);
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(
+    nextHash,
+    userId
+  );
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: userId,
+    action: 'PASSWORD_CHANGED',
+    changedBy: row.username,
+  });
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, any>;
+  return toUserDTO(updated);
 }
 
 export function authenticateUser(
@@ -112,15 +204,21 @@ export function listUsers(db: DatabaseSync): UserDTO[] {
 
 export function createUser(
   db: DatabaseSync,
-  input: { username: string; fullName: string; password: string; role: UserRole },
+  input: {
+    username: string;
+    fullName: string;
+    password: string;
+    role: UserRole;
+    mustChangePassword?: boolean;
+  },
   actorUsername: string
 ): UserDTO {
   const normalized = input.username.trim().toLowerCase();
   if (!normalized || normalized.length < 2) {
     throw new Error('Username must be at least 2 characters.');
   }
-  if (!input.password || input.password.length < 6) {
-    throw new Error('Password must be at least 6 characters.');
+  if (!input.password || input.password.length < PASSWORD_MIN_LENGTH) {
+    throw new Error(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
   }
   const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(normalized);
   if (existing) {
@@ -129,12 +227,13 @@ export function createUser(
 
   const hash = hashPassword(input.password);
   const now = new Date().toISOString();
+  const mustChange = input.mustChangePassword ? 1 : 0;
   const info = db
     .prepare(
-      `INSERT INTO users (username, full_name, password_hash, role, is_active, created_at)
-       VALUES (?, ?, ?, ?, 1, ?)`
+      `INSERT INTO users (username, full_name, password_hash, role, is_active, must_change_password, created_at)
+       VALUES (?, ?, ?, ?, 1, ?, ?)`
     )
-    .run(normalized, input.fullName.trim(), hash, input.role, now);
+    .run(normalized, input.fullName.trim(), hash, input.role, mustChange, now);
   const newId = Number(info.lastInsertRowid);
 
   logAudit(db, {
@@ -181,18 +280,19 @@ export function updateUser(
     }
   }
 
-  if (input.newPassword && input.newPassword.length < 6) {
-    throw new Error('New password must be at least 6 characters.');
+  if (input.newPassword && input.newPassword.length < PASSWORD_MIN_LENGTH) {
+    throw new Error(`New password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
   }
 
   const nextFullName = input.fullName !== undefined ? input.fullName.trim() : existing.full_name;
   const nextRole = input.role ?? existing.role;
   const nextActive = input.isActive !== undefined ? (input.isActive ? 1 : 0) : existing.is_active;
   const nextHash = input.newPassword ? hashPassword(input.newPassword) : existing.password_hash;
+  const nextMustChange = input.newPassword ? 1 : existing.must_change_password;
 
   db.prepare(
-    `UPDATE users SET full_name = ?, role = ?, is_active = ?, password_hash = ? WHERE id = ?`
-  ).run(nextFullName, nextRole, nextActive, nextHash, existing.id);
+    `UPDATE users SET full_name = ?, role = ?, is_active = ?, password_hash = ?, must_change_password = ? WHERE id = ?`
+  ).run(nextFullName, nextRole, nextActive, nextHash, nextMustChange, existing.id);
 
   if (nextActive === 0) {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
@@ -225,13 +325,6 @@ export function userCanAccessBusiness(
 ): { allowed: boolean; effectiveRole: UserRole } {
   if (user.role === 'admin') {
     return { allowed: true, effectiveRole: 'admin' };
-  }
-  const anyAssignments = db
-    .prepare('SELECT COUNT(*) AS cnt FROM user_business_access WHERE user_id = ?')
-    .get(user.id) as { cnt: number };
-  // If no explicit tenant restrictions are configured for this user, grant their global role on active tenants
-  if (anyAssignments.cnt === 0) {
-    return { allowed: true, effectiveRole: user.role };
   }
   const row = db
     .prepare('SELECT role FROM user_business_access WHERE user_id = ? AND business_id = ?')

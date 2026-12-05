@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, FileText, GearSix, PlusCircle, Star, Users } from '@phosphor-icons/react';
+import React, { useEffect, useState } from 'react';
+import { Check, FileText, GearSix, PencilSimple, PlusCircle, Star, Users } from '@phosphor-icons/react';
 import { INDIAN_STATES } from '../../shared/indianStates';
 import type {
   BankAccountPublic,
@@ -19,7 +19,7 @@ import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { EmptyState } from './ui/empty-state';
-import { Input, Label, Select, Switch } from './ui/input';
+import { Input, Label, Select, Switch, Textarea } from './ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 import { TabsList } from './ui/tabs';
 
@@ -60,14 +60,29 @@ export const SetupTab: React.FC<Props> = ({
   const [cTdsMode, setCTdsMode] = useState<string>('');
   const [cBankId, setCBankId] = useState('');
 
-  // Service form
+  // Service form (add or configure existing preset)
+  const [editingService, setEditingService] = useState<ServiceItem | null>(null);
   const [sName, setSName] = useState('');
   const [sDesc, setSDesc] = useState('');
   const [sSac, setSSac] = useState('998314');
-  const [sPrice, setSPrice] = useState('50000');
+  const [sPrice, setSPrice] = useState('25000');
   const [sGstRateId, setSGstRateId] = useState('');
   const [sTaxability, setSTaxability] = useState<GstTaxabilityType>('TAXABLE');
+  const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
+  const [savingServiceId, setSavingServiceId] = useState<number | null>(null);
   const [footerDrafts, setFooterDrafts] = useState<Record<number, string>>({});
+
+  useEffect(() => {
+    setEditingService(null);
+  }, [businessId]);
+
+  useEffect(() => {
+    const next: Record<number, string> = {};
+    for (const s of services) {
+      next[s.id] = paiseToInput(s.default_unit_price_paise);
+    }
+    setPriceDrafts(next);
+  }, [services]);
 
   const createClient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,27 +116,83 @@ export const SetupTab: React.FC<Props> = ({
     }
   };
 
-  const createService = async (e: React.FormEvent) => {
+  const startEditService = (s: ServiceItem) => {
+    setEditingService(s);
+    setSName(s.name);
+    setSDesc(s.description || '');
+    setSSac(s.sac_code || '');
+    setSPrice(paiseToInput(s.default_unit_price_paise));
+    setSGstRateId(s.gst_rate_id ? String(s.gst_rate_id) : '');
+    setSTaxability(s.gst_taxability);
+    setMsg(null);
+  };
+
+  const resetServiceForm = () => {
+    setEditingService(null);
+    setSName('');
+    setSDesc('');
+    setSSac('998314');
+    setSPrice('25000');
+    setSGstRateId('');
+    setSTaxability('TAXABLE');
+  };
+
+  const saveService = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
+    const cleanedPrice = sPrice.replace(/,/g, '').trim();
+    if (!/^\d+(?:\.\d{1,2})?$/.test(cleanedPrice)) {
+      setMsg({ type: 'error', text: 'Enter a valid non-negative INR unit price.' });
+      return;
+    }
+    const payload = {
+      name: sName,
+      description: sDesc.trim() || null,
+      sac_code: sSac.trim() || null,
+      default_unit_price_paise: parseRupeesToPaise(cleanedPrice),
+      gst_rate_id: sGstRateId ? Number(sGstRateId) : null,
+      gst_taxability: sTaxability,
+    };
     try {
-      await apiRequest(`/businesses/${businessId}/services`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name: sName,
-          description: sDesc.trim() || null,
-          sac_code: sSac.trim() || null,
-          default_unit_price_paise: parseRupeesToPaise(sPrice),
-          gst_rate_id: sGstRateId ? Number(sGstRateId) : null,
-          gst_taxability: sTaxability,
-        }),
-      });
-      setSName('');
-      setSDesc('');
-      setMsg({ type: 'success', text: 'Service item added.' });
+      if (editingService) {
+        await apiRequest(`/businesses/${businessId}/services/${editingService.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setMsg({ type: 'success', text: `Updated "${sName}".` });
+      } else {
+        await apiRequest(`/businesses/${businessId}/services`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setMsg({ type: 'success', text: 'Service or expense item added.' });
+      }
+      resetServiceForm();
       onRefresh();
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const saveQuickServicePrice = async (s: ServiceItem) => {
+    const raw = (priceDrafts[s.id] ?? paiseToInput(s.default_unit_price_paise)).replace(/,/g, '').trim();
+    if (!/^\d+(?:\.\d{1,2})?$/.test(raw)) {
+      setMsg({ type: 'error', text: `Enter a valid INR rate for "${s.name}".` });
+      return;
+    }
+    setMsg(null);
+    setSavingServiceId(s.id);
+    try {
+      await apiRequest(`/businesses/${businessId}/services/${s.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ default_unit_price_paise: parseRupeesToPaise(raw) }),
+      });
+      setMsg({ type: 'success', text: `Updated "${s.name}" default rate to ₹${raw}.` });
+      onRefresh();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.message });
+    } finally {
+      setSavingServiceId(null);
     }
   };
 
@@ -397,11 +468,18 @@ export const SetupTab: React.FC<Props> = ({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           <Card className="xl:col-span-5">
             <CardHeader>
-              <CardTitle>Add Service (SAC &amp; Tax Settings)</CardTitle>
-              <CardDescription>Reusable line-item presets with SAC code and default pricing</CardDescription>
+              <CardTitle>
+                {editingService
+                  ? `Configure Item: ${editingService.name}`
+                  : 'Add Service, Charge or Expense'}
+              </CardTitle>
+              <CardDescription>
+                Pre-configured Consultant Charges, Special Charges, Food &amp; Travel items can be
+                edited here or new presets added.
+              </CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={createService} className="space-y-4">
+              <form onSubmit={saveService} className="space-y-4">
                 <div>
                   <Label htmlFor="s-name">Service Name</Label>
                   <Input id="s-name" value={sName} onChange={(e) => setSName(e.target.value)} required />
@@ -455,18 +533,31 @@ export const SetupTab: React.FC<Props> = ({
                     </Select>
                   </div>
                 </div>
-                <Button variant="primary" type="submit">
-                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                  <span>Add Service</span>
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="primary" type="submit">
+                    {editingService ? (
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>{editingService ? 'Save Changes' : 'Add Service'}</span>
+                  </Button>
+                  {editingService && (
+                    <Button type="button" variant="outline" onClick={resetServiceForm}>
+                      Cancel Edit
+                    </Button>
+                  )}
+                </div>
               </form>
             </CardContent>
           </Card>
 
           <Card className="xl:col-span-7">
             <CardHeader>
-              <CardTitle>Services Catalog ({services.length})</CardTitle>
-              <CardDescription>Select these presets inside the Invoice Builder line items</CardDescription>
+              <CardTitle>Services, Charges &amp; Expenses ({services.length})</CardTitle>
+              <CardDescription>
+                Edit any tenant default rate inline in ₹ below, or click Edit for full SAC &amp; tax rules
+              </CardDescription>
             </CardHeader>
             <CardContent className="pt-0">
               {services.length === 0 ? (
@@ -476,35 +567,68 @@ export const SetupTab: React.FC<Props> = ({
                   description="Add recurring services with SAC codes and default pricing on the left."
                 />
               ) : (
-                <Table>
-                  <TableHeader>
-                    <tr>
-                      <TableHead>Service</TableHead>
-                      <TableHead>SAC</TableHead>
-                      <TableHead className="text-right">Default Price</TableHead>
-                      <TableHead>Taxability</TableHead>
-                    </tr>
-                  </TableHeader>
-                  <TableBody>
-                    {services.map((s) => (
-                      <TableRow key={s.id}>
-                        <TableCell>
-                          <strong className="text-[var(--text-primary)]">{s.name}</strong>
+                <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                  {services.map((s) => {
+                    const draft = priceDrafts[s.id] ?? paiseToInput(s.default_unit_price_paise);
+                    const cleaned = draft.replace(/,/g, '').trim();
+                    const isDirty =
+                      /^\d+(?:\.\d{1,2})?$/.test(cleaned) &&
+                      parseRupeesToPaise(cleaned) !== s.default_unit_price_paise;
+                    return (
+                      <div
+                        key={s.id}
+                        className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong className="text-sm text-[var(--text-primary)]">{s.name}</strong>
+                            {s.sac_code && (
+                              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
+                                SAC {s.sac_code}
+                              </span>
+                            )}
+                            <Badge variant="neutral">{s.gst_taxability}</Badge>
+                          </div>
                           {s.description && (
-                            <div className="text-[11px] text-[var(--text-secondary)]">{s.description}</div>
+                            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                              {s.description}
+                            </div>
                           )}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">{s.sac_code || '-'}</TableCell>
-                        <TableCell className="text-right tabular-nums font-semibold">
-                          {formatInr(s.default_unit_price_paise)}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="neutral">{s.gst_taxability}</Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1">
+                            <span className="text-xs font-semibold text-[var(--text-secondary)]">₹</span>
+                            <Input
+                              aria-label={`Default rate for ${s.name}`}
+                              className="w-24 h-8 text-right font-mono text-xs"
+                              value={draft}
+                              onChange={(e) =>
+                                setPriceDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))
+                              }
+                            />
+                          </div>
+                          <Button
+                            size="sm"
+                            variant={isDirty ? 'primary' : 'outline'}
+                            disabled={savingServiceId === s.id}
+                            onClick={() => void saveQuickServicePrice(s)}
+                          >
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{savingServiceId === s.id ? 'Saving...' : 'Save Rate'}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant={editingService?.id === s.id ? 'primary' : 'outline'}
+                            onClick={() => startEditService(s)}
+                          >
+                            <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </CardContent>
           </Card>
@@ -513,27 +637,33 @@ export const SetupTab: React.FC<Props> = ({
 
       {subTab === 'templates' && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {templates.map((t) => {
               const style = t.layout_style || 'EXECUTIVE_BAND';
               const accentColor =
-                style === 'CLASSIC_LEDGER'
-                  ? '#334155'
-                  : style === 'MINIMAL_SLATE'
-                    ? '#0f766e'
-                    : '#1e3a8a';
+                style === 'PRINTER_FRIENDLY'
+                  ? '#4b5563'
+                  : style === 'CLASSIC_LEDGER'
+                    ? '#475569'
+                    : style === 'MINIMAL_SLATE'
+                      ? '#0f766e'
+                      : '#2563eb';
               const softColor =
-                style === 'CLASSIC_LEDGER'
-                  ? '#f1f5f9'
-                  : style === 'MINIMAL_SLATE'
-                    ? '#f0fdfa'
-                    : '#eef2ff';
+                style === 'PRINTER_FRIENDLY'
+                  ? '#ffffff'
+                  : style === 'CLASSIC_LEDGER'
+                    ? '#f1f5f9'
+                    : style === 'MINIMAL_SLATE'
+                      ? '#f0fdfa'
+                      : '#eff6ff';
               const styleLabel =
-                style === 'CLASSIC_LEDGER'
-                  ? 'Boxed CA / Statutory Ledger Grid'
-                  : style === 'MINIMAL_SLATE'
-                    ? 'Open Minimal Studio Layout'
-                    : 'Executive Consulting Navy Header';
+                style === 'PRINTER_FRIENDLY'
+                  ? 'B&W Ink-Saver (Zero Shading)'
+                  : style === 'CLASSIC_LEDGER'
+                    ? 'Light Boxed Ledger Grid'
+                    : style === 'MINIMAL_SLATE'
+                      ? 'Open Minimal Mint Layout'
+                      : 'Light Executive Soft Blue';
 
               return (
                 <Card
@@ -545,7 +675,7 @@ export const SetupTab: React.FC<Props> = ({
                   }
                 >
                   <CardHeader className="pb-3 space-y-3">
-                    {/* Miniature Offline Vector Layout Wireframe */}
+                    {/* Miniature Light Paper Vector Layout Wireframe */}
                     <div className="rounded-lg border border-[var(--border-default)] bg-white p-2.5 shadow-inner">
                       <svg
                         viewBox="0 0 180 96"
@@ -553,41 +683,43 @@ export const SetupTab: React.FC<Props> = ({
                         role="img"
                         aria-label={`${t.name} layout preview`}
                       >
-                        <rect x="0" y="0" width="180" height="4" fill={accentColor} />
+                        {style !== 'PRINTER_FRIENDLY' && (
+                          <rect x="0" y="0" width="180" height="3" fill={softColor} />
+                        )}
                         {style === 'CLASSIC_LEDGER' ? (
                           <>
-                            <rect x="6" y="8" width="168" height="10" fill={softColor} stroke="#475569" strokeWidth="0.7" />
-                            <rect x="6" y="18" width="96" height="22" fill="#ffffff" stroke="#475569" strokeWidth="0.7" />
-                            <rect x="102" y="18" width="72" height="22" fill="#ffffff" stroke="#475569" strokeWidth="0.7" />
-                            <rect x="6" y="42" width="168" height="26" fill="#ffffff" stroke="#475569" strokeWidth="0.7" />
+                            <rect x="6" y="8" width="168" height="10" fill={softColor} stroke="#64748b" strokeWidth="0.7" />
+                            <rect x="6" y="18" width="96" height="22" fill="#ffffff" stroke="#64748b" strokeWidth="0.7" />
+                            <rect x="102" y="18" width="72" height="22" fill="#ffffff" stroke="#64748b" strokeWidth="0.7" />
+                            <rect x="6" y="42" width="168" height="26" fill="#ffffff" stroke="#64748b" strokeWidth="0.7" />
                             <line x1="88" y1="42" x2="88" y2="68" stroke="#94a3b8" strokeWidth="0.5" />
                             <line x1="126" y1="42" x2="126" y2="68" stroke="#94a3b8" strokeWidth="0.5" />
-                            <rect x="6" y="70" width="96" height="20" fill="#ffffff" stroke="#475569" strokeWidth="0.7" />
-                            <rect x="102" y="70" width="72" height="20" fill={softColor} stroke="#475569" strokeWidth="0.7" />
+                            <rect x="6" y="70" width="96" height="20" fill="#ffffff" stroke="#64748b" strokeWidth="0.7" />
+                            <rect x="102" y="70" width="72" height="20" fill={softColor} stroke="#64748b" strokeWidth="0.7" />
                           </>
-                        ) : style === 'MINIMAL_SLATE' ? (
+                        ) : style === 'MINIMAL_SLATE' || style === 'PRINTER_FRIENDLY' ? (
                           <>
-                            <rect x="8" y="10" width="68" height="6" rx="1" fill="#0f172a" />
+                            <rect x="8" y="10" width="68" height="6" rx="1" fill="#334155" />
                             <rect x="122" y="10" width="50" height="6" rx="1" fill={accentColor} />
-                            <rect x="8" y="21" width="164" height="11" rx="2" fill={softColor} />
-                            <line x1="8" y1="40" x2="172" y2="40" stroke={accentColor} strokeWidth="1.2" />
-                            <rect x="8" y="45" width="164" height="5" fill="#f8fafc" />
+                            <rect x="8" y="21" width="164" height="11" rx="2" fill={softColor} stroke={style === 'PRINTER_FRIENDLY' ? '#6b7280' : '#99f6e4'} strokeWidth="0.6" />
+                            <line x1="8" y1="40" x2="172" y2="40" stroke={accentColor} strokeWidth="1" />
+                            <rect x="8" y="45" width="164" height="5" fill={style === 'PRINTER_FRIENDLY' ? '#ffffff' : '#f8fafc'} stroke={style === 'PRINTER_FRIENDLY' ? '#9ca3af' : 'none'} strokeWidth="0.4" />
                             <rect x="8" y="54" width="164" height="5" fill="#ffffff" />
                             <line x1="8" y1="63" x2="172" y2="63" stroke="#cbd5e1" strokeWidth="0.6" />
-                            <rect x="8" y="68" width="22" height="22" rx="1" fill="#e2e8f0" />
-                            <rect x="106" y="68" width="66" height="10" rx="2" fill={softColor} />
+                            <rect x="8" y="68" width="22" height="22" rx="1" fill="#ffffff" stroke="#9ca3af" strokeWidth="0.6" />
+                            <rect x="106" y="68" width="66" height="12" rx="2" fill={softColor} stroke="#9ca3af" strokeWidth="0.6" />
                           </>
                         ) : (
                           <>
-                            <rect x="8" y="10" width="66" height="6" rx="1" fill="#0f172a" />
-                            <rect x="112" y="9" width="60" height="20" rx="2" fill={softColor} stroke="#cbd5e1" strokeWidth="0.6" />
-                            <rect x="112" y="9" width="60" height="6" fill={accentColor} />
+                            <rect x="8" y="10" width="66" height="6" rx="1" fill="#334155" />
+                            <rect x="112" y="9" width="60" height="20" rx="2" fill="#ffffff" stroke="#93c5fd" strokeWidth="0.6" />
+                            <rect x="112" y="9" width="60" height="6" fill={softColor} />
                             <rect x="8" y="33" width="80" height="15" rx="2" fill="#ffffff" stroke="#cbd5e1" strokeWidth="0.6" />
                             <rect x="92" y="33" width="80" height="15" rx="2" fill="#ffffff" stroke="#cbd5e1" strokeWidth="0.6" />
-                            <rect x="8" y="52" width="164" height="7" fill="#1e293b" />
-                            <rect x="8" y="60" width="164" height="8" fill="#f8fafc" />
-                            <rect x="8" y="72" width="20" height="18" rx="1" fill="#e2e8f0" />
-                            <rect x="102" y="72" width="70" height="18" rx="2" fill={softColor} stroke="#cbd5e1" strokeWidth="0.6" />
+                            <rect x="8" y="52" width="164" height="7" fill={softColor} stroke="#93c5fd" strokeWidth="0.5" />
+                            <rect x="8" y="60" width="164" height="8" fill="#ffffff" />
+                            <rect x="8" y="72" width="20" height="18" rx="1" fill="#f1f5f9" stroke="#cbd5e1" strokeWidth="0.5" />
+                            <rect x="102" y="72" width="70" height="18" rx="2" fill={softColor} stroke="#93c5fd" strokeWidth="0.6" />
                           </>
                         )}
                       </svg>
@@ -637,9 +769,10 @@ export const SetupTab: React.FC<Props> = ({
                       })
                     }
                   >
-                    <option value="EXECUTIVE_BAND">Executive Navy</option>
-                    <option value="CLASSIC_LEDGER">Classic Tax Ledger (Boxed)</option>
-                    <option value="MINIMAL_SLATE">Minimal Studio Slate</option>
+                    <option value="EXECUTIVE_BAND">Executive Clean (Light Blue)</option>
+                    <option value="CLASSIC_LEDGER">Classic Tax Ledger (Light Grid)</option>
+                    <option value="MINIMAL_SLATE">Minimal Studio Light</option>
+                    <option value="PRINTER_FRIENDLY">Printer-Friendly (B&amp;W)</option>
                   </Select>
                   {t.is_default !== 1 && (
                     <Button size="sm" variant="outline" onClick={() => void setTemplateDefault(t)}>
@@ -650,16 +783,20 @@ export const SetupTab: React.FC<Props> = ({
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="flex flex-wrap items-end gap-2">
-                  <div className="flex-1 min-w-[240px]">
-                    <Label htmlFor={`tmpl-footer-${t.id}`}>Footer Note / Declaration</Label>
-                    <Input
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="flex-1 min-w-[260px]">
+                    <Label htmlFor={`tmpl-footer-${t.id}`}>
+                      Payment Terms &amp; Conditions (Printed on Invoice PDF)
+                    </Label>
+                    <Textarea
                       id={`tmpl-footer-${t.id}`}
+                      rows={4}
+                      className="text-xs leading-relaxed"
                       value={footerDrafts[t.id] ?? (t.footer_notes || '')}
                       onChange={(e) =>
                         setFooterDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
                       }
-                      placeholder="e.g. Thank you for your business."
+                      placeholder="1. Payment due on or before the due date..."
                     />
                   </div>
                   <Button
@@ -672,7 +809,7 @@ export const SetupTab: React.FC<Props> = ({
                     }
                   >
                     <Check className="h-4 w-4" aria-hidden="true" />
-                    <span>Save Footer</span>
+                    <span>Save Terms</span>
                   </Button>
                 </div>
 

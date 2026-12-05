@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS businesses (
   address TEXT NOT NULL,
   pan TEXT,
   signatory_name TEXT,
+  signature_image_data TEXT,
+  signing_public_key_pem TEXT,
+  signing_private_key_encrypted TEXT,
+  signing_key_fingerprint TEXT,
   email TEXT,
   phone TEXT,
   base_currency TEXT NOT NULL DEFAULT 'INR',
@@ -30,8 +34,14 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'accountant' CHECK (role IN ('admin', 'accountant', 'viewer')),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS applied_migrations (
+  key TEXT PRIMARY KEY,
+  applied_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -60,7 +70,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
   auto_backup_enabled INTEGER NOT NULL DEFAULT 1 CHECK (auto_backup_enabled IN (0, 1)),
   auto_backup_frequency TEXT NOT NULL DEFAULT 'daily' CHECK (auto_backup_frequency IN ('daily', 'weekly', 'on_close')),
   max_backups_to_keep INTEGER NOT NULL DEFAULT 10,
-  include_key_in_backup INTEGER NOT NULL DEFAULT 1 CHECK (include_key_in_backup IN (0, 1)),
+  include_key_in_backup INTEGER NOT NULL DEFAULT 0 CHECK (include_key_in_backup IN (0, 1)),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -207,7 +217,7 @@ CREATE TABLE IF NOT EXISTS invoice_templates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   business_id INTEGER NOT NULL,
   name TEXT NOT NULL,
-  layout_style TEXT NOT NULL DEFAULT 'EXECUTIVE_BAND' CHECK (layout_style IN ('EXECUTIVE_BAND', 'CLASSIC_LEDGER', 'MINIMAL_SLATE')),
+  layout_style TEXT NOT NULL DEFAULT 'EXECUTIVE_BAND' CHECK (layout_style IN ('EXECUTIVE_BAND', 'CLASSIC_LEDGER', 'MINIMAL_SLATE', 'PRINTER_FRIENDLY')),
   show_tax_section INTEGER NOT NULL DEFAULT 1 CHECK (show_tax_section IN (0, 1)),
   show_bank_section INTEGER NOT NULL DEFAULT 1 CHECK (show_bank_section IN (0, 1)),
   show_upi INTEGER NOT NULL DEFAULT 1 CHECK (show_upi IN (0, 1)),
@@ -259,6 +269,15 @@ CREATE TABLE IF NOT EXISTS invoices (
   tds_credit_receivable_paise INTEGER NOT NULL DEFAULT 0,
   remaining_balance_paise INTEGER NOT NULL DEFAULT 0,
   notes TEXT,
+  digitally_signed INTEGER NOT NULL DEFAULT 0 CHECK (digitally_signed IN (0, 1)),
+  signed_at TEXT,
+  signed_by TEXT,
+  signature_digest TEXT,
+  signature_value TEXT,
+  signer_fingerprint TEXT,
+  revision_number INTEGER NOT NULL DEFAULT 0,
+  last_revision_reason TEXT,
+  last_revised_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
@@ -293,6 +312,20 @@ CREATE TABLE IF NOT EXISTS invoice_items (
   FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
   FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE SET NULL,
   FOREIGN KEY (gst_rate_id) REFERENCES gst_rates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoice_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL,
+  revision_number INTEGER NOT NULL,
+  revision_reason TEXT NOT NULL,
+  revised_by TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+  UNIQUE (business_id, invoice_id, revision_number)
 );
 
 CREATE TABLE IF NOT EXISTS invoice_tax_details (
@@ -448,6 +481,7 @@ CREATE INDEX IF NOT EXISTS idx_services_business ON services(business_id, is_act
 CREATE INDEX IF NOT EXISTS idx_templates_business ON invoice_templates(business_id, is_default);
 CREATE INDEX IF NOT EXISTS idx_invoices_business_date ON invoices(business_id, invoice_date, financial_year);
 CREATE INDEX IF NOT EXISTS idx_invoices_client ON invoices(business_id, client_id);
+CREATE INDEX IF NOT EXISTS idx_invoice_revisions_invoice ON invoice_revisions(business_id, invoice_id, revision_number);
 CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items(business_id, invoice_id);
 CREATE INDEX IF NOT EXISTS idx_invoice_tax_details_biz ON invoice_tax_details(business_id, invoice_id);
 CREATE INDEX IF NOT EXISTS idx_invoice_tds_details_biz ON invoice_tds_details(business_id, invoice_id, financial_year);

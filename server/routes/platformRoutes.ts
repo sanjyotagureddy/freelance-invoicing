@@ -4,11 +4,16 @@ import path from 'node:path';
 import { z } from 'zod';
 import {
   authenticateUser,
+  changeOwnPassword,
+  createFirstAdmin,
   createUser,
   listUsers,
   logoutSession,
+  needsFirstRunSetup,
+  PASSWORD_MIN_LENGTH,
   updateUser,
 } from '../services/authService.js';
+import { seedDemoDataIfEmpty } from '../db/seedDemo.js';
 import {
   checkDatabaseIntegrity,
   createBackup,
@@ -17,10 +22,12 @@ import {
   getBackupStatus,
   listBackups,
   restoreBackup,
+  rotateMasterKey,
   verifyBackupFile,
   type DbContext,
 } from '../services/backupService.js';
 import { getAppSettings, updateAppSettings } from '../services/settingsService.js';
+import { isMasterKeyProtectedOnDisk } from '../utils/crypto.js';
 import { requireAdmin, requireAuth } from './middleware.js';
 
 export function createPlatformRouter(ctx: DbContext): express.Router {
@@ -61,6 +68,80 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     res.json({ user: req.authUser ?? null });
   });
 
+  router.get('/auth/setup-status', (_req, res) => {
+    const bizCount = (
+      ctx.db.prepare('SELECT COUNT(*) AS cnt FROM businesses').get() as { cnt: number }
+    ).cnt;
+    res.json({
+      needsSetup: needsFirstRunSetup(ctx.db),
+      hasBusinesses: bizCount > 0,
+    });
+  });
+
+  const firstRunSetupSchema = z.object({
+    username: z.string().min(2).max(50),
+    fullName: z.string().min(1).max(100),
+    password: z.string().min(PASSWORD_MIN_LENGTH),
+    loadDemoData: z.boolean().optional(),
+  });
+
+  router.post('/auth/setup', (req, res) => {
+    try {
+      const data = firstRunSetupSchema.parse(req.body);
+      const { user, token } = createFirstAdmin(ctx.db, {
+        username: data.username,
+        fullName: data.fullName,
+        password: data.password,
+      });
+      if (data.loadDemoData) {
+        seedDemoDataIfEmpty(ctx.db);
+      }
+      res.status(201).json({ user, token });
+    } catch (err: any) {
+      const msg = err?.message || 'Setup failed';
+      res
+        .status(msg.includes('already exists') || msg.includes('already completed') ? 409 : 400)
+        .json({ error: msg });
+    }
+  });
+
+  const changePasswordSchema = z.object({
+    currentPassword: z.string().min(1),
+    newPassword: z.string().min(PASSWORD_MIN_LENGTH),
+  });
+
+  router.post('/auth/change-password', requireAuth, (req, res) => {
+    try {
+      const data = changePasswordSchema.parse(req.body);
+      const user = changeOwnPassword(
+        ctx.db,
+        req.authUser!.id,
+        data.currentPassword,
+        data.newPassword
+      );
+      res.json({ user });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/demo/load', requireAdmin, (_req, res) => {
+    try {
+      const bizCount = (
+        ctx.db.prepare('SELECT COUNT(*) AS cnt FROM businesses').get() as { cnt: number }
+      ).cnt;
+      if (bizCount > 0) {
+        return res
+          .status(400)
+          .json({ error: 'Sample data can only be loaded into an empty workspace.' });
+      }
+      seedDemoDataIfEmpty(ctx.db);
+      res.status(201).json({ ok: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // =========================================================================
   // LOCAL USERS & ROLES (Admin)
   // =========================================================================
@@ -71,8 +152,9 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   const createUserSchema = z.object({
     username: z.string().min(2).max(50),
     fullName: z.string().min(1).max(100),
-    password: z.string().min(6),
+    password: z.string().min(PASSWORD_MIN_LENGTH),
     role: z.enum(['admin', 'accountant', 'viewer']),
+    mustChangePassword: z.boolean().optional(),
   });
 
   router.post('/users', requireAdmin, (req, res) => {
@@ -89,7 +171,8 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     fullName: z.string().min(1).max(100).optional(),
     role: z.enum(['admin', 'accountant', 'viewer']).optional(),
     isActive: z.boolean().optional(),
-    newPassword: z.string().min(6).optional(),
+    newPassword: z.string().min(PASSWORD_MIN_LENGTH).optional(),
+    mustChangePassword: z.boolean().optional(),
   });
 
   router.put('/users/:userId', requireAdmin, (req, res) => {
@@ -142,7 +225,17 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
         status: getBackupStatus(ctx),
         paths: ctx.paths,
         integrity: checkDatabaseIntegrity(ctx.db),
+        keyProtected: isMasterKeyProtectedOnDisk(),
       });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/backups/rotate-key', requireAdmin, (req, res) => {
+    try {
+      const result = rotateMasterKey(ctx, req.authUser!.username);
+      res.json({ ok: true, ...result });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -187,7 +280,7 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     try {
       const tempDest = path.join(ctx.paths.backupsDir, `export-${Date.now()}.db`);
       exportDatabaseSnapshot(ctx, tempDest, req.authUser!.username);
-      res.download(tempDest, `bharatledger-backup-${new Date().toISOString().slice(0, 10)}.db`, () => {
+      res.download(tempDest, `lekhyra-backup-${new Date().toISOString().slice(0, 10)}.db`, () => {
         try {
           if (fs.existsSync(tempDest)) fs.unlinkSync(tempDest);
         } catch {
