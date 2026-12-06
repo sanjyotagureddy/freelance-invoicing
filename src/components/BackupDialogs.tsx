@@ -122,7 +122,7 @@ export const BackupDialogs: React.FC<Props> = ({
                   <TableBody>
                     {(
                       [
-                        ['Businesses (Tenants)', 'businesses'],
+                        ['My Businesses', 'businesses'],
                         ['Clients', 'clients'],
                         ['Invoices', 'invoices'],
                         ['Payments', 'payments'],
@@ -132,7 +132,9 @@ export const BackupDialogs: React.FC<Props> = ({
                       ] as const
                     ).map(([label, key]) => (
                       <TableRow key={key}>
-                        <TableCell>{label}</TableCell>
+                        <TableHead scope="row" className="font-medium normal-case tracking-normal">
+                          {label}
+                        </TableHead>
                         <TableCell className="text-right tabular-nums">
                           {restoreCandidate.currentSummary[key]}
                         </TableCell>
@@ -148,7 +150,8 @@ export const BackupDialogs: React.FC<Props> = ({
 
             <Alert variant="warning" title="Explicit Restore Steps">
               <div>
-                1. Save an automatic <code className="font-mono">pre-restore</code> safety copy of your current live database.
+                1. Save an automatic <code className="font-mono">pre-restore</code> safety copy of
+                your current live database.
               </div>
               <div>
                 2. Close the live SQLite connection and replace it with the verified backup file.

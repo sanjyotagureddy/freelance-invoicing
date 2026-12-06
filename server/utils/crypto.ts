@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { AppError, badRequest } from './errors.js';
 
 export interface MasterKeyProtector {
   isAvailable: () => boolean;
@@ -51,14 +52,16 @@ function readKeyFile(keyPath: string): Buffer | null {
   const raw = fs.readFileSync(keyPath, 'utf8').trim();
   if (raw.startsWith(SEALED_PREFIX)) {
     if (!keyProtector?.isAvailable()) {
-      throw new Error(
-        'Bank master key is sealed with OS Keychain (safeStorage) and cannot be unlocked outside Electron without BANK_ENCRYPTION_KEY.'
+      throw new AppError(
+        'Bank master key is sealed with OS Keychain (safeStorage) and cannot be unlocked outside Electron without BANK_ENCRYPTION_KEY.',
+        400,
+        'KEY_UNAVAILABLE'
       );
     }
     const sealedBuf = Buffer.from(raw.slice(SEALED_PREFIX.length), 'base64');
     const hex = keyProtector.decryptBuffer(sealedBuf).trim();
     if (!/^[0-9a-fA-F]{64}$/.test(hex)) {
-      throw new Error('Decrypted bank master key has an invalid format.');
+      throw new AppError('Decrypted bank master key has an invalid format.', 500, 'INVALID_KEY');
     }
     return Buffer.from(hex, 'hex');
   }
@@ -110,7 +113,7 @@ export function encryptWithKey(plaintext: string, key: Buffer): string {
 export function decryptWithKey(payload: string, key: Buffer): string {
   const parts = payload.split(':');
   if (parts.length !== 3) {
-    throw new Error('Invalid encrypted payload format');
+    throw badRequest('Invalid encrypted payload format');
   }
   const [ivB64, tagB64, ctB64] = parts;
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
@@ -141,7 +144,7 @@ export function prepareKeyRotation(): {
   commitNextKey: () => void;
 } {
   if (process.env.BANK_ENCRYPTION_KEY) {
-    throw new Error('Cannot rotate key managed via BANK_ENCRYPTION_KEY environment variable.');
+    throw badRequest('Cannot rotate key managed via BANK_ENCRYPTION_KEY environment variable.');
   }
   const currentKey = Buffer.from(getMasterKey());
   const nextKey = crypto.randomBytes(32);

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArrowCounterClockwise,
@@ -28,7 +28,17 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Input, Label, Select, Switch } from '../components/ui/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import {
+  PaginationBar,
+  SortableTableHead,
+  sortTableRows,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../components/ui/table';
 import { BackupDialogs, type ManualPathPromptState } from '../components/BackupDialogs';
 
 interface Props {
@@ -89,7 +99,9 @@ export const BackupPage: React.FC<Props> = ({
   const [archiving, setArchiving] = useState(false);
   const [archiveMonth, setArchiveMonth] = useState(currentMonthKey);
   const [monthFilter, setMonthFilter] = useState('all');
-  const [archiveScopeFilter, setArchiveScopeFilter] = useState<'all' | 'active' | 'archived'>('all');
+  const [archiveScopeFilter, setArchiveScopeFilter] = useState<'all' | 'active' | 'archived'>(
+    'all'
+  );
 
   const load = async () => {
     setLoadError(null);
@@ -411,13 +423,38 @@ export const BackupPage: React.FC<Props> = ({
       !b.fileName.startsWith('pre-restore-') &&
       (b.monthKey || b.createdAt.slice(0, 7)) < currentMonthKey
   ).length;
-  const filteredBackups = backups.filter((b) => {
-    const mk = b.monthKey || b.createdAt.slice(0, 7);
-    if (monthFilter !== 'all' && mk !== monthFilter) return false;
-    if (archiveScopeFilter === 'archived' && !b.isArchived) return false;
-    if (archiveScopeFilter === 'active' && b.isArchived) return false;
-    return true;
-  });
+  const [backupSortBy, setBackupSortBy] = useState<'fileName' | 'createdAt' | 'sizeBytes'>(
+    'createdAt'
+  );
+  const [backupSortDir, setBackupSortDir] = useState<'asc' | 'desc'>('desc');
+  const [backupPage, setBackupPage] = useState(1);
+  const [backupPageSize, setBackupPageSize] = useState(15);
+
+  const toggleBackupSort = (key: 'fileName' | 'createdAt' | 'sizeBytes') => {
+    if (backupSortBy === key) {
+      setBackupSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setBackupSortBy(key);
+      setBackupSortDir('desc');
+    }
+    setBackupPage(1);
+  };
+
+  const filteredBackups = useMemo(() => {
+    const filtered = backups.filter((b) => {
+      const mk = b.monthKey || b.createdAt.slice(0, 7);
+      if (monthFilter !== 'all' && mk !== monthFilter) return false;
+      if (archiveScopeFilter === 'archived' && !b.isArchived) return false;
+      if (archiveScopeFilter === 'active' && b.isArchived) return false;
+      return true;
+    });
+    return sortTableRows(filtered, backupSortBy, backupSortDir, (b, key) => b[key]);
+  }, [backups, monthFilter, archiveScopeFilter, backupSortBy, backupSortDir]);
+
+  const pagedBackups = useMemo(() => {
+    const start = (backupPage - 1) * backupPageSize;
+    return filteredBackups.slice(start, start + backupPageSize);
+  }, [filteredBackups, backupPage, backupPageSize]);
 
   return (
     <div className="space-y-5">
@@ -427,7 +464,8 @@ export const BackupPage: React.FC<Props> = ({
             Backup, Auto-Backup &amp; Recovery
           </h1>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Save verified SQLite hot backups to a local drive, USB, or OneDrive/Google Drive synced folder
+            Save verified SQLite hot backups to a local drive, USB, or OneDrive/Google Drive synced
+            folder
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -488,7 +526,7 @@ export const BackupPage: React.FC<Props> = ({
             )}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               Last Successful Backup
             </div>
             {lastBackup ? (
@@ -498,14 +536,14 @@ export const BackupPage: React.FC<Props> = ({
                   {lastBackup.createdAt.slice(0, 19).replace('T', ' ')} (
                   {lastBackup.isAutomatic ? 'Automatic' : 'Manual'})
                 </div>
-                <div className="font-mono text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                <div className="font-mono text-xs text-[var(--text-secondary)] truncate mt-0.5">
                   {lastBackup.filePath} ({fmtBytes(lastBackup.sizeBytes)})
                 </div>
               </>
             ) : (
               <div className="text-xs text-[var(--status-warning)] mt-1">
-                No backup snapshot found yet. Click <strong>Backup Now</strong> to create your
-                first verified SQLite snapshot.
+                No backup snapshot found yet. Click <strong>Backup Now</strong> to create your first
+                verified SQLite snapshot.
               </div>
             )}
           </div>
@@ -533,7 +571,7 @@ export const BackupPage: React.FC<Props> = ({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                 Backup Folder Health
               </div>
               <Badge
@@ -559,7 +597,7 @@ export const BackupPage: React.FC<Props> = ({
                   <code className="font-mono">{status.backupDirectory}</code>
                 </div>
                 {status.directoryError && (
-                  <div className="text-[11px] opacity-90">{status.directoryError}</div>
+                  <div className="text-xs opacity-90">{status.directoryError}</div>
                 )}
                 {isAdmin && (
                   <Button
@@ -579,7 +617,7 @@ export const BackupPage: React.FC<Props> = ({
                     ? `Enabled (${settings.autoBackupFrequency}, keep ${settings.maxBackupsToKeep})`
                     : 'Disabled'}
                 </strong>
-                <div className="font-mono text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                <div className="font-mono text-xs text-[var(--text-muted)] truncate mt-0.5">
                   {settings.backupDirectory}
                 </div>
               </div>
@@ -589,10 +627,10 @@ export const BackupPage: React.FC<Props> = ({
       </div>
 
       {/* Backup Destination & Key Sync Controls */}
-      <Card className="border-indigo-200 dark:border-indigo-900/70 bg-[var(--accent-primary-soft)]/40 p-4 space-y-3">
+      <Card className="border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)]/40 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5">
           <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
+            <div className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
               Configured Destination Directory
             </div>
             <div className="font-mono text-xs text-[var(--text-primary)] truncate mt-0.5">
@@ -626,8 +664,9 @@ export const BackupPage: React.FC<Props> = ({
               Include Encrypted Bank Master Key (
               <code className="font-mono">Lekhyra-Keys/master.key.bak</code>)
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              Required if restoring backups onto another computer so saved bank accounts decrypt cleanly.
+            <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+              Required if restoring backups onto another computer so saved bank accounts decrypt
+              cleanly.
             </div>
           </div>
           <Switch
@@ -683,7 +722,7 @@ export const BackupPage: React.FC<Props> = ({
                 >
                   <div className="min-w-0">
                     <div className="font-semibold text-[var(--text-primary)]">{label}</div>
-                    <div className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                    <div className="font-mono text-xs text-[var(--text-secondary)] truncate">
                       {p}
                     </div>
                   </div>
@@ -705,8 +744,9 @@ export const BackupPage: React.FC<Props> = ({
           <CardHeader>
             <CardTitle>Snapshot Export &amp; Guided Restore</CardTitle>
             <CardDescription>
-              Verifies SQLite integrity and displays a side-by-side record summary before replacing data, saving a{' '}
-              <code className="font-mono">pre-restore</code> safety copy automatically.
+              Verifies SQLite integrity and displays a side-by-side record summary before replacing
+              data, saving a <code className="font-mono">pre-restore</code> safety copy
+              automatically.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -752,7 +792,11 @@ export const BackupPage: React.FC<Props> = ({
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <Archive className="h-4 w-4 text-[var(--accent-primary)]" weight="duotone" aria-hidden="true" />
+              <Archive
+                className="h-4 w-4 text-[var(--accent-primary)]"
+                weight="duotone"
+                aria-hidden="true"
+              />
               <span>Monthly Backup Archiving</span>
             </CardTitle>
             <CardDescription>
@@ -859,15 +903,33 @@ export const BackupPage: React.FC<Props> = ({
           <Table>
             <TableHeader>
               <tr>
-                <TableHead scope="col">Backup File</TableHead>
+                <SortableTableHead
+                  label="Backup File"
+                  active={backupSortBy === 'fileName'}
+                  direction={backupSortDir}
+                  onClick={() => toggleBackupSort('fileName')}
+                />
                 <TableHead scope="col">Type</TableHead>
-                <TableHead scope="col">Created At</TableHead>
-                <TableHead scope="col" className="text-right">Size</TableHead>
-                <TableHead scope="col" className="text-right">Actions</TableHead>
+                <SortableTableHead
+                  label="Created At"
+                  active={backupSortBy === 'createdAt'}
+                  direction={backupSortDir}
+                  onClick={() => toggleBackupSort('createdAt')}
+                />
+                <SortableTableHead
+                  label="Size"
+                  align="right"
+                  active={backupSortBy === 'sizeBytes'}
+                  direction={backupSortDir}
+                  onClick={() => toggleBackupSort('sizeBytes')}
+                />
+                <TableHead scope="col" className="text-right">
+                  Actions
+                </TableHead>
               </tr>
             </TableHeader>
             <TableBody>
-              {filteredBackups.length === 0 ? (
+              {pagedBackups.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={5} className="text-center py-8 text-[var(--text-muted)]">
                     {backups.length === 0
@@ -876,98 +938,110 @@ export const BackupPage: React.FC<Props> = ({
                   </TableCell>
                 </TableRow>
               ) : (
-                filteredBackups.map((b) => {
+                pagedBackups.map((b) => {
                   const mk = b.monthKey || b.createdAt.slice(0, 7);
                   const isSafety = b.fileName.startsWith('pre-restore-');
                   return (
-                  <TableRow key={b.filePath}>
-                    <TableCell className="font-mono text-xs font-medium">
-                      <div>{b.fileName}</div>
-                      {b.isArchived && (
-                        <div className="text-[11px] font-sans text-[var(--text-secondary)]">
-                          archive/{mk}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge
-                          variant={
-                            isSafety
-                              ? 'amber'
-                              : b.fileName.startsWith('archive-')
-                                ? 'success'
-                                : b.isAutomatic
-                                  ? 'info'
-                                  : 'neutral'
-                          }
-                        >
-                          {isSafety
-                            ? 'Pre-Restore Safety'
-                            : b.fileName.startsWith('archive-')
-                              ? 'Monthly Snapshot'
-                              : b.isAutomatic
-                                ? 'Automatic'
-                                : 'Manual'}
-                        </Badge>
+                    <TableRow key={b.filePath}>
+                      <TableCell className="font-mono text-xs font-medium">
+                        <div>{b.fileName}</div>
                         {b.isArchived && (
-                          <Badge variant="success">Archived {formatMonthLabel(mk)}</Badge>
+                          <div className="text-xs font-sans text-[var(--text-secondary)]">
+                            archive/{mk}
+                          </div>
                         )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-xs tabular-nums text-[var(--text-secondary)]">
-                      {b.createdAt.slice(0, 19).replace('T', ' ')}
-                    </TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">
-                      {fmtBytes(b.sizeBytes)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="inline-flex gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void openInExplorer(b.filePath)}
-                          aria-label={`Open ${b.fileName}`}
-                          title="Open file location"
-                        >
-                          <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                        </Button>
-                        {isAdmin && !b.isArchived && !isSafety && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              void handleArchiveAction('move_file', {
-                                filePath: b.filePath,
-                                month: mk,
-                              })
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={
+                              isSafety
+                                ? 'amber'
+                                : b.fileName.startsWith('archive-')
+                                  ? 'success'
+                                  : b.isAutomatic
+                                    ? 'info'
+                                    : 'neutral'
                             }
-                            disabled={archiving || busy || verifying}
-                            title={`Archive into ${mk}`}
                           >
-                            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Archive</span>
-                          </Button>
-                        )}
-                        {isAdmin && (
+                            {isSafety
+                              ? 'Pre-Restore Safety'
+                              : b.fileName.startsWith('archive-')
+                                ? 'Monthly Snapshot'
+                                : b.isAutomatic
+                                  ? 'Automatic'
+                                  : 'Manual'}
+                          </Badge>
+                          {b.isArchived && (
+                            <Badge variant="success">Archived {formatMonthLabel(mk)}</Badge>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs tabular-nums text-[var(--text-secondary)]">
+                        {b.createdAt.slice(0, 19).replace('T', ' ')}
+                      </TableCell>
+                      <TableCell className="text-right text-xs tabular-nums">
+                        {fmtBytes(b.sizeBytes)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex gap-1.5">
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => void startRestoreFlow(b.filePath)}
-                            disabled={busy || verifying}
+                            onClick={() => void openInExplorer(b.filePath)}
+                            aria-label={`Open ${b.fileName}`}
+                            title="Open file location"
                           >
-                            <ArrowCounterClockwise className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Verify &amp; Restore</span>
+                            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                           </Button>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
+                          {isAdmin && !b.isArchived && !isSafety && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                void handleArchiveAction('move_file', {
+                                  filePath: b.filePath,
+                                  month: mk,
+                                })
+                              }
+                              disabled={archiving || busy || verifying}
+                              title={`Archive into ${mk}`}
+                            >
+                              <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Archive</span>
+                            </Button>
+                          )}
+                          {isAdmin && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void startRestoreFlow(b.filePath)}
+                              disabled={busy || verifying}
+                            >
+                              <ArrowCounterClockwise className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Verify &amp; Restore</span>
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
                   );
                 })
               )}
             </TableBody>
           </Table>
+          {filteredBackups.length > backupPageSize && (
+            <PaginationBar
+              page={backupPage}
+              totalItems={filteredBackups.length}
+              pageSize={backupPageSize}
+              onPageChange={setBackupPage}
+              onPageSizeChange={(n) => {
+                setBackupPageSize(n);
+                setBackupPage(1);
+              }}
+            />
+          )}
         </CardContent>
       </Card>
 

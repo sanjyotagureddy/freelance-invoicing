@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Percent, PlusCircle } from '@phosphor-icons/react';
 import { INDIAN_STATES, extractStateCodeFromGstin } from '../../shared/indianStates';
 import type {
@@ -10,13 +10,24 @@ import type {
   RoundingMode,
 } from '../../shared/types';
 import { apiRequest } from '../api';
+import { useToast } from '../lib/toast';
 import { bpsToInput, formatBps, parsePercentToBps } from '../utils/format';
 import { Alert } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { Input, Label, Select, Switch, Textarea } from './ui/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
+import {
+  PaginationBar,
+  SortableTableHead,
+  sortTableRows,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from './ui/table';
 
 interface Props {
   businessId: number;
@@ -26,6 +37,11 @@ interface Props {
 }
 
 export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRefresh }) => {
+  const { notify } = useToast();
+  const [sortBy, setSortBy] = useState<'name' | 'rate_bps' | 'effective_from'>('rate_bps');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
   const [gstEnabled, setGstEnabled] = useState(true);
   const [gstin, setGstin] = useState('');
   const [registeredAddress, setRegisteredAddress] = useState('');
@@ -120,16 +136,55 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
   };
 
   const toggleRateActive = async (rate: GstRate) => {
+    const nextActive = rate.is_active !== 1;
     try {
       await apiRequest(`/businesses/${businessId}/gst-rates/${rate.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ is_active: rate.is_active !== 1 }),
+        body: JSON.stringify({ is_active: nextActive }),
       });
       onRefresh();
+      notify({
+        type: 'success',
+        title: `GST Rate ${nextActive ? 'Activated' : 'Deactivated'}`,
+        description: rate.name,
+        action: {
+          label: 'Undo',
+          onClick: async () => {
+            await apiRequest(`/businesses/${businessId}/gst-rates/${rate.id}`, {
+              method: 'PUT',
+              body: JSON.stringify({ is_active: !nextActive }),
+            });
+            onRefresh();
+          },
+        },
+      });
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message });
     }
   };
+
+  const toggleSort = (key: 'name' | 'rate_bps' | 'effective_from') => {
+    if (sortBy === key) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(key);
+      setSortDir('asc');
+    }
+    setPage(1);
+  };
+
+  const sortedRates = useMemo(
+    () =>
+      sortTableRows(gstRates, sortBy, sortDir, (r, key) =>
+        key === 'rate_bps' ? r.rate_bps : key === 'effective_from' ? r.effective_from : r.name
+      ),
+    [gstRates, sortBy, sortDir]
+  );
+
+  const pagedRates = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return sortedRates.slice(start, start + pageSize);
+  }, [sortedRates, page, pageSize]);
 
   const setAsDefaultRate = async (rate: GstRate) => {
     try {
@@ -152,7 +207,9 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
           <CardHeader className="flex-row items-center justify-between gap-2">
             <div>
               <CardTitle>Business GST Registration &amp; Defaults</CardTitle>
-              <CardDescription>Place-of-origin state code, GSTIN &amp; default tax calculation preferences</CardDescription>
+              <CardDescription>
+                Place-of-origin state code, GSTIN &amp; default tax calculation preferences
+              </CardDescription>
             </div>
             <Badge variant={gstEnabled ? 'success' : 'neutral'}>
               {gstEnabled ? 'GST Enabled' : 'GST Disabled'}
@@ -161,7 +218,10 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
           <CardContent>
             <form onSubmit={saveConfig} className="space-y-4">
               <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
-                <label htmlFor="gst-enabled-switch" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                <label
+                  htmlFor="gst-enabled-switch"
+                  className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                >
                   Enable GST calculation for this business
                 </label>
                 <Switch
@@ -301,7 +361,9 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
         <Card>
           <CardHeader>
             <CardTitle>Add Custom GST Rate / SAC Preset</CardTitle>
-            <CardDescription>Create slab presets (0%, 5%, 12%, 18%, 28%, Exempt, SEZ LUT)</CardDescription>
+            <CardDescription>
+              Create slab presets (0%, 5%, 12%, 18%, 28%, Exempt, SEZ LUT)
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={addRate} className="space-y-4">
@@ -365,7 +427,10 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
               </div>
 
               <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
-                <label htmlFor="rate-default" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                <label
+                  htmlFor="rate-default"
+                  className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                >
                   Set as default GST rate for this business
                 </label>
                 <Switch
@@ -388,28 +453,50 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
         <CardHeader className="flex-row items-center justify-between gap-2 pb-3">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <Percent className="h-4 w-4 text-[var(--accent-primary)]" weight="duotone" aria-hidden="true" />
+              <Percent
+                className="h-4 w-4 text-[var(--accent-primary)]"
+                weight="duotone"
+                aria-hidden="true"
+              />
               <span>Configured GST Rates &amp; Taxability Rules ({gstRates.length})</span>
             </CardTitle>
-            <CardDescription>Auto-splits total rate cleanly into CGST + SGST (Intra) or IGST (Inter)</CardDescription>
+            <CardDescription>
+              Auto-splits total rate cleanly into CGST + SGST (Intra) or IGST (Inter)
+            </CardDescription>
           </div>
         </CardHeader>
         <CardContent className="pt-0">
           <Table>
             <TableHeader>
               <tr>
-                <TableHead>Name</TableHead>
+                <SortableTableHead
+                  label="Name"
+                  active={sortBy === 'name'}
+                  direction={sortDir}
+                  onClick={() => toggleSort('name')}
+                />
                 <TableHead>Taxability</TableHead>
-                <TableHead className="text-right">Total Rate</TableHead>
+                <SortableTableHead
+                  label="Total Rate"
+                  align="right"
+                  active={sortBy === 'rate_bps'}
+                  direction={sortDir}
+                  onClick={() => toggleSort('rate_bps')}
+                />
                 <TableHead className="text-right">CGST / SGST / IGST</TableHead>
                 <TableHead>SAC</TableHead>
-                <TableHead>Effective From</TableHead>
+                <SortableTableHead
+                  label="Effective From"
+                  active={sortBy === 'effective_from'}
+                  direction={sortDir}
+                  onClick={() => toggleSort('effective_from')}
+                />
                 <TableHead>Status</TableHead>
                 <TableHead>Actions</TableHead>
               </tr>
             </TableHeader>
             <TableBody>
-              {gstRates.map((r) => (
+              {pagedRates.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell>
                     <strong className="text-[var(--text-primary)]">{r.name}</strong>{' '}
@@ -449,6 +536,18 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
               ))}
             </TableBody>
           </Table>
+          {sortedRates.length > pageSize && (
+            <PaginationBar
+              page={page}
+              totalItems={sortedRates.length}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={(n) => {
+                setPageSize(n);
+                setPage(1);
+              }}
+            />
+          )}
         </CardContent>
       </Card>
     </div>

@@ -44,10 +44,17 @@ import {
   removeUserPasskey,
 } from '../services/webauthnService.js';
 import { isMasterKeyProtectedOnDisk } from '../utils/crypto.js';
+import {
+  createSetupCodeGuard,
+  SETUP_CODE_HEADER,
+  type SetupCodeGuard,
+} from '../utils/apiSecurity.js';
+import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 import { requireAdmin, requireAuth } from './middleware.js';
 
-export function createPlatformRouter(ctx: DbContext): express.Router {
+export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard): express.Router {
   const router = express.Router();
+  const activeSetupGuard = setupGuard ?? createSetupCodeGuard({ hasApiSecret: false });
 
   // =========================================================================
   // AUTHENTICATION
@@ -58,21 +65,17 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/auth/login', (req, res) => {
-    try {
-      const { username, password } = loginSchema.parse(req.body);
-      const { user, token } = authenticateUser(ctx.db, username, password);
-      let autoBackup = null;
-      if (user.role === 'admin') {
-        try {
-          autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
-        } catch {
-          // Do not block login if configured backup directory is temporarily unavailable
-        }
+    const { username, password } = loginSchema.parse(req.body);
+    const { user, token } = authenticateUser(ctx.db, username, password);
+    let autoBackup = null;
+    if (user.role === 'admin') {
+      try {
+        autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
+      } catch {
+        // Do not block login if configured backup directory is temporarily unavailable
       }
-      res.json({ user, token, autoBackup });
-    } catch (err: any) {
-      res.status(401).json({ error: err.message });
     }
+    res.json({ user, token, autoBackup });
   });
 
   router.post('/auth/logout', (req, res) => {
@@ -91,6 +94,7 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     res.json({
       needsSetup: needsFirstRunSetup(ctx.db),
       hasBusinesses: bizCount > 0,
+      requiresSetupCode: !activeSetupGuard.hasApiSecret,
     });
   });
 
@@ -99,26 +103,38 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     fullName: z.string().min(1).max(100),
     password: z.string().min(PASSWORD_MIN_LENGTH),
     loadDemoData: z.boolean().optional(),
+    setupCode: z.string().optional(),
   });
 
   router.post('/auth/setup', (req, res) => {
-    try {
-      const data = firstRunSetupSchema.parse(req.body);
-      const { user, token } = createFirstAdmin(ctx.db, {
-        username: data.username,
-        fullName: data.fullName,
-        password: data.password,
-      });
-      if (data.loadDemoData) {
-        seedDemoDataIfEmpty(ctx.db);
-      }
-      res.status(201).json({ user, token });
-    } catch (err: any) {
-      const msg = err?.message || 'Setup failed';
-      res
-        .status(msg.includes('already exists') || msg.includes('already completed') ? 409 : 400)
-        .json({ error: msg });
+    if (!needsFirstRunSetup(ctx.db)) {
+      throw conflict('Initial administrator account already exists.');
     }
+
+    if (!activeSetupGuard.hasApiSecret) {
+      const headerCode =
+        typeof req.headers[SETUP_CODE_HEADER] === 'string'
+          ? req.headers[SETUP_CODE_HEADER]
+          : undefined;
+      const bodyCode = typeof req.body?.setupCode === 'string' ? req.body.setupCode : undefined;
+      if (!activeSetupGuard.verify(headerCode ?? bodyCode)) {
+        throw forbidden(
+          'Invalid or missing one-time setup code. Enter the code printed in the server console.'
+        );
+      }
+    }
+
+    const data = firstRunSetupSchema.parse(req.body);
+    const { user, token } = createFirstAdmin(ctx.db, {
+      username: data.username,
+      fullName: data.fullName,
+      password: data.password,
+    });
+    activeSetupGuard.consume();
+    if (data.loadDemoData) {
+      seedDemoDataIfEmpty(ctx.db);
+    }
+    res.status(201).json({ user, token });
   });
 
   const changePasswordSchema = z.object({
@@ -127,18 +143,14 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/auth/change-password', requireAuth, (req, res) => {
-    try {
-      const data = changePasswordSchema.parse(req.body);
-      const user = changeOwnPassword(
-        ctx.db,
-        req.authUser!.id,
-        data.currentPassword,
-        data.newPassword
-      );
-      res.json({ user });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const data = changePasswordSchema.parse(req.body);
+    const user = changeOwnPassword(
+      ctx.db,
+      req.authUser!.id,
+      data.currentPassword,
+      data.newPassword
+    );
+    res.json({ user });
   });
 
   // WebAuthn / Biometric Passkey routes
@@ -148,35 +160,27 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/auth/webauthn/login/options', async (req, res) => {
-    try {
-      const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
-      const payload = await beginPasskeyAuthentication(ctx.db, req, username);
-      res.json(payload);
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
+    const payload = await beginPasskeyAuthentication(ctx.db, req, username);
+    res.json(payload);
   });
 
   router.post('/auth/webauthn/login/verify', async (req, res) => {
-    try {
-      const challengeId = String(req.body?.challengeId || '');
-      const response = req.body?.response;
-      if (!challengeId || !response) {
-        return res.status(400).json({ error: 'challengeId and WebAuthn response are required.' });
-      }
-      const { user, token } = await finishPasskeyAuthentication(ctx.db, challengeId, response);
-      let autoBackup = null;
-      if (user.role === 'admin') {
-        try {
-          autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
-        } catch {
-          // Do not block login if configured backup directory is temporarily unavailable
-        }
-      }
-      res.json({ user, token, autoBackup });
-    } catch (err: any) {
-      res.status(401).json({ error: err.message });
+    const challengeId = String(req.body?.challengeId || '');
+    const response = req.body?.response;
+    if (!challengeId || !response) {
+      throw badRequest('challengeId and WebAuthn response are required.');
     }
+    const { user, token } = await finishPasskeyAuthentication(ctx.db, challengeId, response);
+    let autoBackup = null;
+    if (user.role === 'admin') {
+      try {
+        autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
+      } catch {
+        // Do not block login if configured backup directory is temporarily unavailable
+      }
+    }
+    res.json({ user, token, autoBackup });
   });
 
   router.get('/auth/webauthn/credentials', requireAuth, (req, res) => {
@@ -184,33 +188,25 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/auth/webauthn/register/options', requireAuth, async (req, res) => {
-    try {
-      const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req);
-      res.json(payload);
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req);
+    res.json(payload);
   });
 
   router.post('/auth/webauthn/register/verify', requireAuth, async (req, res) => {
-    try {
-      const challengeId = String(req.body?.challengeId || '');
-      const response = req.body?.response;
-      const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined;
-      if (!challengeId || !response) {
-        return res.status(400).json({ error: 'challengeId and WebAuthn response are required.' });
-      }
-      const credential = await finishPasskeyRegistration(
-        ctx.db,
-        req.authUser!,
-        challengeId,
-        response,
-        deviceName
-      );
-      res.status(201).json({ credential });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    const challengeId = String(req.body?.challengeId || '');
+    const response = req.body?.response;
+    const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined;
+    if (!challengeId || !response) {
+      throw badRequest('challengeId and WebAuthn response are required.');
     }
+    const credential = await finishPasskeyRegistration(
+      ctx.db,
+      req.authUser!,
+      challengeId,
+      response,
+      deviceName
+    );
+    res.status(201).json({ credential });
   });
 
   router.delete('/auth/webauthn/credentials/:credentialId', requireAuth, (req, res) => {
@@ -219,26 +215,20 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
       : req.params.credentialId;
     const removed = removeUserPasskey(ctx.db, req.authUser!, rawId);
     if (!removed) {
-      return res.status(404).json({ error: 'Biometric credential not found.' });
+      throw notFound('Biometric credential not found.');
     }
     res.json({ ok: true });
   });
 
   router.post('/demo/load', requireAdmin, (_req, res) => {
-    try {
-      const bizCount = (
-        ctx.db.prepare('SELECT COUNT(*) AS cnt FROM businesses').get() as { cnt: number }
-      ).cnt;
-      if (bizCount > 0) {
-        return res
-          .status(400)
-          .json({ error: 'Sample data can only be loaded into an empty workspace.' });
-      }
-      seedDemoDataIfEmpty(ctx.db);
-      res.status(201).json({ ok: true });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    const bizCount = (
+      ctx.db.prepare('SELECT COUNT(*) AS cnt FROM businesses').get() as { cnt: number }
+    ).cnt;
+    if (bizCount > 0) {
+      throw badRequest('Sample data can only be loaded into an empty workspace.');
     }
+    seedDemoDataIfEmpty(ctx.db);
+    res.status(201).json({ ok: true });
   });
 
   // =========================================================================
@@ -258,13 +248,9 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/users', requireAdmin, (req, res) => {
-    try {
-      const data = createUserSchema.parse(req.body);
-      const user = createUser(ctx.db, data, req.authUser!.username);
-      res.status(201).json({ user });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const data = createUserSchema.parse(req.body);
+    const user = createUser(ctx.db, data, req.authUser!.username);
+    res.status(201).json({ user });
   });
 
   const updateUserSchema = z.object({
@@ -277,57 +263,41 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.put('/users/:userId', requireAdmin, (req, res) => {
-    try {
-      const id = Number(req.params.userId);
-      if (!Number.isInteger(id) || id <= 0) {
-        return res.status(400).json({ error: 'Invalid user ID' });
-      }
-      const data = updateUserSchema.parse(req.body);
-      const user = updateUser(ctx.db, { id, ...data }, req.authUser!.username);
-      res.json({ user });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    const id = Number(req.params.userId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw badRequest('Invalid user ID');
     }
+    const data = updateUserSchema.parse(req.body);
+    const user = updateUser(ctx.db, { id, ...data }, req.authUser!.username);
+    res.json({ user });
   });
 
   router.delete('/users/:userId', requireAdmin, (req, res) => {
-    try {
-      const id = Number(req.params.userId);
-      if (!Number.isInteger(id) || id <= 0) {
-        return res.status(400).json({ error: 'Invalid user ID' });
-      }
-      const result = deleteUserAccount(ctx.db, id, req.authUser!);
-      res.json({ ok: true, ...result });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    const id = Number(req.params.userId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw badRequest('Invalid user ID');
     }
+    const result = deleteUserAccount(ctx.db, id, req.authUser!);
+    res.json({ ok: true, ...result });
   });
 
   router.post('/users/:userId/revoke-sessions', requireAdmin, (req, res) => {
-    try {
-      const id = Number(req.params.userId);
-      if (!Number.isInteger(id) || id <= 0) {
-        return res.status(400).json({ error: 'Invalid user ID' });
-      }
-      const result = revokeUserSessions(ctx.db, id, req.authUser!.username);
-      res.json({ ok: true, ...result });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    const id = Number(req.params.userId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw badRequest('Invalid user ID');
     }
+    const result = revokeUserSessions(ctx.db, id, req.authUser!.username);
+    res.json({ ok: true, ...result });
   });
 
   router.get('/users/:userId/access', requireAdmin, (req, res) => {
-    try {
-      const id = Number(req.params.userId);
-      if (!Number.isInteger(id) || id <= 0) {
-        return res.status(400).json({ error: 'Invalid user ID' });
-      }
-      const accessScope = getUserAccessScope(ctx.db, id);
-      const assignments = listUserTenantAccess(ctx.db, id);
-      res.json({ accessScope, assignments });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    const id = Number(req.params.userId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw badRequest('Invalid user ID');
     }
+    const accessScope = getUserAccessScope(ctx.db, id);
+    const assignments = listUserTenantAccess(ctx.db, id);
+    res.json({ accessScope, assignments });
   });
 
   const userTenantAccessSchema = z.object({
@@ -343,23 +313,19 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.put('/users/:userId/access', requireAdmin, (req, res) => {
-    try {
-      const id = Number(req.params.userId);
-      if (!Number.isInteger(id) || id <= 0) {
-        return res.status(400).json({ error: 'Invalid user ID' });
-      }
-      const data = userTenantAccessSchema.parse(req.body);
-      const result = setUserTenantAccess(
-        ctx.db,
-        id,
-        data.assignments,
-        req.authUser!.username,
-        data.accessScope
-      );
-      res.json(result);
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    const id = Number(req.params.userId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw badRequest('Invalid user ID');
     }
+    const data = userTenantAccessSchema.parse(req.body);
+    const result = setUserTenantAccess(
+      ctx.db,
+      id,
+      data.assignments,
+      req.authUser!.username,
+      data.accessScope
+    );
+    res.json(result);
   });
 
   // WebAuthn / Biometric Passkey routes
@@ -369,35 +335,27 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/auth/webauthn/login/options', async (req, res) => {
-    try {
-      const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
-      const payload = await beginPasskeyAuthentication(ctx.db, req, username);
-      res.json(payload);
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
+    const payload = await beginPasskeyAuthentication(ctx.db, req, username);
+    res.json(payload);
   });
 
   router.post('/auth/webauthn/login/verify', async (req, res) => {
-    try {
-      const challengeId = String(req.body?.challengeId || '');
-      const response = req.body?.response;
-      if (!challengeId || !response) {
-        return res.status(400).json({ error: 'challengeId and WebAuthn response are required.' });
-      }
-      const { user, token } = await finishPasskeyAuthentication(ctx.db, challengeId, response);
-      let autoBackup = null;
-      if (user.role === 'admin') {
-        try {
-          autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
-        } catch {
-          // Do not block login if configured backup directory is temporarily unavailable
-        }
-      }
-      res.json({ user, token, autoBackup });
-    } catch (err: any) {
-      res.status(401).json({ error: err.message });
+    const challengeId = String(req.body?.challengeId || '');
+    const response = req.body?.response;
+    if (!challengeId || !response) {
+      throw badRequest('challengeId and WebAuthn response are required.');
     }
+    const { user, token } = await finishPasskeyAuthentication(ctx.db, challengeId, response);
+    let autoBackup = null;
+    if (user.role === 'admin') {
+      try {
+        autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
+      } catch {
+        // Do not block login if configured backup directory is temporarily unavailable
+      }
+    }
+    res.json({ user, token, autoBackup });
   });
 
   router.get('/auth/webauthn/credentials', requireAuth, (req, res) => {
@@ -405,33 +363,25 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/auth/webauthn/register/options', requireAuth, async (req, res) => {
-    try {
-      const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req);
-      res.json(payload);
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req);
+    res.json(payload);
   });
 
   router.post('/auth/webauthn/register/verify', requireAuth, async (req, res) => {
-    try {
-      const challengeId = String(req.body?.challengeId || '');
-      const response = req.body?.response;
-      const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined;
-      if (!challengeId || !response) {
-        return res.status(400).json({ error: 'challengeId and WebAuthn response are required.' });
-      }
-      const credential = await finishPasskeyRegistration(
-        ctx.db,
-        req.authUser!,
-        challengeId,
-        response,
-        deviceName
-      );
-      res.status(201).json({ credential });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    const challengeId = String(req.body?.challengeId || '');
+    const response = req.body?.response;
+    const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined;
+    if (!challengeId || !response) {
+      throw badRequest('challengeId and WebAuthn response are required.');
     }
+    const credential = await finishPasskeyRegistration(
+      ctx.db,
+      req.authUser!,
+      challengeId,
+      response,
+      deviceName
+    );
+    res.status(201).json({ credential });
   });
 
   router.delete('/auth/webauthn/credentials/:credentialId', requireAuth, (req, res) => {
@@ -440,7 +390,7 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
       : req.params.credentialId;
     const removed = removeUserPasskey(ctx.db, req.authUser!, rawId);
     if (!removed) {
-      return res.status(404).json({ error: 'Biometric credential not found.' });
+      throw notFound('Biometric credential not found.');
     }
     res.json({ ok: true });
   });
@@ -462,49 +412,33 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.put('/settings', requireAdmin, (req, res) => {
-    try {
-      const data = settingsPatchSchema.parse(req.body);
-      const settings = updateAppSettings(ctx.db, ctx.paths, data, req.authUser!.username);
-      res.json({ settings });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const data = settingsPatchSchema.parse(req.body);
+    const settings = updateAppSettings(ctx.db, ctx.paths, data, req.authUser!.username);
+    res.json({ settings });
   });
 
   // =========================================================================
   // BACKUP & RESTORE
   // =========================================================================
   router.get('/backups', requireAuth, (_req, res) => {
-    try {
-      res.json({
-        backups: listBackups(ctx),
-        status: getBackupStatus(ctx),
-        paths: ctx.paths,
-        integrity: checkDatabaseIntegrity(ctx.db),
-        keyProtected: isMasterKeyProtectedOnDisk(),
-      });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    res.json({
+      backups: listBackups(ctx),
+      status: getBackupStatus(ctx),
+      paths: ctx.paths,
+      integrity: checkDatabaseIntegrity(ctx.db),
+      keyProtected: isMasterKeyProtectedOnDisk(),
+    });
   });
 
   router.post('/backups/rotate-key', requireAdmin, (req, res) => {
-    try {
-      const result = rotateMasterKey(ctx, req.authUser!.username);
-      res.json({ ok: true, ...result });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const result = rotateMasterKey(ctx, req.authUser!.username);
+    res.json({ ok: true, ...result });
   });
 
   router.post('/backups/verify', requireAdmin, (req, res) => {
-    try {
-      const filePath = z.string().min(1).parse(req.body?.filePath);
-      const verification = verifyBackupFile(ctx, filePath);
-      res.json({ verification });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const filePath = z.string().min(1).parse(req.body?.filePath);
+    const verification = verifyBackupFile(ctx, filePath);
+    res.json({ verification });
   });
 
   router.get('/backups/integrity', requireAuth, (_req, res) => {
@@ -512,14 +446,9 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/backups/create', requireAdmin, (req, res) => {
-    try {
-      const targetDir =
-        typeof req.body?.targetDir === 'string' ? req.body.targetDir : undefined;
-      const backup = createBackup(ctx, false, req.authUser!.username, targetDir);
-      res.status(201).json({ backup });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const targetDir = typeof req.body?.targetDir === 'string' ? req.body.targetDir : undefined;
+    const backup = createBackup(ctx, false, req.authUser!.username, targetDir);
+    res.status(201).json({ backup });
   });
 
   const archiveBackupsSchema = z.object({
@@ -532,39 +461,27 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   });
 
   router.post('/backups/archive', requireAdmin, (req, res) => {
-    try {
-      const data = archiveBackupsSchema.parse(req.body ?? {});
-      const result = archiveBackupsByMonth(ctx, req.authUser!.username, data);
-      res.status(data.mode === 'create_snapshot' ? 201 : 200).json(result);
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const data = archiveBackupsSchema.parse(req.body ?? {});
+    const result = archiveBackupsByMonth(ctx, req.authUser!.username, data);
+    res.status(data.mode === 'create_snapshot' ? 201 : 200).json(result);
   });
 
   router.post('/backups/restore', requireAdmin, (req, res) => {
-    try {
-      const filePath = z.string().min(1).parse(req.body?.filePath);
-      const result = restoreBackup(ctx, filePath, req.authUser!.username);
-      res.json(result);
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const filePath = z.string().min(1).parse(req.body?.filePath);
+    const result = restoreBackup(ctx, filePath, req.authUser!.username);
+    res.json(result);
   });
 
   router.get('/backups/export-db', requireAdmin, (req, res) => {
-    try {
-      const tempDest = path.join(ctx.paths.backupsDir, `export-${Date.now()}.db`);
-      exportDatabaseSnapshot(ctx, tempDest, req.authUser!.username);
-      res.download(tempDest, `lekhyra-backup-${new Date().toISOString().slice(0, 10)}.db`, () => {
-        try {
-          if (fs.existsSync(tempDest)) fs.unlinkSync(tempDest);
-        } catch {
-          // ignore cleanup
-        }
-      });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
+    const tempDest = path.join(ctx.paths.backupsDir, `export-${Date.now()}.db`);
+    exportDatabaseSnapshot(ctx, tempDest, req.authUser!.username);
+    res.download(tempDest, `lekhyra-backup-${new Date().toISOString().slice(0, 10)}.db`, () => {
+      try {
+        if (fs.existsSync(tempDest)) fs.unlinkSync(tempDest);
+      } catch {
+        // ignore cleanup
+      }
+    });
   });
 
   router.get('/audit-logs', requireAdmin, (req, res) => {
@@ -581,7 +498,7 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     if (search) {
       const pattern = `%${search}%`;
       whereClauses.push(
-        '(changed_by LIKE ? OR action LIKE ? OR entity_type LIKE ? OR COALESCE(reason, \'\') LIKE ? OR COALESCE(new_values_json, \'\') LIKE ?)'
+        "(changed_by LIKE ? OR action LIKE ? OR entity_type LIKE ? OR COALESCE(reason, '') LIKE ? OR COALESCE(new_values_json, '') LIKE ?)"
       );
       params.push(pattern, pattern, pattern, pattern, pattern);
     }

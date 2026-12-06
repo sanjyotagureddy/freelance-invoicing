@@ -9,6 +9,7 @@ import { getDataPaths, openDatabase } from '../server/db/database.ts';
 import { seedDemoDataIfEmpty } from '../server/db/seedDemo.ts';
 import { createApp } from '../server/index.ts';
 import { checkLatestRelease, compareSemver } from '../server/services/updateService.ts';
+import { generateSetupCode } from '../server/utils/apiSecurity.ts';
 import { resetMasterKeyCache } from '../server/utils/crypto.ts';
 
 function extractPdfStreamText(pdfBuf: Buffer): string {
@@ -33,20 +34,26 @@ function extractPdfStreamText(pdfBuf: Buffer): string {
     });
 }
 
+const setupCodesByBaseUrl = new Map<string, string>();
+
 async function startTestServer(dbPath = ':memory:') {
   const paths = getDataPaths(dbPath);
   const db = openDatabase(dbPath);
   const ctx = { db, paths };
-  const app = createApp(ctx);
+  const setupCode = generateSetupCode();
+  const app = createApp(ctx, { mode: 'web', setupCode });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address() as { port: number };
   const baseUrl = `http://127.0.0.1:${addr.port}/api`;
+  setupCodesByBaseUrl.set(baseUrl, setupCode);
   return {
     ctx,
     baseUrl,
+    setupCode,
     close: () =>
       new Promise<void>((resolve) => {
+        setupCodesByBaseUrl.delete(baseUrl);
         server.close(() => {
           try {
             ctx.db.close();
@@ -93,6 +100,7 @@ async function setupAdmin(
     username,
     fullName: 'Workspace Admin',
     password,
+    setupCode: setupCodesByBaseUrl.get(baseUrl),
   });
   assert.equal(res.status, 201, `First-run setup failed for ${username}`);
   return res.data.token as string;
@@ -320,10 +328,9 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     );
     assert.equal(queryTokenReject.status, 401);
 
-    const pdfRes = await fetch(
-      `${srv.baseUrl}/businesses/${biz1Id}/invoices/${inv.id}/pdf`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
+    const pdfRes = await fetch(`${srv.baseUrl}/businesses/${biz1Id}/invoices/${inv.id}/pdf`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     assert.equal(pdfRes.status, 200);
     assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
     const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
@@ -406,12 +413,16 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     assert.equal(setDefRes.data.template.is_default, 1);
 
     // Classic Tax Ledger + Minimal Studio Slate PDFs both render cleanly
-    const classicPdf = await fetch(
-      `${srv.baseUrl}/businesses/${biz1Id}/invoices/${inv.id}/pdf`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
+    const classicPdf = await fetch(`${srv.baseUrl}/businesses/${biz1Id}/invoices/${inv.id}/pdf`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     assert.equal(classicPdf.status, 200);
-    assert.equal(Buffer.from(await classicPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
+    assert.equal(
+      Buffer.from(await classicPdf.arrayBuffer())
+        .subarray(0, 5)
+        .toString('utf8'),
+      '%PDF-'
+    );
 
     // Preview PDF before creating: returns %PDF- without mutating DB or consuming sequence number
     const beforePreviewCount = (
@@ -434,9 +445,7 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
               itemKind: 'EXPENSE',
               description: 'Travel Expenses',
               itemDate: '2026-08-12',
-              subItems: [
-                { label: 'Pune to Mumbai cab', date: '2026-08-12', amountPaise: 200000 },
-              ],
+              subItems: [{ label: 'Pune to Mumbai cab', date: '2026-08-12', amountPaise: 200000 }],
               quantityMilli: 1000,
               unitPricePaise: 200000,
             },
@@ -446,7 +455,9 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     );
     assert.equal(preCreatePdfRes.status, 200);
     assert.equal(
-      Buffer.from(await preCreatePdfRes.arrayBuffer()).subarray(0, 5).toString('utf8'),
+      Buffer.from(await preCreatePdfRes.arrayBuffer())
+        .subarray(0, 5)
+        .toString('utf8'),
       '%PDF-'
     );
     const afterPreviewCount = (
@@ -601,7 +612,12 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
       { headers: { Authorization: `Bearer ${token}` } }
     );
     assert.equal(travelPdf.status, 200);
-    assert.equal(Buffer.from(await travelPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
+    assert.equal(
+      Buffer.from(await travelPdf.arrayBuffer())
+        .subarray(0, 5)
+        .toString('utf8'),
+      '%PDF-'
+    );
 
     const minInvRes = await jsonReq(
       srv.baseUrl,
@@ -692,7 +708,12 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
       { headers: { Authorization: `Bearer ${token}` } }
     );
     assert.equal(pfPdf.status, 200);
-    assert.equal(Buffer.from(await pfPdf.arrayBuffer()).subarray(0, 5).toString('utf8'), '%PDF-');
+    assert.equal(
+      Buffer.from(await pfPdf.arrayBuffer())
+        .subarray(0, 5)
+        .toString('utf8'),
+      '%PDF-'
+    );
 
     // 8. All 7 reports in JSON, CSV, and PDF
     const reportTypes = [
@@ -715,18 +736,16 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
       assert.equal(jsonR.status, 200);
       assert.ok(jsonR.data.report.rows.length >= 1, `Expected rows for ${rt}`);
 
-      const csvRes = await fetch(
-        `${srv.baseUrl}/businesses/${biz1Id}/reports/${rt}?format=csv`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      const csvRes = await fetch(`${srv.baseUrl}/businesses/${biz1Id}/reports/${rt}?format=csv`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       assert.equal(csvRes.status, 200);
       const csvText = await csvRes.text();
       assert.ok(csvText.includes('Alpha Consulting'), `CSV missing business name for ${rt}`);
 
-      const rPdfRes = await fetch(
-        `${srv.baseUrl}/businesses/${biz1Id}/reports/${rt}?format=pdf`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      const rPdfRes = await fetch(`${srv.baseUrl}/businesses/${biz1Id}/reports/${rt}?format=pdf`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       assert.equal(rPdfRes.status, 200);
       const rPdfBuf = Buffer.from(await rPdfRes.arrayBuffer());
       assert.equal(rPdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
@@ -787,7 +806,13 @@ test('User management, RBAC, and fail-closed per-tenant access control', async (
 
     // Without assignment, non-admin viewer has NO business access (fail-closed)
     const viewerToken = await loginAs(srv.baseUrl, 'auditor', 'AuditorPassword123!');
-    const unassignedBizList = await jsonReq(srv.baseUrl, '/businesses', 'GET', undefined, viewerToken);
+    const unassignedBizList = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'GET',
+      undefined,
+      viewerToken
+    );
     assert.equal(unassignedBizList.data.businesses.length, 0);
     const unassignedClientRead = await jsonReq(
       srv.baseUrl,
@@ -1104,13 +1129,7 @@ test('Hot SQLite backup, integrity verification, and disaster recovery restore',
     assert.equal(clientsAfterRestore.data.clients.length, 1);
     assert.equal(clientsAfterRestore.data.clients[0].name, 'Client Before Backup');
 
-    const integrityRes = await jsonReq(
-      srv.baseUrl,
-      '/backups/integrity',
-      'GET',
-      undefined,
-      token
-    );
+    const integrityRes = await jsonReq(srv.baseUrl, '/backups/integrity', 'GET', undefined, token);
     assert.equal(integrityRes.data.integrity.ok, true);
   } finally {
     await srv.close();
@@ -1121,24 +1140,24 @@ test('Hot SQLite backup, integrity verification, and disaster recovery restore',
   }
 });
 
-test('Seeded defaults include Sandeep Pralhad Agureddy and client OM MHE TECH PVT LTD', () => {
+test('Seeded defaults use synthetic sample business and client records', () => {
   const db = openDatabase(':memory:');
   seedDemoDataIfEmpty(db);
   const biz = db
-    .prepare("SELECT * FROM businesses WHERE name = 'Sandeep Pralhad Agureddy'")
+    .prepare("SELECT * FROM businesses WHERE name = 'Sample Freelancer Studio'")
     .get() as Record<string, any> | undefined;
-  assert.ok(biz, 'Expected Sandeep Pralhad Agureddy business');
+  assert.ok(biz, 'Expected Sample Freelancer Studio business');
 
   const client = db
-    .prepare("SELECT * FROM clients WHERE business_id = ? AND name = 'OM MHE TECH PVT LTD'")
+    .prepare("SELECT * FROM clients WHERE business_id = ? AND name = 'Example Client Pvt Ltd'")
     .get(biz.id) as Record<string, any> | undefined;
-  assert.ok(client, 'Expected OM MHE TECH PVT LTD client');
+  assert.ok(client, 'Expected Example Client Pvt Ltd client');
   assert.equal(
     client.billing_address,
-    '402, Centram Business Square, Wagle Industrial Estate, Thane - 400604'
+    '100 Example Plaza, Sample Industrial Estate, Thane - 400000'
   );
-  assert.equal(client.gstin, '27AADCO0620J1ZO');
-  assert.equal(client.pan, 'AADCO0620J');
+  assert.equal(client.gstin, '27AAAAA0000A1Z5');
+  assert.equal(client.pan, 'AAAAA0000A');
   assert.equal(client.state_code, '27');
   db.close();
 });
@@ -1300,6 +1319,7 @@ test('First-run setup, password policy, forced password change, opt-in demo load
       username: 'admin',
       fullName: 'Owner',
       password: 'short',
+      setupCode: srv.setupCode,
     });
     assert.equal(weakSetup.status, 400);
 
@@ -1456,7 +1476,10 @@ test('First-run setup, password policy, forced password change, opt-in demo load
     );
     assert.equal(invAutoAdvance.status, 201);
     const createdNumber = invAutoAdvance.data.invoice.invoice_number as string;
-    assert.ok(createdNumber.endsWith('-0003'), `Expected collision skip to -0003, got ${createdNumber}`);
+    assert.ok(
+      createdNumber.endsWith('-0003'),
+      `Expected collision skip to -0003, got ${createdNumber}`
+    );
 
     // Duplicate manual invoice number returns 409 Conflict instead of raw SQLite UNIQUE error
     const dupManualRes = await jsonReq(
@@ -1484,7 +1507,9 @@ test('First-run setup, password policy, forced password change, opt-in demo load
         invoiceDate: '2026-08-17',
         revisionReason: 'Added extended sprint scope',
         digitallySign: true,
-        items: [{ description: 'Advisory & Sprint Scope', quantityMilli: 2000, unitPricePaise: 500000 }],
+        items: [
+          { description: 'Advisory & Sprint Scope', quantityMilli: 2000, unitPricePaise: 500000 },
+        ],
       },
       adminToken
     );
@@ -1526,7 +1551,9 @@ test('First-run setup, password policy, forced password change, opt-in demo load
         invoiceDate: '2026-08-17',
         revisionReason: 'Adjusted quantity',
         digitallySign: false,
-        items: [{ description: 'Advisory & Sprint Scope', quantityMilli: 1500, unitPricePaise: 500000 }],
+        items: [
+          { description: 'Advisory & Sprint Scope', quantityMilli: 1500, unitPricePaise: 500000 },
+        ],
       },
       adminToken
     );
@@ -1587,7 +1614,12 @@ test('First-run setup, password policy, forced password change, opt-in demo load
     assert.equal(webauthnStatusEmpty.status, 200);
     assert.equal(webauthnStatusEmpty.data.enrolledCount, 0);
 
-    const noPasskeyLoginOpt = await jsonReq(srv.baseUrl, '/auth/webauthn/login/options', 'POST', {});
+    const noPasskeyLoginOpt = await jsonReq(
+      srv.baseUrl,
+      '/auth/webauthn/login/options',
+      'POST',
+      {}
+    );
     assert.equal(noPasskeyLoginOpt.status, 400);
 
     const regOptRes = await jsonReq(
@@ -1599,7 +1631,10 @@ test('First-run setup, password policy, forced password change, opt-in demo load
     );
     assert.equal(regOptRes.status, 200);
     assert.ok(regOptRes.data.challengeId);
-    assert.equal(regOptRes.data.options.authenticatorSelection?.authenticatorAttachment, 'platform');
+    assert.equal(
+      regOptRes.data.options.authenticatorSelection?.authenticatorAttachment,
+      'platform'
+    );
     assert.equal(regOptRes.data.options.authenticatorSelection?.userVerification, 'required');
 
     // Invalid registration verify fails closed
@@ -1702,7 +1737,10 @@ test('First-run setup, password policy, forced password change, opt-in demo load
             body: 'New features',
             html_url: 'https://example.com/v1.1.0',
             assets: [
-              { name: 'Lekhyra Setup 1.1.0.exe', browser_download_url: 'https://example.com/setup.exe' },
+              {
+                name: 'Lekhyra Setup 1.1.0.exe',
+                browser_download_url: 'https://example.com/setup.exe',
+              },
             ],
           }),
           { status: 200 }

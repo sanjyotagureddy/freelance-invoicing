@@ -1,0 +1,241 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { BusinessRow, ClientRow, DbRow } from '../db/rowTypes.js';
+import { calculateInvoiceFinancials, type InvoiceCalculationInput } from '../engine/calculator.js';
+import { formatInrPaise } from '../engine/money.js';
+import { notFound } from '../utils/errors.js';
+
+export interface InvoicePdfOptions {
+  templateIdOverride?: number | null;
+  printerFriendly?: boolean;
+}
+
+export interface PreviewInvoicePdfParams {
+  clientId: number;
+  templateId?: number | null;
+  bankAccountId?: number | null;
+  invoiceNumber?: string | null;
+  dueDate?: string | null;
+  billingPeriodFrom?: string | null;
+  billingPeriodTo?: string | null;
+  durationMonths?: number | null;
+  billingPeriodLabel?: string | null;
+  notes?: string | null;
+  revisionNumber?: number;
+  calcInput: InvoiceCalculationInput;
+}
+
+export interface PdfSubEntry {
+  label: string;
+  dateText: string | null;
+  amountText: string | null;
+}
+
+export interface PdfInvoiceDataPayload {
+  invoice: Record<string, any>;
+  taxDetails: Record<string, any> | undefined;
+  tdsDetails: Record<string, any> | undefined;
+  items: Array<Record<string, any>>;
+}
+
+export function formatLineItemDate(iso: string | null | undefined): string | null {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso.trim())) return null;
+  const [y, m, d] = iso.trim().split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return iso.trim();
+  return dt.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+export function splitLineItemDisplay(
+  description: unknown,
+  itemDate?: string | null,
+  subItemsJson?: string | null
+): {
+  headline: string;
+  subEntries: PdfSubEntry[];
+} {
+  const rawLines = String(description || '')
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line, idx, arr) => line.trim().length > 0 || (idx > 0 && idx < arr.length - 1));
+  const title = rawLines[0]?.trim() || 'Service';
+  const formattedDate = formatLineItemDate(itemDate);
+
+  const subEntries: PdfSubEntry[] = rawLines
+    .slice(1)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .map((label) => ({ label, dateText: null, amountText: null }));
+
+  if (subItemsJson) {
+    try {
+      const parsed = JSON.parse(subItemsJson);
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          const lbl = typeof entry?.label === 'string' ? entry.label.trim() : '';
+          if (!lbl) continue;
+          const dateText = formatLineItemDate(entry?.date);
+          const amtNum = Number(entry?.amountPaise);
+          const amountText =
+            Number.isFinite(amtNum) && amtNum > 0 ? formatInrPaise(Math.round(amtNum), '') : null;
+          subEntries.push({ label: lbl, dateText, amountText });
+        }
+      }
+    } catch {
+      // ignore malformed sub_items_json
+    }
+  }
+
+  return {
+    headline: formattedDate ? `${title} (${formattedDate})` : title,
+    subEntries,
+  };
+}
+
+export function loadInvoicePdfPayload(
+  db: DatabaseSync,
+  businessId: number,
+  invoiceId: number
+): PdfInvoiceDataPayload {
+  const invoice = db
+    .prepare(
+      `SELECT i.*, b.name AS biz_name, b.legal_name AS biz_legal_name, b.address AS biz_address,
+              b.pan AS biz_pan, b.signatory_name AS biz_signatory_name,
+              b.signature_image_data AS biz_signature_image_data, b.email AS biz_email, b.phone AS biz_phone,
+              b.state_code AS biz_state_code, b.state_name AS biz_state_name,
+              c.name AS client_name, c.billing_address AS client_address, c.email AS client_email,
+              c.phone AS client_phone, c.pan AS client_pan, c.gstin AS client_gstin,
+              c.state_code AS client_state_code, c.state_name AS client_state_name
+       FROM invoices i
+       JOIN businesses b ON b.id = i.business_id
+       JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
+       WHERE i.id = ? AND i.business_id = ?`
+    )
+    .get(invoiceId, businessId) as DbRow | undefined;
+
+  if (!invoice) {
+    throw notFound(`Invoice ${invoiceId} not found for business ${businessId}`);
+  }
+
+  const taxDetails = db
+    .prepare('SELECT * FROM invoice_tax_details WHERE invoice_id = ? AND business_id = ?')
+    .get(invoiceId, businessId) as DbRow | undefined;
+
+  const tdsDetails = db
+    .prepare('SELECT * FROM invoice_tds_details WHERE invoice_id = ? AND business_id = ?')
+    .get(invoiceId, businessId) as DbRow | undefined;
+
+  const items = db
+    .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? AND business_id = ? ORDER BY id ASC')
+    .all(invoiceId, businessId) as DbRow[];
+
+  return { invoice, taxDetails, tdsDetails, items };
+}
+
+export function buildPreviewInvoicePdfPayload(
+  db: DatabaseSync,
+  businessId: number,
+  params: PreviewInvoicePdfParams
+): PdfInvoiceDataPayload {
+  const business = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as
+    BusinessRow | undefined;
+  if (!business) {
+    throw notFound(`Business ${businessId} not found`);
+  }
+
+  const client = db
+    .prepare('SELECT * FROM clients WHERE id = ? AND business_id = ?')
+    .get(params.clientId, businessId) as ClientRow | undefined;
+  if (!client) {
+    throw notFound(`Client ${params.clientId} not found for business ${businessId}`);
+  }
+
+  const calc = calculateInvoiceFinancials(db, params.calcInput);
+  const seqNum = Number(business.next_invoice_seq || 1);
+  const padding = Number(business.seq_padding || 4);
+  const prefix = String(business.invoice_prefix || 'INV');
+  const defaultNum = `${prefix}-${calc.financialYear}-${String(seqNum).padStart(padding, '0')}`;
+  const previewNumber = params.invoiceNumber?.trim() || `${defaultNum} (PREVIEW)`;
+  const resolvedBankId = params.bankAccountId ?? client.preferred_bank_account_id ?? null;
+
+  const invoice: DbRow = {
+    invoice_number: previewNumber,
+    financial_year: calc.financialYear,
+    invoice_date: params.calcInput.invoiceDate,
+    due_date: params.dueDate ?? null,
+    billing_period_from: params.billingPeriodFrom ?? null,
+    billing_period_to: params.billingPeriodTo ?? null,
+    duration_months: params.durationMonths ?? null,
+    billing_period_label: params.billingPeriodLabel ?? null,
+    status: 'PREVIEW',
+    revision_number: params.revisionNumber ?? 0,
+    template_id: params.templateId ?? null,
+    bank_account_id: resolvedBankId,
+    place_of_supply_state_code: calc.placeOfSupplyStateCode,
+    place_of_supply_state_name: calc.placeOfSupplyStateName,
+    taxable_value_paise: calc.taxableValuePaise,
+    rounding_adjustment_paise: calc.roundingAdjustmentPaise,
+    gross_invoice_amount_paise: calc.grossInvoiceAmountPaise,
+    net_payable_paise: calc.netPayablePaise,
+    actual_cash_received_paise: 0,
+    remaining_balance_paise: calc.netPayablePaise,
+    currency: 'INR',
+    notes: params.notes ?? null,
+    digitally_signed: 0,
+    biz_name: business.name,
+    biz_legal_name: business.legal_name,
+    biz_address: business.address,
+    biz_pan: business.pan,
+    biz_signatory_name: business.signatory_name,
+    biz_signature_image_data: business.signature_image_data,
+    biz_email: business.email,
+    biz_phone: business.phone,
+    biz_state_code: business.state_code,
+    biz_state_name: business.state_name,
+    client_name: client.name,
+    client_address: client.billing_address,
+    client_email: client.email,
+    client_phone: client.phone,
+    client_pan: client.pan,
+    client_gstin: client.gstin,
+    client_state_code: client.state_code,
+    client_state_name: client.state_name,
+  };
+
+  const taxDetails: DbRow = {
+    gst_enabled: calc.gstEnabled ? 1 : 0,
+    gstin: calc.gstin,
+    supply_type: calc.supplyType,
+    cgst_paise: calc.cgstPaise,
+    sgst_paise: calc.sgstPaise,
+    igst_paise: calc.igstPaise,
+    total_gst_paise: calc.gstAmountPaise,
+  };
+
+  const tdsDetails: DbRow = {
+    tds_applicable: calc.tds.tdsApplicable ? 1 : 0,
+    tds_section: calc.tds.tdsSection,
+    rate_bps: calc.tds.rateBps,
+    tds_amount_paise: calc.tds.tdsAmountPaise,
+  };
+
+  const items: DbRow[] = calc.items.map((item) => ({
+    item_kind: item.itemKind,
+    description: item.description,
+    item_date: item.itemDate,
+    sub_items_json: item.subItems.length > 0 ? JSON.stringify(item.subItems) : null,
+    sac_code: item.sacCode,
+    quantity_milli: item.quantityMilli,
+    unit_price_paise: item.unitPricePaise,
+    gst_rate_bps: item.gstRateBps,
+    taxable_value_paise: item.taxableValuePaise,
+    total_gst_paise: item.totalGstPaise,
+    line_total_paise: item.lineTotalPaise,
+  }));
+
+  return { invoice, taxDetails, tdsDetails, items };
+}

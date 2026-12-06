@@ -25,14 +25,25 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Format check
+        run: pnpm run format:check
+
       - name: Typecheck
         run: pnpm run typecheck
 
       - name: Lint
         run: pnpm run lint
 
-      - name: Run test suite
+      - name: Run server & integration test suite
         run: pnpm test
+
+      - name: Run frontend smoke & accessibility tests
+        run: pnpm run test:ui
 
       - name: Production build
         run: pnpm run build
+
+      - name: Production dependency audit
+        # Surfaces high/critical production advisories (e.g. zod S5 upgrade pending)
+        continue-on-error: true
+        run: pnpm audit --prod

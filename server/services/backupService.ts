@@ -16,6 +16,7 @@ import {
   prepareKeyRotation,
   resetMasterKeyCache,
 } from '../utils/crypto.js';
+import { badRequest, getErrorMessage, notFound } from '../utils/errors.js';
 import { getAppSettings } from './settingsService.js';
 
 export interface DbContext {
@@ -36,7 +37,7 @@ function toMonthKey(d = new Date()): string {
 function assertValidMonthKey(month: string): string {
   const trimmed = month.trim();
   if (!MONTH_KEY_RE.test(trimmed)) {
-    throw new Error('Invalid archive month format. Expected YYYY-MM.');
+    throw badRequest('Invalid archive month format. Expected YYYY-MM.');
   }
   return trimmed;
 }
@@ -76,8 +77,13 @@ function moveFileSafe(srcPath: string, destDir: string): string {
   }
   try {
     fs.renameSync(srcPath, destPath);
-  } catch (err: any) {
-    if (err?.code === 'EXDEV') {
+  } catch (err: unknown) {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: string }).code === 'EXDEV'
+    ) {
       fs.copyFileSync(srcPath, destPath);
       fs.unlinkSync(srcPath);
     } else {
@@ -148,10 +154,10 @@ function probeDirectoryWritable(dir: string): { accessible: boolean; error: stri
     fs.writeFileSync(probeFile, 'ok');
     fs.unlinkSync(probeFile);
     return { accessible: true, error: null };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       accessible: false,
-      error: err?.message || 'Backup directory is unavailable or not writable.',
+      error: getErrorMessage(err, 'Backup directory is unavailable or not writable.'),
     };
   }
 }
@@ -247,11 +253,11 @@ const REQUIRED_BACKUP_TABLES = [
 
 export function verifyBackupFile(ctx: DbContext, backupFilePath: string): BackupVerificationDTO {
   if (!fs.existsSync(backupFilePath)) {
-    throw new Error('Selected backup file does not exist.');
+    throw notFound('Selected backup file does not exist.');
   }
   const stat = fs.statSync(backupFilePath);
   if (!stat.isFile()) {
-    throw new Error('Selected backup path is not a file.');
+    throw badRequest('Selected backup path is not a file.');
   }
 
   const currentSummary = readRecordSummary(ctx.db);
@@ -313,7 +319,7 @@ export function createBackup(
   targetDirOverride?: string
 ): BackupEntryDTO {
   if (ctx.paths.databasePath === ':memory:') {
-    throw new Error('Cannot create file backup of an in-memory database.');
+    throw badRequest('Cannot create file backup of an in-memory database.');
   }
 
   const settings = getAppSettings(ctx.db, ctx.paths);
@@ -376,7 +382,7 @@ export function archiveBackupsByMonth(
 
   if (mode === 'create_snapshot') {
     if (ctx.paths.databasePath === ':memory:') {
-      throw new Error('Cannot create file backup of an in-memory database.');
+      throw badRequest('Cannot create file backup of an in-memory database.');
     }
     const targetMonth = options.month ? assertValidMonthKey(options.month) : currentMonth;
     const monthDir = path.join(archiveRoot, targetMonth);
@@ -417,12 +423,14 @@ export function archiveBackupsByMonth(
 
   if (mode === 'move_file') {
     if (!options.filePath?.trim()) {
-      throw new Error('filePath is required when mode is move_file.');
+      throw badRequest('filePath is required when mode is move_file.');
     }
     const resolvedTarget = path.resolve(options.filePath);
     const match = unarchived.find((b) => path.resolve(b.filePath) === resolvedTarget);
     if (!match) {
-      throw new Error('Selected backup is either missing, already archived, or outside backup storage.');
+      throw badRequest(
+        'Selected backup is either missing, already archived, or outside backup storage.'
+      );
     }
     if (options.month) {
       overrideMonth = assertValidMonthKey(options.month);
@@ -431,11 +439,15 @@ export function archiveBackupsByMonth(
   } else if (mode === 'move_month') {
     const targetMonth = assertValidMonthKey(options.month || '');
     targets = unarchived.filter(
-      (b) => !b.fileName.startsWith('pre-restore-') && (b.monthKey || b.createdAt.slice(0, 7)) === targetMonth
+      (b) =>
+        !b.fileName.startsWith('pre-restore-') &&
+        (b.monthKey || b.createdAt.slice(0, 7)) === targetMonth
     );
   } else {
     targets = unarchived.filter(
-      (b) => !b.fileName.startsWith('pre-restore-') && (b.monthKey || b.createdAt.slice(0, 7)) < currentMonth
+      (b) =>
+        !b.fileName.startsWith('pre-restore-') &&
+        (b.monthKey || b.createdAt.slice(0, 7)) < currentMonth
     );
   }
 
@@ -507,19 +519,19 @@ export function restoreBackup(
   actorUsername: string
 ): { restoredFrom: string } {
   if (ctx.paths.databasePath === ':memory:') {
-    throw new Error('Cannot restore file backup into an in-memory database.');
+    throw badRequest('Cannot restore file backup into an in-memory database.');
   }
   if (!fs.existsSync(backupFilePath)) {
-    throw new Error('Selected backup file does not exist.');
+    throw notFound('Selected backup file does not exist.');
   }
 
   // 1. Verify integrity & required schema before touching live DB
   const verification = verifyBackupFile(ctx, backupFilePath);
   if (!verification.integrityOk) {
-    throw new Error(`Backup failed integrity check: ${verification.integrityDetails.join(', ')}`);
+    throw badRequest(`Backup failed integrity check: ${verification.integrityDetails.join(', ')}`);
   }
   if (verification.missingTables.length > 0) {
-    throw new Error(
+    throw badRequest(
       `Invalid Lekhyra backup: missing required table(s): ${verification.missingTables.join(', ')}.`
     );
   }
@@ -577,7 +589,7 @@ export function exportDatabaseSnapshot(
   actorUsername: string
 ): string {
   if (ctx.paths.databasePath === ':memory:') {
-    throw new Error('Cannot export an in-memory database.');
+    throw badRequest('Cannot export an in-memory database.');
   }
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   if (fs.existsSync(destPath)) {
@@ -624,7 +636,9 @@ export function rotateMasterKey(
   }));
 
   withTransaction(ctx.db, () => {
-    const stmt = ctx.db.prepare('UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?');
+    const stmt = ctx.db.prepare(
+      'UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?'
+    );
     for (const item of reencrypted) {
       stmt.run(item.ciphertext, item.id);
     }

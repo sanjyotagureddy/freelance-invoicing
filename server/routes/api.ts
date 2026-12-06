@@ -4,22 +4,21 @@ import { INDIAN_STATES } from '../../shared/indianStates.js';
 import { STATUTORY_DISCLAIMER } from '../../shared/types.js';
 import { getDataPaths } from '../db/database.js';
 import type { DbContext } from '../services/backupService.js';
+import type { SetupCodeGuard } from '../utils/apiSecurity.js';
+import { errorHandlerMiddleware, notFound } from '../utils/errors.js';
 import { registerBusinessRoutes } from './businessRoutes.js';
 import { registerCatalogRoutes } from './catalogRoutes.js';
 import { registerInvoiceRoutes } from './invoiceRoutes.js';
-import {
-  attachAuth,
-  requireAuth,
-  requireBusinessAccess,
-  requireWriteRole,
-} from './middleware.js';
+import { attachAuth, requireAuth, requireBusinessAccess, requireWriteRole } from './middleware.js';
 import { createPlatformRouter } from './platformRoutes.js';
 import { registerReportRoutes } from './reportRoutes.js';
 import { registerTaxRoutes } from './taxRoutes.js';
 
-export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Router {
-  const ctx: DbContext =
-    'db' in dbOrCtx ? dbOrCtx : { db: dbOrCtx, paths: getDataPaths() };
+export function createApiRouter(
+  dbOrCtx: DatabaseSync | DbContext,
+  setupGuard?: SetupCodeGuard
+): express.Router {
+  const ctx: DbContext = 'db' in dbOrCtx ? dbOrCtx : { db: dbOrCtx, paths: getDataPaths() };
 
   const router = express.Router();
 
@@ -35,7 +34,7 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
   });
 
   // Auth, users, settings, backup/restore routes
-  router.use(createPlatformRouter(ctx));
+  router.use(createPlatformRouter(ctx, setupGuard));
 
   // Enforce authentication and per-tenant authorization for all business routes
   router.use('/businesses', requireAuth);
@@ -59,6 +58,11 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
   registerCatalogRoutes(router, ctx);
   registerInvoiceRoutes(router, ctx);
   registerReportRoutes(router, ctx);
+
+  router.use((_req, _res, next) => {
+    next(notFound('API endpoint not found.'));
+  });
+  router.use(errorHandlerMiddleware);
 
   return router;
 }

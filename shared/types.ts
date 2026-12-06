@@ -1,20 +1,11 @@
-export type GstRegistrationType =
-  | 'REGULAR'
-  | 'COMPOSITION'
-  | 'UNREGISTERED'
-  | 'SEZ'
-  | 'EXPORT';
+export type GstRegistrationType = 'REGULAR' | 'COMPOSITION' | 'UNREGISTERED' | 'SEZ' | 'EXPORT';
 
 export type GstTaxabilityType = 'TAXABLE' | 'EXEMPT' | 'ZERO_RATED' | 'NON_GST';
 export type PricingMode = 'EXCLUSIVE' | 'INCLUSIVE';
 export type SupplyType = 'INTRA_STATE' | 'INTER_STATE' | 'EXEMPT' | 'ZERO_RATED' | 'NON_GST';
 export type RoundingMode = 'NONE' | 'NEAREST_RUPEE' | 'UP_RUPEE' | 'DOWN_RUPEE';
 
-export type TdsDeductionMode =
-  | 'EXCLUSIVE_OF_GST'
-  | 'INCLUSIVE_OF_GST'
-  | 'CUSTOM_BASE'
-  | 'NO_TDS';
+export type TdsDeductionMode = 'EXCLUSIVE_OF_GST' | 'INCLUSIVE_OF_GST' | 'CUSTOM_BASE' | 'NO_TDS';
 
 export type TdsReconciliationStatus = 'PENDING' | 'PARTIAL' | 'RECONCILED' | 'DISPUTED';
 export type BankAccountType = 'CURRENT' | 'SAVINGS' | 'OD' | 'CC' | 'OTHER';
@@ -181,10 +172,7 @@ export interface ServiceItem {
 }
 
 export type InvoiceTemplateLayoutStyle =
-  | 'EXECUTIVE_BAND'
-  | 'CLASSIC_LEDGER'
-  | 'MINIMAL_SLATE'
-  | 'PRINTER_FRIENDLY';
+  'EXECUTIVE_BAND' | 'CLASSIC_LEDGER' | 'MINIMAL_SLATE' | 'PRINTER_FRIENDLY';
 
 export interface InvoiceTemplate {
   id: number;
@@ -396,11 +384,7 @@ export const APP_REPO_SLUG = 'sanjyotagureddy/freelance-invoicing';
 export const APP_RELEASES_URL = 'https://github.com/sanjyotagureddy/freelance-invoicing/releases';
 
 export type UpdateCheckStatus =
-  | 'up_to_date'
-  | 'update_available'
-  | 'no_releases_yet'
-  | 'offline'
-  | 'error';
+  'up_to_date' | 'update_available' | 'no_releases_yet' | 'offline' | 'error';
 
 export interface UpdateCheckResultDTO {
   currentVersion: string;
@@ -413,6 +397,33 @@ export interface UpdateCheckResultDTO {
   releaseNotes: string | null;
   publishedAt: string | null;
   checkedAt: string;
+}
+
+export type NativeUpdaterPhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up_to_date'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+  | 'unsupported';
+
+export interface NativeUpdaterStateDTO {
+  supported: boolean;
+  isPortable: boolean;
+  phase: NativeUpdaterPhase;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  progressPercent: number | null;
+  bytesPerSecond: number | null;
+  transferredBytes: number | null;
+  totalBytes: number | null;
+  message: string;
+  releaseUrl: string;
+  checkedAt: string | null;
 }
 
 export const STATUTORY_DISCLAIMER =

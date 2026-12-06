@@ -1,5 +1,4 @@
 #!/bin/sh
 set -e
 
-pnpm run typecheck
-pnpm run lint
+pnpm exec lint-staged

@@ -3,8 +3,14 @@ import { z } from 'zod';
 import { findStateByCode } from '../../shared/indianStates.js';
 import type { DashboardStatsDTO } from '../../shared/types.js';
 import { logAudit, seedBusinessDefaults, withTransaction } from '../db/database.js';
-import { listBusinessAccess, setBusinessAccess, userCanAccessBusiness } from '../services/authService.js';
+import type { BusinessRow } from '../db/rowTypes.js';
+import {
+  listBusinessAccess,
+  setBusinessAccess,
+  userCanAccessBusiness,
+} from '../services/authService.js';
 import type { DbContext } from '../services/backupService.js';
+import { sendRouteError } from '../utils/errors.js';
 import { requireAdmin, requireWriteRole } from './middleware.js';
 import { enrichBusinessWithStats, getBusinessOr404, parseId } from './routeHelpers.js';
 
@@ -16,7 +22,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     const db = ctx.db;
     const all = db
       .prepare('SELECT * FROM businesses ORDER BY is_default DESC, id ASC')
-      .all() as Record<string, any>[];
+      .all() as unknown as BusinessRow[];
     const allowed = all.filter((b) => userCanAccessBusiness(db, req.authUser!, b.id).allowed);
     res.json({ businesses: allowed.map((b) => enrichBusinessWithStats(db, b)) });
   });
@@ -46,7 +52,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     if (rawQuery) {
       const like = `%${rawQuery.toLowerCase()}%`;
       whereClauses.push(
-        '(lower(b.name) LIKE ? OR lower(b.legal_name) LIKE ? OR lower(COALESCE(b.pan, \'\')) LIKE ? OR lower(b.state_name) LIKE ?)'
+        "(lower(b.name) LIKE ? OR lower(b.legal_name) LIKE ? OR lower(COALESCE(b.pan, '')) LIKE ? OR lower(b.state_name) LIKE ?)"
       );
       params.push(like, like, like, like);
     }
@@ -159,16 +165,15 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           changedBy: req.authUser!.username,
           newValues: data,
         });
-        const row = db.prepare('SELECT * FROM businesses WHERE id = ?').get(bizId) as Record<
-          string,
-          any
-        >;
+        const row = db
+          .prepare('SELECT * FROM businesses WHERE id = ?')
+          .get(bizId) as unknown as BusinessRow;
         return enrichBusinessWithStats(db, row);
       });
 
       res.status(201).json({ business: created });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -178,17 +183,18 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const data = businessSchema.partial().parse(req.body);
-      const oldBiz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as Record<
-        string,
-        any
-      >;
+      const oldBiz = db
+        .prepare('SELECT * FROM businesses WHERE id = ?')
+        .get(businessId) as unknown as BusinessRow;
 
       if (data.is_active === false) {
         const otherActive = db
           .prepare('SELECT id FROM businesses WHERE is_active = 1 AND id != ?')
           .all(businessId);
         if (otherActive.length === 0) {
-          return res.status(400).json({ error: 'Cannot deactivate the last active business entity.' });
+          return res
+            .status(400)
+            .json({ error: 'Cannot deactivate the last active business entity.' });
         }
       }
 
@@ -219,9 +225,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           data.email !== undefined ? data.email : oldBiz.email,
           data.phone !== undefined ? data.phone : oldBiz.phone,
           data.base_currency ?? oldBiz.base_currency,
-          data.invoice_prefix
-            ? data.invoice_prefix.trim().toUpperCase()
-            : oldBiz.invoice_prefix,
+          data.invoice_prefix ? data.invoice_prefix.trim().toUpperCase() : oldBiz.invoice_prefix,
           data.next_invoice_seq ?? oldBiz.next_invoice_seq,
           data.seq_padding ?? oldBiz.seq_padding,
           data.is_default !== undefined ? (data.is_default ? 1 : 0) : oldBiz.is_default,
@@ -239,13 +243,12 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         });
       });
 
-      const updated = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as Record<
-        string,
-        any
-      >;
+      const updated = db
+        .prepare('SELECT * FROM businesses WHERE id = ?')
+        .get(businessId) as unknown as BusinessRow;
       res.json({ business: enrichBusinessWithStats(db, updated) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -253,18 +256,17 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
-      const biz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as
-        | Record<string, any>
-        | undefined;
+      const biz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as unknown as
+        BusinessRow | undefined;
       if (!biz) return res.status(404).json({ error: 'Business not found' });
       if (biz.is_active !== 1) {
         return res.status(400).json({ error: 'Cannot switch to an inactive business.' });
       }
       withTransaction(db, () => {
         db.prepare('UPDATE businesses SET is_default = 0').run();
-        db.prepare("UPDATE businesses SET is_default = 1, updated_at = datetime('now') WHERE id = ?").run(
-          businessId
-        );
+        db.prepare(
+          "UPDATE businesses SET is_default = 1, updated_at = datetime('now') WHERE id = ?"
+        ).run(businessId);
         logAudit(db, {
           businessId,
           entityType: 'business',
@@ -274,13 +276,12 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           newValues: { name: biz.name },
         });
       });
-      const updated = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as Record<
-        string,
-        any
-      >;
+      const updated = db
+        .prepare('SELECT * FROM businesses WHERE id = ?')
+        .get(businessId) as unknown as BusinessRow;
       res.json({ business: enrichBusinessWithStats(db, updated) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -288,20 +289,17 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
-      const oldBiz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as
-        | Record<string, any>
-        | undefined;
+      const oldBiz = db
+        .prepare('SELECT * FROM businesses WHERE id = ?')
+        .get(businessId) as unknown as BusinessRow | undefined;
       if (!oldBiz) {
         return res.status(404).json({ error: `Business ${businessId} not found` });
       }
 
-      const total = (
-        db.prepare('SELECT COUNT(*) AS cnt FROM businesses').get() as { cnt: number }
-      ).cnt;
+      const total = (db.prepare('SELECT COUNT(*) AS cnt FROM businesses').get() as { cnt: number })
+        .cnt;
       if (total <= 1) {
-        return res
-          .status(400)
-          .json({ error: 'Cannot delete the last remaining business entity.' });
+        return res.status(400).json({ error: 'Cannot delete the last remaining business entity.' });
       }
 
       const reason =
@@ -336,9 +334,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
 
         if (oldBiz.is_default === 1) {
           const fallback = db
-            .prepare(
-              'SELECT id FROM businesses ORDER BY is_active DESC, id ASC LIMIT 1'
-            )
+            .prepare('SELECT id FROM businesses ORDER BY is_active DESC, id ASC LIMIT 1')
             .get() as { id: number } | undefined;
           if (fallback) {
             db.prepare(
@@ -363,8 +359,8 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       });
 
       res.json({ deletedBusinessId: businessId });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -373,8 +369,8 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(ctx.db, businessId, res)) return;
       res.json({ access: listBusinessAccess(ctx.db, businessId) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -390,15 +386,10 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           })
         )
         .parse(req.body?.assignments || []);
-      const access = setBusinessAccess(
-        ctx.db,
-        businessId,
-        assignments,
-        req.authUser!.username
-      );
+      const access = setBusinessAccess(ctx.db, businessId, assignments, req.authUser!.username);
       res.json({ access });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -414,13 +405,17 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         }
       ).cnt;
       const serviceCount = (
-        db.prepare('SELECT COUNT(*) AS cnt FROM services WHERE business_id = ?').get(businessId) as {
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM services WHERE business_id = ?')
+          .get(businessId) as {
           cnt: number;
         }
       ).cnt;
       const bankAccountCount = (
         db
-          .prepare('SELECT COUNT(*) AS cnt FROM bank_accounts WHERE business_id = ? AND is_active = 1')
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM bank_accounts WHERE business_id = ? AND is_active = 1'
+          )
           .get(businessId) as { cnt: number }
       ).cnt;
       const agg = db
@@ -473,9 +468,8 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         recentInvoices,
       };
       res.json({ stats });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
-
 }

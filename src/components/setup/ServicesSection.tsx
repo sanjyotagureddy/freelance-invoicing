@@ -1,0 +1,348 @@
+import React, { useEffect, useState } from 'react';
+import { Check, GearSix, PencilSimple, PlusCircle } from '@phosphor-icons/react';
+import type {
+  CatalogItemKind,
+  GstRate,
+  GstTaxabilityType,
+  ServiceItem,
+} from '../../../shared/types';
+import { apiRequest } from '../../api';
+import { paiseToInput, parseRupeesToPaise } from '../../utils/format';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
+import { EmptyState } from '../ui/empty-state';
+import { Input, Label, Select } from '../ui/input';
+
+interface ServicesSectionProps {
+  businessId: number;
+  services: ServiceItem[];
+  gstRates: GstRate[];
+  onRefresh: () => void;
+  onMessage: (msg: { type: 'success' | 'error'; text: string } | null) => void;
+}
+
+export const ServicesSection: React.FC<ServicesSectionProps> = ({
+  businessId,
+  services,
+  gstRates,
+  onRefresh,
+  onMessage,
+}) => {
+  const [editingService, setEditingService] = useState<ServiceItem | null>(null);
+  const [sName, setSName] = useState('');
+  const [sDesc, setSDesc] = useState('');
+  const [sItemKind, setSItemKind] = useState<CatalogItemKind>('SERVICE');
+  const [sSac, setSSac] = useState('998314');
+  const [sPrice, setSPrice] = useState('25000');
+  const [sGstRateId, setSGstRateId] = useState('');
+  const [sTaxability, setSTaxability] = useState<GstTaxabilityType>('TAXABLE');
+  const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
+  const [savingServiceId, setSavingServiceId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setEditingService(null);
+  }, [businessId]);
+
+  useEffect(() => {
+    const next: Record<number, string> = {};
+    for (const s of services) {
+      next[s.id] = paiseToInput(s.default_unit_price_paise);
+    }
+    setPriceDrafts(next);
+  }, [services]);
+
+  const startEditService = (s: ServiceItem) => {
+    setEditingService(s);
+    setSName(s.name);
+    setSDesc(s.description || '');
+    setSItemKind(s.item_kind === 'EXPENSE' ? 'EXPENSE' : 'SERVICE');
+    setSSac(s.sac_code || '');
+    setSPrice(paiseToInput(s.default_unit_price_paise));
+    setSGstRateId(s.gst_rate_id ? String(s.gst_rate_id) : '');
+    setSTaxability(s.gst_taxability);
+    onMessage(null);
+  };
+
+  const resetServiceForm = () => {
+    setEditingService(null);
+    setSName('');
+    setSDesc('');
+    setSItemKind('SERVICE');
+    setSSac('998314');
+    setSPrice('25000');
+    setSGstRateId('');
+    setSTaxability('TAXABLE');
+  };
+
+  const saveService = async (e: React.FormEvent) => {
+    e.preventDefault();
+    onMessage(null);
+    const cleanedPrice = sPrice.replace(/,/g, '').trim();
+    if (!/^\d+(?:\.\d{1,2})?$/.test(cleanedPrice)) {
+      onMessage({ type: 'error', text: 'Enter a valid non-negative INR unit price.' });
+      return;
+    }
+    const payload = {
+      name: sName,
+      description: sDesc.trim() || null,
+      item_kind: sItemKind,
+      sac_code: sSac.trim() || null,
+      default_unit_price_paise: parseRupeesToPaise(cleanedPrice),
+      gst_rate_id: sGstRateId ? Number(sGstRateId) : null,
+      gst_taxability: sTaxability,
+    };
+    try {
+      if (editingService) {
+        await apiRequest(`/businesses/${businessId}/services/${editingService.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        onMessage({ type: 'success', text: `Updated "${sName}".` });
+      } else {
+        await apiRequest(`/businesses/${businessId}/services`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        onMessage({ type: 'success', text: 'Service or expense item added.' });
+      }
+      resetServiceForm();
+      onRefresh();
+    } catch (err: any) {
+      onMessage({ type: 'error', text: err.message });
+    }
+  };
+
+  const saveQuickServicePrice = async (s: ServiceItem) => {
+    const raw = (priceDrafts[s.id] ?? paiseToInput(s.default_unit_price_paise))
+      .replace(/,/g, '')
+      .trim();
+    if (!/^\d+(?:\.\d{1,2})?$/.test(raw)) {
+      onMessage({ type: 'error', text: `Enter a valid INR rate for "${s.name}".` });
+      return;
+    }
+    onMessage(null);
+    setSavingServiceId(s.id);
+    try {
+      await apiRequest(`/businesses/${businessId}/services/${s.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ default_unit_price_paise: parseRupeesToPaise(raw) }),
+      });
+      onMessage({ type: 'success', text: `Updated "${s.name}" default rate to ₹${raw}.` });
+      onRefresh();
+    } catch (err: any) {
+      onMessage({ type: 'error', text: err.message });
+    } finally {
+      setSavingServiceId(null);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+      <Card className="xl:col-span-5">
+        <CardHeader>
+          <CardTitle>
+            {editingService
+              ? `Configure Item: ${editingService.name}`
+              : 'Add Service, Charge or Expense'}
+          </CardTitle>
+          <CardDescription>
+            Pre-configured Consultant Charges, Special Charges, Food &amp; Travel items can be
+            edited here or new presets added.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={saveService} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <Label htmlFor="s-name">Item Name *</Label>
+                <Input
+                  id="s-name"
+                  value={sName}
+                  onChange={(e) => setSName(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="s-kind">Category Type *</Label>
+                <Select
+                  id="s-kind"
+                  value={sItemKind}
+                  onChange={(e) => {
+                    const next = e.target.value as CatalogItemKind;
+                    setSItemKind(next);
+                    if (next === 'EXPENSE') {
+                      setSTaxability('NON_GST');
+                      setSGstRateId('');
+                    } else if (sTaxability === 'NON_GST') {
+                      setSTaxability('TAXABLE');
+                    }
+                  }}
+                >
+                  <option value="SERVICE">Service (Consultancy / Fee)</option>
+                  <option value="EXPENSE">Expense (Reimbursable + Sub-items)</option>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <Label htmlFor="s-desc">Description</Label>
+              <Input id="s-desc" value={sDesc} onChange={(e) => setSDesc(e.target.value)} />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <Label htmlFor="s-sac">SAC Code</Label>
+                <Input
+                  id="s-sac"
+                  value={sSac}
+                  onChange={(e) => setSSac(e.target.value)}
+                  className="font-mono"
+                />
+              </div>
+              <div>
+                <Label htmlFor="s-price">Default Unit Price (INR)</Label>
+                <Input
+                  id="s-price"
+                  value={sPrice}
+                  onChange={(e) => setSPrice(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <Label htmlFor="s-gst">Service GST Rate</Label>
+                <Select
+                  id="s-gst"
+                  value={sGstRateId}
+                  onChange={(e) => setSGstRateId(e.target.value)}
+                >
+                  <option value="">Use Client / Default</option>
+                  {gstRates.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="s-tax">Taxability</Label>
+                <Select
+                  id="s-tax"
+                  value={sTaxability}
+                  onChange={(e) => setSTaxability(e.target.value as GstTaxabilityType)}
+                >
+                  <option value="TAXABLE">Taxable</option>
+                  <option value="EXEMPT">Exempt</option>
+                  <option value="ZERO_RATED">Zero-Rated</option>
+                  <option value="NON_GST">Non-GST</option>
+                </Select>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="primary" type="submit">
+                {editingService ? (
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>{editingService ? 'Save Changes' : 'Add Service'}</span>
+              </Button>
+              {editingService && (
+                <Button type="button" variant="outline" onClick={resetServiceForm}>
+                  Cancel Edit
+                </Button>
+              )}
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card className="xl:col-span-7">
+        <CardHeader>
+          <CardTitle>Services, Charges &amp; Expenses ({services.length})</CardTitle>
+          <CardDescription>
+            Edit any tenant default rate inline in ₹ below, or click Edit for full SAC &amp; tax
+            rules
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-0">
+          {services.length === 0 ? (
+            <EmptyState
+              icon={<GearSix className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+              title="No services configured"
+              description="Add recurring services with SAC codes and default pricing on the left."
+            />
+          ) : (
+            <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
+              {services.map((s) => {
+                const draft = priceDrafts[s.id] ?? paiseToInput(s.default_unit_price_paise);
+                const cleaned = draft.replace(/,/g, '').trim();
+                const isDirty =
+                  /^\d+(?:\.\d{1,2})?$/.test(cleaned) &&
+                  parseRupeesToPaise(cleaned) !== s.default_unit_price_paise;
+                return (
+                  <div
+                    key={s.id}
+                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong className="text-sm text-[var(--text-primary)]">{s.name}</strong>
+                        <Badge variant={s.item_kind === 'EXPENSE' ? 'amber' : 'info'}>
+                          {s.item_kind === 'EXPENSE' ? 'Expense' : 'Service'}
+                        </Badge>
+                        {s.sac_code && (
+                          <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
+                            SAC {s.sac_code}
+                          </span>
+                        )}
+                        <Badge variant="neutral">{s.gst_taxability}</Badge>
+                      </div>
+                      {s.description && (
+                        <div className="text-xs text-[var(--text-secondary)] mt-0.5 truncate">
+                          {s.description}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1">
+                        <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                          ₹
+                        </span>
+                        <Input
+                          aria-label={`Default rate for ${s.name}`}
+                          className="w-24 h-8 text-right font-mono text-xs"
+                          value={draft}
+                          onChange={(e) =>
+                            setPriceDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))
+                          }
+                        />
+                      </div>
+                      <Button
+                        size="sm"
+                        variant={isDirty ? 'primary' : 'outline'}
+                        disabled={savingServiceId === s.id}
+                        onClick={() => void saveQuickServicePrice(s)}
+                      >
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{savingServiceId === s.id ? 'Saving...' : 'Save Rate'}</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editingService?.id === s.id ? 'primary' : 'outline'}
+                        onClick={() => startEditService(s)}
+                      >
+                        <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+};

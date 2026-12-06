@@ -34,6 +34,7 @@ asarUnpack:
   - node_modules/pdfkit/**
 win:
   icon: build/icon.ico
+  verifyUpdateCodeSignature: true
   target:
     - target: nsis
       arch:
@@ -42,6 +43,9 @@ win:
       arch:
         - x64
 nsis:
+  artifactName: Lekhyra-Setup-${version}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   license: build/INSTALLER_NOTICE.txt
+portable:
+  artifactName: Lekhyra-Portable-${version}.${ext}

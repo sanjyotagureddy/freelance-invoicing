@@ -39,7 +39,9 @@ function createTestBizAndClient() {
     .prepare('SELECT id FROM gst_rates WHERE business_id = ? AND rate_bps = 1800 LIMIT 1')
     .get(bizId) as { id: number };
   const rule194j = db
-    .prepare("SELECT id FROM tds_rules WHERE business_id = ? AND section = '194J' AND rate_bps = 1000 LIMIT 1")
+    .prepare(
+      "SELECT id FROM tds_rules WHERE business_id = ? AND section = '194J' AND rate_bps = 1000 LIMIT 1"
+    )
     .get(bizId) as { id: number };
 
   const clientMh = Number(
@@ -170,8 +172,9 @@ test('TDS rates and thresholds come from DB and are editable without hardcoding'
   const { db, bizId, clientMh, rule194j } = createTestBizAndClient();
 
   // Edit 194J rate in DB from 10% (1000 bps) to 7.5% (750 bps) and threshold to Rs 50,000
-  db.prepare('UPDATE tds_rules SET rate_bps = 750, threshold_paise = 5000000, single_transaction_threshold_paise = 5000000 WHERE id = ?')
-    .run(rule194j.id);
+  db.prepare(
+    'UPDATE tds_rules SET rate_bps = 750, threshold_paise = 5000000, single_transaction_threshold_paise = 5000000 WHERE id = ?'
+  ).run(rule194j.id);
 
   const belowThreshold = calculateInvoiceFinancials(db, {
     businessId: bizId,
@@ -228,10 +231,7 @@ test('Indian currency words converter and GSTIN PAN extraction work accurately',
     paiseToIndianWords(12345675),
     'Indian Rupees One Lakh Twenty-Three Thousand Four Hundred Fifty-Six and Seventy-Five Paise Only'
   );
-  assert.equal(
-    paiseToIndianWords(1050000000),
-    'Indian Rupees One Crore Five Lakh Only'
-  );
+  assert.equal(paiseToIndianWords(1050000000), 'Indian Rupees One Crore Five Lakh Only');
   assert.equal(extractPanFromGstin('27AADCO0620J1ZO'), 'AADCO0620J');
   assert.equal(extractPanFromGstin('invalid'), null);
 });

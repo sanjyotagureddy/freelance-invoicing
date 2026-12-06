@@ -5,6 +5,7 @@ import { SCHEMA_SQL } from './schema.js';
 import { findStateByCode } from '../../shared/indianStates.js';
 import type { DataPathsDTO } from '../../shared/types.js';
 import { getMasterKeyPath } from '../utils/crypto.js';
+import { notFound } from '../utils/errors.js';
 
 export const DEFAULT_PAYMENT_TERMS_EXECUTIVE = [
   '1. Payment is due on or before the due date via NEFT/RTGS/IMPS/UPI referencing the Invoice Number.',
@@ -69,10 +70,14 @@ function runMigrations(db: DatabaseSync): void {
     db.exec('ALTER TABLE businesses ADD COLUMN signing_key_fingerprint TEXT');
   }
 
-  const tmplCols = db.prepare('PRAGMA table_info(invoice_templates)').all() as Array<{ name: string }>;
+  const tmplCols = db.prepare('PRAGMA table_info(invoice_templates)').all() as Array<{
+    name: string;
+  }>;
   const tmplColNames = new Set(tmplCols.map((c) => c.name));
   if (!tmplColNames.has('show_amount_in_words')) {
-    db.exec('ALTER TABLE invoice_templates ADD COLUMN show_amount_in_words INTEGER NOT NULL DEFAULT 1');
+    db.exec(
+      'ALTER TABLE invoice_templates ADD COLUMN show_amount_in_words INTEGER NOT NULL DEFAULT 1'
+    );
   }
   if (!tmplColNames.has('show_signature')) {
     db.exec('ALTER TABLE invoice_templates ADD COLUMN show_signature INTEGER NOT NULL DEFAULT 1');
@@ -138,7 +143,9 @@ function runMigrations(db: DatabaseSync): void {
   const bizRows = db.prepare('SELECT id FROM businesses').all() as Array<{ id: number }>;
   for (const b of bizRows) {
     const existingTmpls = db
-      .prepare('SELECT id, name, layout_style, is_default FROM invoice_templates WHERE business_id = ?')
+      .prepare(
+        'SELECT id, name, layout_style, is_default FROM invoice_templates WHERE business_id = ?'
+      )
       .all(b.id) as Array<{ id: number; name: string; layout_style: string; is_default: number }>;
     if (existingTmpls.length === 1 && existingTmpls[0].name === 'Standard Indian Tax Invoice') {
       db.prepare(
@@ -276,17 +283,13 @@ function runMigrations(db: DatabaseSync): void {
     db.exec('ALTER TABLE invoice_items ADD COLUMN sub_items_json TEXT');
   }
   if (!itemColNames.has('item_kind')) {
-    db.exec(
-      "ALTER TABLE invoice_items ADD COLUMN item_kind TEXT NOT NULL DEFAULT 'SERVICE'"
-    );
+    db.exec("ALTER TABLE invoice_items ADD COLUMN item_kind TEXT NOT NULL DEFAULT 'SERVICE'");
   }
 
   const serviceCols = db.prepare('PRAGMA table_info(services)').all() as Array<{ name: string }>;
   const serviceColNames = new Set(serviceCols.map((c) => c.name));
   if (!serviceColNames.has('item_kind')) {
-    db.exec(
-      "ALTER TABLE services ADD COLUMN item_kind TEXT NOT NULL DEFAULT 'SERVICE'"
-    );
+    db.exec("ALTER TABLE services ADD COLUMN item_kind TEXT NOT NULL DEFAULT 'SERVICE'");
     db.exec(
       `UPDATE services SET item_kind = 'EXPENSE'
        WHERE lower(name) LIKE '%expense%'
@@ -356,9 +359,7 @@ function runMigrations(db: DatabaseSync): void {
     db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
   }
   if (!userColNames.has('access_scope')) {
-    db.exec(
-      "ALTER TABLE users ADD COLUMN access_scope TEXT NOT NULL DEFAULT 'SELECTED'"
-    );
+    db.exec("ALTER TABLE users ADD COLUMN access_scope TEXT NOT NULL DEFAULT 'SELECTED'");
   }
 
   // One-time migration for fail-closed business access: preserve existing non-admin operators
@@ -474,7 +475,9 @@ export function ensureSystemDefaults(db: DatabaseSync, paths: DataPathsDTO): voi
   }
 
   // Ensure at least one active business is marked default if businesses exist
-  const defaultBiz = db.prepare('SELECT id FROM businesses WHERE is_default = 1 AND is_active = 1').get();
+  const defaultBiz = db
+    .prepare('SELECT id FROM businesses WHERE is_default = 1 AND is_active = 1')
+    .get();
   if (!defaultBiz) {
     const firstActive = db
       .prepare('SELECT id FROM businesses WHERE is_active = 1 ORDER BY id ASC LIMIT 1')
@@ -572,17 +575,16 @@ export function seedBusinessDefaults(
   const biz = db
     .prepare('SELECT id, address, state_code, state_name FROM businesses WHERE id = ?')
     .get(businessId) as
-    | { id: number; address: string; state_code: string; state_name: string }
-    | undefined;
+    { id: number; address: string; state_code: string; state_name: string } | undefined;
   if (!biz) {
-    throw new Error(`Business ${businessId} not found`);
+    throw notFound(`Business ${businessId} not found`);
   }
 
   const effectiveFrom = options?.effectiveFrom || '2025-04-01';
-  const fy = options?.financialYear || getCurrentFinancialYear(new Date().toISOString().slice(0, 10));
+  const fy =
+    options?.financialYear || getCurrentFinancialYear(new Date().toISOString().slice(0, 10));
   const stateCode = options?.stateCode || biz.state_code;
-  const stateName =
-    options?.stateName || findStateByCode(stateCode)?.name || biz.state_name;
+  const stateName = options?.stateName || findStateByCode(stateCode)?.name || biz.state_name;
 
   // Seed editable GST rates in DB (never hardcoded in calculation logic)
   const insertRate = db.prepare(`
@@ -593,23 +595,80 @@ export function seedBusinessDefaults(
   `);
 
   const r18 = Number(
-    insertRate.run(businessId, 'GST 18% (Standard Services)', 1800, 900, 900, 1800, '998314', 'TAXABLE', effectiveFrom, 1).lastInsertRowid
+    insertRate.run(
+      businessId,
+      'GST 18% (Standard Services)',
+      1800,
+      900,
+      900,
+      1800,
+      '998314',
+      'TAXABLE',
+      effectiveFrom,
+      1
+    ).lastInsertRowid
   );
-  insertRate.run(businessId, 'GST 12%', 1200, 600, 600, 1200, '998313', 'TAXABLE', effectiveFrom, 0);
+  insertRate.run(
+    businessId,
+    'GST 12%',
+    1200,
+    600,
+    600,
+    1200,
+    '998313',
+    'TAXABLE',
+    effectiveFrom,
+    0
+  );
   insertRate.run(businessId, 'GST 5%', 500, 250, 250, 500, '9983', 'TAXABLE', effectiveFrom, 0);
-  insertRate.run(businessId, 'GST 28%', 2800, 1400, 1400, 2800, '9996', 'TAXABLE', effectiveFrom, 0);
-  insertRate.run(businessId, 'GST 0% (Exempt Supply)', 0, 0, 0, 0, null, 'EXEMPT', effectiveFrom, 0);
-  insertRate.run(businessId, 'GST 0% (Zero-Rated / Export)', 0, 0, 0, 0, null, 'ZERO_RATED', effectiveFrom, 0);
+  insertRate.run(
+    businessId,
+    'GST 28%',
+    2800,
+    1400,
+    1400,
+    2800,
+    '9996',
+    'TAXABLE',
+    effectiveFrom,
+    0
+  );
+  insertRate.run(
+    businessId,
+    'GST 0% (Exempt Supply)',
+    0,
+    0,
+    0,
+    0,
+    null,
+    'EXEMPT',
+    effectiveFrom,
+    0
+  );
+  insertRate.run(
+    businessId,
+    'GST 0% (Zero-Rated / Export)',
+    0,
+    0,
+    0,
+    0,
+    null,
+    'ZERO_RATED',
+    effectiveFrom,
+    0
+  );
   insertRate.run(businessId, 'Non-GST Supply', 0, 0, 0, 0, null, 'NON_GST', effectiveFrom, 0);
 
   // Seed GST configuration
-  db.prepare(`
+  db.prepare(
+    `
     INSERT INTO gst_configurations (
       business_id, gst_enabled, gstin, registered_address, state_code, state_name,
       registration_type, default_gst_rate_id, default_pricing_mode, rounding_mode,
       effective_from, is_active
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EXCLUSIVE', 'NEAREST_RUPEE', ?, 1)
-  `).run(
+  `
+  ).run(
     businessId,
     options?.gstEnabled === false ? 0 : 1,
     options?.gstin ?? null,
@@ -667,7 +726,7 @@ export function seedBusinessDefaults(
     'Payments to contractors - Individual or HUF',
     100,
     10000000, // Rs 1,00,000 aggregate
-    3000000,  // Rs 30,000 single
+    3000000, // Rs 30,000 single
     effectiveFrom,
     'EXCLUSIVE_OF_GST',
     fy,
@@ -745,12 +804,14 @@ export function seedBusinessDefaults(
   );
 
   // Seed TDS configuration
-  db.prepare(`
+  db.prepare(
+    `
     INSERT INTO tds_configurations (
       business_id, tds_enabled, default_tds_rule_id, default_deduction_mode,
       tan_number, effective_from, is_active
     ) VALUES (?, 1, ?, 'EXCLUSIVE_OF_GST', ?, ?, 1)
-  `).run(businessId, r194j, options?.tanNumber ?? null, effectiveFrom);
+  `
+  ).run(businessId, r194j, options?.tanNumber ?? null, effectiveFrom);
 
   // Seed 4 Light, Toner-Conscious Invoice Templates (1 default + 3 selectable styles)
   const insertTemplate = db.prepare(`

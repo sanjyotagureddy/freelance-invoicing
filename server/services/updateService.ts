@@ -1,32 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  APP_RELEASES_URL,
-  APP_REPO_SLUG,
-  type UpdateCheckResultDTO,
-} from '../../shared/types.js';
+import { APP_RELEASES_URL, APP_REPO_SLUG, type UpdateCheckResultDTO } from '../../shared/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export function getCurrentAppVersion(): string {
-  const candidates = [
-    path.resolve(process.cwd(), 'package.json'),
-    path.resolve(__dirname, '../../package.json'),
-    path.resolve(__dirname, '../../../package.json'),
-  ];
-  for (const cand of candidates) {
-    try {
-      if (fs.existsSync(cand)) {
-        const parsed = JSON.parse(fs.readFileSync(cand, 'utf8'));
-        if (typeof parsed?.version === 'string' && parsed.version.trim()) {
-          return parsed.version.trim();
-        }
+  const envVersion =
+    process.env.LEKHYRA_APP_VERSION?.trim() || process.env.npm_package_version?.trim();
+  if (envVersion) {
+    return envVersion;
+  }
+  try {
+    const pkgPath = path.resolve(__dirname, '../../package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (typeof parsed?.version === 'string' && parsed.version.trim()) {
+        return parsed.version.trim();
       }
-    } catch {
-      // keep trying candidates
     }
+  } catch {
+    // ignore read failure and return fallback version
   }
   return '1.0.0';
 }
@@ -56,8 +51,10 @@ export async function checkLatestRelease(
 ): Promise<UpdateCheckResultDTO> {
   const currentVersion = currentVersionOverride || getCurrentAppVersion();
   const checkedAt = new Date().toISOString();
+  const allowDevFeedOverride =
+    process.env.LEKHYRA_PACKAGED !== '1' && process.env.NODE_ENV !== 'production';
   const apiUrl =
-    process.env.LEKHYRA_UPDATE_FEED_URL ||
+    (allowDevFeedOverride ? process.env.LEKHYRA_UPDATE_FEED_URL?.trim() : undefined) ||
     `https://api.github.com/repos/${APP_REPO_SLUG}/releases/latest`;
 
   try {

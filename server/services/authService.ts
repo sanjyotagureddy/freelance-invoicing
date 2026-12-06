@@ -6,12 +6,14 @@ import type {
   UserRole,
   UserTenantAssignmentDTO,
 } from '../../shared/types.js';
-import { logAudit } from '../db/database.js';
+import { logAudit, withTransaction } from '../db/database.js';
+import type { CountRow, UserRow } from '../db/rowTypes.js';
 import { generateSessionToken, hashPassword, verifyPassword } from '../utils/crypto.js';
+import { badRequest, conflict, forbidden, notFound, unauthorized } from '../utils/errors.js';
 
 export const PASSWORD_MIN_LENGTH = 10;
 
-function toUserDTO(row: Record<string, any>): UserDTO {
+function toUserDTO(row: UserRow): UserDTO {
   const role = row.role as UserRole;
   const accessScope: UserAccessScope =
     role === 'admin' || row.access_scope === 'ALL' ? 'ALL' : 'SELECTED';
@@ -29,7 +31,7 @@ function toUserDTO(row: Record<string, any>): UserDTO {
 }
 
 export function needsFirstRunSetup(db: DatabaseSync): boolean {
-  const row = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+  const row = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as unknown as CountRow;
   return row.cnt === 0;
 }
 
@@ -37,47 +39,49 @@ export function createFirstAdmin(
   db: DatabaseSync,
   input: { username: string; fullName: string; password: string }
 ): { user: UserDTO; token: string } {
-  if (!needsFirstRunSetup(db)) {
-    throw new Error('Initial administrator account already exists.');
-  }
   const normalized = input.username.trim().toLowerCase();
   if (!normalized || normalized.length < 2) {
-    throw new Error('Username must be at least 2 characters.');
+    throw badRequest('Username must be at least 2 characters.');
   }
   if (!input.password || input.password.length < PASSWORD_MIN_LENGTH) {
-    throw new Error(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+    throw badRequest(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
   }
   const hash = hashPassword(input.password);
-  const now = new Date().toISOString();
-  const info = db
-    .prepare(
-      `INSERT INTO users (username, full_name, password_hash, role, access_scope, is_active, must_change_password, created_at)
-       VALUES (?, ?, ?, 'admin', 'ALL', 1, 0, ?)`
-    )
-    .run(normalized, input.fullName.trim(), hash, now);
-  const userId = Number(info.lastInsertRowid);
+  const fullName = input.fullName.trim();
 
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-  const token = generateSessionToken();
-  db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, userId);
-  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-    token,
-    userId,
-    now,
-    expiresAt
-  );
+  return withTransaction(db, () => {
+    if (!needsFirstRunSetup(db)) {
+      throw conflict('Initial administrator account already exists.');
+    }
 
-  logAudit(db, {
-    businessId: null,
-    entityType: 'user',
-    entityId: userId,
-    action: 'FIRST_RUN_ADMIN_CREATED',
-    changedBy: normalized,
-    newValues: { username: normalized, role: 'admin' },
+    const now = new Date().toISOString();
+    const info = db
+      .prepare(
+        `INSERT INTO users (username, full_name, password_hash, role, access_scope, is_active, must_change_password, created_at)
+         VALUES (?, ?, ?, 'admin', 'ALL', 1, 0, ?)`
+      )
+      .run(normalized, fullName, hash, now);
+    const userId = Number(info.lastInsertRowid);
+
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const token = generateSessionToken();
+    db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, userId);
+    db.prepare(
+      'INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'
+    ).run(token, userId, now, expiresAt);
+
+    logAudit(db, {
+      businessId: null,
+      entityType: 'user',
+      entityId: userId,
+      action: 'FIRST_RUN_ADMIN_CREATED',
+      changedBy: normalized,
+      newValues: { username: normalized, role: 'admin' },
+    });
+
+    const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as UserRow;
+    return { user: toUserDTO(row), token };
   });
-
-  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, any>;
-  return { user: toUserDTO(row), token };
 }
 
 export function changeOwnPassword(
@@ -86,20 +90,19 @@ export function changeOwnPassword(
   currentPassword: string,
   newPassword: string
 ): UserDTO {
-  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as
-    | Record<string, any>
-    | undefined;
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as
+    UserRow | undefined;
   if (!row) {
-    throw new Error('User not found.');
+    throw notFound('User not found.');
   }
   if (!verifyPassword(currentPassword, row.password_hash)) {
-    throw new Error('Current password is incorrect.');
+    throw badRequest('Current password is incorrect.');
   }
   if (!newPassword || newPassword.length < PASSWORD_MIN_LENGTH) {
-    throw new Error(`New password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+    throw badRequest(`New password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
   }
   if (newPassword === currentPassword) {
-    throw new Error('New password must differ from current password.');
+    throw badRequest('New password must differ from current password.');
   }
   const nextHash = hashPassword(newPassword);
   db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(
@@ -113,13 +116,13 @@ export function changeOwnPassword(
     action: 'PASSWORD_CHANGED',
     changedBy: row.username,
   });
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, any>;
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as UserRow;
   return toUserDTO(updated);
 }
 
 export function issueUserSession(
   db: DatabaseSync,
-  userRow: Record<string, any>,
+  userRow: UserRow,
   action = 'AUTH_LOGIN_SUCCESS'
 ): { user: UserDTO; token: string } {
   const now = new Date().toISOString();
@@ -127,12 +130,9 @@ export function issueUserSession(
   const token = generateSessionToken();
 
   db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, userRow.id);
-  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-    token,
-    userRow.id,
-    now,
-    expiresAt
-  );
+  db.prepare(
+    'INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'
+  ).run(token, userRow.id, now, expiresAt);
 
   logAudit(db, {
     businessId: null,
@@ -154,9 +154,8 @@ export function authenticateUser(
   password: string
 ): { user: UserDTO; token: string } {
   const normalized = username.trim().toLowerCase();
-  const row = db
-    .prepare('SELECT * FROM users WHERE username = ?')
-    .get(normalized) as Record<string, any> | undefined;
+  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(normalized) as unknown as
+    UserRow | undefined;
 
   if (!row) {
     logAudit(db, {
@@ -167,7 +166,7 @@ export function authenticateUser(
       changedBy: normalized || 'anonymous',
       reason: 'User not found',
     });
-    throw new Error('Invalid username or password.');
+    throw unauthorized('Invalid username or password.');
   }
 
   if (row.is_active !== 1) {
@@ -179,7 +178,7 @@ export function authenticateUser(
       changedBy: row.username,
       reason: 'Account deactivated',
     });
-    throw new Error('This user account is deactivated. Contact an administrator.');
+    throw forbidden('This user account is deactivated. Contact an administrator.');
   }
 
   if (!verifyPassword(password, row.password_hash)) {
@@ -191,7 +190,7 @@ export function authenticateUser(
       changedBy: row.username,
       reason: 'Incorrect password',
     });
-    throw new Error('Invalid username or password.');
+    throw unauthorized('Invalid username or password.');
   }
 
   return issueUserSession(db, row, 'AUTH_LOGIN_SUCCESS');
@@ -206,7 +205,7 @@ export function getSessionUser(db: DatabaseSync, token?: string | null): UserDTO
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ? AND s.expires_at > ? AND u.is_active = 1`
     )
-    .get(token, now) as Record<string, any> | undefined;
+    .get(token, now) as unknown as UserRow | undefined;
   return row ? toUserDTO(row) : null;
 }
 
@@ -224,7 +223,7 @@ export function listUsers(db: DatabaseSync): UserDTO[] {
        FROM users u
        ORDER BY u.id ASC`
     )
-    .all() as Record<string, any>[];
+    .all() as unknown as Array<UserRow & { business_count: number; passkey_count: number }>;
   return rows.map((row) => ({
     ...toUserDTO(row),
     businessCount: Number(row.business_count || 0),
@@ -246,14 +245,14 @@ export function createUser(
 ): UserDTO {
   const normalized = input.username.trim().toLowerCase();
   if (!normalized || normalized.length < 2) {
-    throw new Error('Username must be at least 2 characters.');
+    throw badRequest('Username must be at least 2 characters.');
   }
   if (!input.password || input.password.length < PASSWORD_MIN_LENGTH) {
-    throw new Error(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+    throw badRequest(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
   }
   const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(normalized);
   if (existing) {
-    throw new Error(`Username "${normalized}" already exists.`);
+    throw conflict(`Username "${normalized}" already exists.`);
   }
 
   const hash = hashPassword(input.password);
@@ -278,7 +277,7 @@ export function createUser(
     newValues: { username: normalized, role: input.role, accessScope: resolvedScope },
   });
 
-  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(newId) as Record<string, any>;
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(newId) as unknown as UserRow;
   return toUserDTO(row);
 }
 
@@ -295,11 +294,10 @@ export function updateUser(
   },
   actorUsername: string
 ): UserDTO {
-  const existing = db
-    .prepare('SELECT * FROM users WHERE id = ?')
-    .get(input.id) as Record<string, any> | undefined;
+  const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(input.id) as unknown as
+    UserRow | undefined;
   if (!existing) {
-    throw new Error('User not found.');
+    throw notFound('User not found.');
   }
 
   // Protect the last active administrator
@@ -311,12 +309,12 @@ export function updateUser(
       .prepare("SELECT id FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?")
       .all(existing.id);
     if (otherActiveAdmins.length === 0) {
-      throw new Error('Cannot disable or demote the last active administrator.');
+      throw badRequest('Cannot disable or demote the last active administrator.');
     }
   }
 
   if (input.newPassword && input.newPassword.length < PASSWORD_MIN_LENGTH) {
-    throw new Error(`New password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+    throw badRequest(`New password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
   }
 
   const nextFullName = input.fullName !== undefined ? input.fullName.trim() : existing.full_name;
@@ -364,10 +362,9 @@ export function updateUser(
     },
   });
 
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(existing.id) as Record<
-    string,
-    any
-  >;
+  const updated = db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .get(existing.id) as unknown as UserRow;
   return toUserDTO(updated);
 }
 
@@ -376,21 +373,20 @@ export function deleteUserAccount(
   userId: number,
   actorUser: UserDTO
 ): { deletedUsername: string } {
-  const existing = db
-    .prepare('SELECT * FROM users WHERE id = ?')
-    .get(userId) as Record<string, any> | undefined;
+  const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as
+    UserRow | undefined;
   if (!existing) {
-    throw new Error('User not found.');
+    throw notFound('User not found.');
   }
   if (existing.id === actorUser.id) {
-    throw new Error('You cannot delete your own signed-in user account.');
+    throw badRequest('You cannot delete your own signed-in user account.');
   }
   if (existing.role === 'admin' && existing.is_active === 1) {
     const otherActiveAdmins = db
       .prepare("SELECT id FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?")
       .all(existing.id);
     if (otherActiveAdmins.length === 0) {
-      throw new Error('Cannot delete the last active administrator.');
+      throw badRequest('Cannot delete the last active administrator.');
     }
   }
 
@@ -414,11 +410,10 @@ export function revokeUserSessions(
   userId: number,
   actorUsername: string
 ): { revokedCount: number; username: string } {
-  const existing = db
-    .prepare('SELECT id, username FROM users WHERE id = ?')
-    .get(userId) as { id: number; username: string } | undefined;
+  const existing = db.prepare('SELECT id, username FROM users WHERE id = ?').get(userId) as
+    { id: number; username: string } | undefined;
   if (!existing) {
-    throw new Error('User not found.');
+    throw notFound('User not found.');
   }
   const res = db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
   const revokedCount = Number(res.changes || 0);
@@ -435,13 +430,10 @@ export function revokeUserSessions(
   return { revokedCount, username: existing.username };
 }
 
-export function listUserTenantAccess(
-  db: DatabaseSync,
-  userId: number
-): UserTenantAssignmentDTO[] {
+export function listUserTenantAccess(db: DatabaseSync, userId: number): UserTenantAssignmentDTO[] {
   const user = db.prepare('SELECT id FROM users WHERE id = ?').get(userId);
   if (!user) {
-    throw new Error('User not found.');
+    throw notFound('User not found.');
   }
   const rows = db
     .prepare(
@@ -466,11 +458,10 @@ export function listUserTenantAccess(
 }
 
 export function getUserAccessScope(db: DatabaseSync, userId: number): UserAccessScope {
-  const row = db
-    .prepare('SELECT role, access_scope FROM users WHERE id = ?')
-    .get(userId) as { role: UserRole; access_scope: string } | undefined;
+  const row = db.prepare('SELECT role, access_scope FROM users WHERE id = ?').get(userId) as
+    { role: UserRole; access_scope: string } | undefined;
   if (!row) {
-    throw new Error('User not found.');
+    throw notFound('User not found.');
   }
   return row.role === 'admin' || row.access_scope === 'ALL' ? 'ALL' : 'SELECTED';
 }
@@ -484,9 +475,10 @@ export function setUserTenantAccess(
 ): { accessScope: UserAccessScope; assignments: UserTenantAssignmentDTO[] } {
   const user = db
     .prepare('SELECT id, username, role, access_scope FROM users WHERE id = ?')
-    .get(userId) as { id: number; username: string; role: UserRole; access_scope: string } | undefined;
+    .get(userId) as
+    { id: number; username: string; role: UserRole; access_scope: string } | undefined;
   if (!user) {
-    throw new Error('User not found.');
+    throw notFound('User not found.');
   }
 
   const nextScope: UserAccessScope =
@@ -566,7 +558,13 @@ export function listBusinessAccess(db: DatabaseSync, businessId: number): UserBu
        WHERE uba.business_id = ?
        ORDER BY u.id ASC`
     )
-    .all(businessId) as Record<string, any>[];
+    .all(businessId) as unknown as Array<{
+    user_id: number;
+    username: string;
+    full_name: string;
+    global_role: UserRole;
+    business_role: UserRole;
+  }>;
   return rows.map((r) => ({
     userId: r.user_id,
     username: r.username,

@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { InvoiceSignatureVerificationDTO } from '../../shared/types.js';
 import { logAudit } from '../db/database.js';
+import type { DbRow } from '../db/rowTypes.js';
 import { decryptSensitiveText, encryptSensitiveText } from '../utils/crypto.js';
+import { badRequest, getErrorMessage, notFound } from '../utils/errors.js';
 
 export function ensureBusinessSigningKey(
   db: DatabaseSync,
@@ -21,9 +23,13 @@ export function ensureBusinessSigningKey(
     | undefined;
 
   if (!row) {
-    throw new Error(`Business ${businessId} not found.`);
+    throw notFound(`Business ${businessId} not found.`);
   }
-  if (row.signing_public_key_pem && row.signing_private_key_encrypted && row.signing_key_fingerprint) {
+  if (
+    row.signing_public_key_pem &&
+    row.signing_private_key_encrypted &&
+    row.signing_key_fingerprint
+  ) {
     return {
       publicKeyPem: row.signing_public_key_pem,
       privateKeyEncrypted: row.signing_private_key_encrypted,
@@ -71,10 +77,10 @@ export function buildCanonicalInvoicePayload(
        LEFT JOIN invoice_tax_details itd ON itd.invoice_id = i.id AND itd.business_id = i.business_id
        WHERE i.id = ? AND i.business_id = ?`
     )
-    .get(invoiceId, businessId) as Record<string, any> | undefined;
+    .get(invoiceId, businessId) as DbRow | undefined;
 
   if (!inv) {
-    throw new Error(`Invoice ${invoiceId} not found.`);
+    throw notFound(`Invoice ${invoiceId} not found.`);
   }
 
   const items = db
@@ -85,7 +91,7 @@ export function buildCanonicalInvoicePayload(
        WHERE invoice_id = ? AND business_id = ?
        ORDER BY id ASC`
     )
-    .all(invoiceId, businessId) as Array<Record<string, any>>;
+    .all(invoiceId, businessId) as DbRow[];
 
   return JSON.stringify({
     v: 1,
@@ -145,13 +151,22 @@ export function digitallySignInvoice(
        JOIN businesses b ON b.id = i.business_id
        WHERE i.id = ? AND i.business_id = ?`
     )
-    .get(invoiceId, businessId) as Record<string, any> | undefined;
+    .get(invoiceId, businessId) as
+    | {
+        id: number;
+        invoice_number: string;
+        status: string;
+        signatory_name: string | null;
+        legal_name: string | null;
+        name: string;
+      }
+    | undefined;
 
   if (!inv) {
-    throw new Error(`Invoice ${invoiceId} not found.`);
+    throw notFound(`Invoice ${invoiceId} not found.`);
   }
   if (inv.status === 'CANCELLED') {
-    throw new Error('Cancelled invoices cannot be digitally signed.');
+    throw badRequest('Cancelled invoices cannot be digitally signed.');
   }
 
   const { privateKeyEncrypted, fingerprint } = ensureBusinessSigningKey(db, businessId);
@@ -205,7 +220,17 @@ export function verifyInvoiceSignature(
        JOIN businesses b ON b.id = i.business_id
        WHERE i.id = ? AND i.business_id = ?`
     )
-    .get(invoiceId, businessId) as Record<string, any> | undefined;
+    .get(invoiceId, businessId) as
+    | {
+        digitally_signed: number;
+        signed_at: string | null;
+        signed_by: string | null;
+        signature_digest: string | null;
+        signature_value: string | null;
+        signer_fingerprint: string | null;
+        signing_public_key_pem: string | null;
+      }
+    | undefined;
 
   if (!row || row.digitally_signed !== 1) {
     return {
@@ -255,11 +280,11 @@ export function verifyInvoiceSignature(
       signerFingerprint: row.signer_fingerprint ?? null,
       digest: row.signature_digest ?? null,
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       signed: true,
       valid: false,
-      reason: err?.message || 'Signature verification failed.',
+      reason: getErrorMessage(err, 'Signature verification failed.'),
       signedAt: row.signed_at ?? null,
       signedBy: row.signed_by ?? null,
       signerFingerprint: row.signer_fingerprint ?? null,

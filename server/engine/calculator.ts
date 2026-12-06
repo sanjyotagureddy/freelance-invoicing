@@ -12,6 +12,7 @@ import type {
   TdsRule,
 } from '../../shared/types.js';
 import { findStateByCode } from '../../shared/indianStates.js';
+import { badRequest, notFound } from '../utils/errors.js';
 import {
   getFinancialYearForDate,
   isEffectiveOnDate,
@@ -198,7 +199,7 @@ function selectGstRateById(
     .prepare('SELECT * FROM gst_rates WHERE id = ? AND business_id = ?')
     .get(rateId, businessId) as unknown as GstRate | undefined;
   if (!rate) {
-    throw new Error(`GST rate #${rateId} not found for business ${businessId}`);
+    throw notFound(`GST rate #${rateId} not found for business ${businessId}`);
   }
   if (rate.is_active === 1 && isEffectiveOnDate(dateIso, rate.effective_from, rate.effective_to)) {
     return rate;
@@ -215,7 +216,7 @@ function selectGstRateById(
   if (replacement) {
     return replacement;
   }
-  throw new Error(`GST rate "${rate.name}" is inactive or not effective on ${dateIso}`);
+  throw badRequest(`GST rate "${rate.name}" is inactive or not effective on ${dateIso}`);
 }
 
 function selectTdsRule(
@@ -250,7 +251,12 @@ function splitGstPaise(
   cgstBps: number,
   sgstBps: number
 ): { cgst: bigint; sgst: bigint; igst: bigint } {
-  if (totalGstPaise <= 0n || supplyType === 'EXEMPT' || supplyType === 'ZERO_RATED' || supplyType === 'NON_GST') {
+  if (
+    totalGstPaise <= 0n ||
+    supplyType === 'EXEMPT' ||
+    supplyType === 'ZERO_RATED' ||
+    supplyType === 'NON_GST'
+  ) {
     return { cgst: 0n, sgst: 0n, igst: 0n };
   }
   if (supplyType === 'INTER_STATE') {
@@ -272,13 +278,10 @@ export function calculateInvoiceFinancials(
   db: DatabaseSync,
   input: InvoiceCalculationInput
 ): InvoiceCalculationResult {
-  const business = db
-    .prepare('SELECT * FROM businesses WHERE id = ?')
-    .get(input.businessId) as
-    | { id: number; state_code: string; state_name: string }
-    | undefined;
+  const business = db.prepare('SELECT * FROM businesses WHERE id = ?').get(input.businessId) as
+    { id: number; state_code: string; state_name: string } | undefined;
   if (!business) {
-    throw new Error(`Business ${input.businessId} not found`);
+    throw notFound(`Business ${input.businessId} not found`);
   }
 
   const client = db
@@ -295,7 +298,7 @@ export function calculateInvoiceFinancials(
       }
     | undefined;
   if (!client) {
-    throw new Error(`Client ${input.clientId} not found for business ${input.businessId}`);
+    throw notFound(`Client ${input.clientId} not found for business ${input.businessId}`);
   }
 
   const financialYear = getFinancialYearForDate(input.invoiceDate);
@@ -338,14 +341,15 @@ export function calculateInvoiceFinancials(
     input.supplyTypeOverride && input.supplyTypeOverride !== autoDeterminedSupplyType
   );
   if (isSupplyTypeOverridden && !input.supplyTypeAuthorizedBy?.trim()) {
-    throw new Error(
+    throw badRequest(
       'Authorized approver (supplyTypeAuthorizedBy) is required when manually overriding supply type'
     );
   }
 
   const invoicePricingMode: PricingMode =
     input.pricingMode || gstConfig?.default_pricing_mode || 'EXCLUSIVE';
-  const roundingMode: RoundingMode = input.roundingMode || gstConfig?.rounding_mode || 'NEAREST_RUPEE';
+  const roundingMode: RoundingMode =
+    input.roundingMode || gstConfig?.rounding_mode || 'NEAREST_RUPEE';
 
   // Step 1: Prepare line items & resolve effective GST rates (item -> service -> client -> business default)
   const resolvedLines = input.items.map((item) => {
@@ -374,7 +378,7 @@ export function calculateInvoiceFinancials(
       service?.gst_rate_id ??
       (serviceIsNonTaxable || effectiveItemKind === 'EXPENSE'
         ? null
-        : client.default_gst_rate_id ?? gstConfig?.default_gst_rate_id ?? null);
+        : (client.default_gst_rate_id ?? gstConfig?.default_gst_rate_id ?? null));
 
     const rateRecord = effectiveRateId
       ? selectGstRateById(db, input.businessId, effectiveRateId, input.invoiceDate)
@@ -397,23 +401,24 @@ export function calculateInvoiceFinancials(
         ? 0
         : item.gstRateBpsOverride !== undefined && item.gstRateBpsOverride !== null
           ? item.gstRateBpsOverride
-          : rateRecord?.rate_bps ?? 0;
+          : (rateRecord?.rate_bps ?? 0);
 
     const cgstBps =
       item.gstRateBpsOverride !== undefined && item.gstRateBpsOverride !== null
         ? Math.floor(effectiveRateBps / 2)
-        : rateRecord?.cgst_bps ?? Math.floor(effectiveRateBps / 2);
+        : (rateRecord?.cgst_bps ?? Math.floor(effectiveRateBps / 2));
     const sgstBps =
       item.gstRateBpsOverride !== undefined && item.gstRateBpsOverride !== null
         ? effectiveRateBps - cgstBps
-        : rateRecord?.sgst_bps ?? effectiveRateBps - cgstBps;
+        : (rateRecord?.sgst_bps ?? effectiveRateBps - cgstBps);
 
     const pricingMode: PricingMode = item.pricingMode || invoicePricingMode;
     const quantityMilli = BigInt(item.quantityMilli);
     const unitPricePaise = BigInt(item.unitPricePaise);
     const enteredBeforeDiscount = mulDivRoundHalfUp(quantityMilli, unitPricePaise, 1000n);
     const lineDiscount = BigInt(Math.max(0, item.discountPaise || 0));
-    const afterLineDiscount = enteredBeforeDiscount > lineDiscount ? enteredBeforeDiscount - lineDiscount : 0n;
+    const afterLineDiscount =
+      enteredBeforeDiscount > lineDiscount ? enteredBeforeDiscount - lineDiscount : 0n;
 
     return {
       item,
@@ -433,10 +438,7 @@ export function calculateInvoiceFinancials(
   });
 
   // Step 2: Calculate and allocate invoice-level discount proportionally across lines
-  const totalAfterLineDiscounts = resolvedLines.reduce(
-    (acc, l) => acc + l.afterLineDiscount,
-    0n
-  );
+  const totalAfterLineDiscounts = resolvedLines.reduce((acc, l) => acc + l.afterLineDiscount, 0n);
 
   let totalInvoiceDiscount = 0n;
   const discountType = input.discountType || 'NONE';
@@ -513,12 +515,7 @@ export function calculateInvoiceFinancials(
         ? serviceValuePreDiscount - taxableValue
         : totalEnteredDiscount;
 
-    const { cgst, sgst, igst } = splitGstPaise(
-      totalGst,
-      supplyType,
-      line.cgstBps,
-      line.sgstBps
-    );
+    const { cgst, sgst, igst } = splitGstPaise(totalGst, supplyType, line.cgstBps, line.sgstBps);
 
     sumServiceValue += serviceValuePreDiscount;
     sumTotalDiscount += lineDiscountInTaxableTerms;
@@ -603,7 +600,7 @@ export function calculateInvoiceFinancials(
   const resolvedRuleId =
     tdsInput.tdsRuleId !== undefined
       ? tdsInput.tdsRuleId
-      : client.default_tds_rule_id ?? tdsConfig?.default_tds_rule_id ?? null;
+      : (client.default_tds_rule_id ?? tdsConfig?.default_tds_rule_id ?? null);
 
   const tdsRule = resolvedRuleId
     ? selectTdsRule(db, input.businessId, resolvedRuleId, input.invoiceDate)
@@ -618,26 +615,25 @@ export function calculateInvoiceFinancials(
 
   const hasTdsOverride = Boolean(
     tdsInput.isOverridden ||
-      (tdsInput.rateBps !== undefined &&
-        tdsInput.rateBps !== null &&
-        tdsRule &&
-        tdsInput.rateBps !== tdsRule.rate_bps) ||
-      (tdsInput.deductionMode &&
-        tdsRule &&
-        tdsInput.deductionMode !== tdsRule.deduction_basis) ||
-      tdsInput.deductionMode === 'CUSTOM_BASE'
+    (tdsInput.rateBps !== undefined &&
+      tdsInput.rateBps !== null &&
+      tdsRule &&
+      tdsInput.rateBps !== tdsRule.rate_bps) ||
+    (tdsInput.deductionMode && tdsRule && tdsInput.deductionMode !== tdsRule.deduction_basis) ||
+    tdsInput.deductionMode === 'CUSTOM_BASE'
   );
 
   if (tdsInput.isOverridden && !tdsInput.authorizedBy?.trim()) {
-    throw new Error('Authorized approver (tds.authorizedBy) is required for TDS overrides');
+    throw badRequest('Authorized approver (tds.authorizedBy) is required for TDS overrides');
   }
 
   const effectiveTdsRateBps =
-    resolvedDeductionMode === 'NO_TDS' || (!tdsEnabled && !tdsInput.isOverridden && tdsInput.tdsRuleId == null)
+    resolvedDeductionMode === 'NO_TDS' ||
+    (!tdsEnabled && !tdsInput.isOverridden && tdsInput.tdsRuleId == null)
       ? 0
       : tdsInput.rateBps !== undefined && tdsInput.rateBps !== null
         ? tdsInput.rateBps
-        : tdsRule?.rate_bps ?? 0;
+        : (tdsRule?.rate_bps ?? 0);
 
   const deductionBase =
     resolvedDeductionMode === 'EXCLUSIVE_OF_GST'

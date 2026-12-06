@@ -1,10 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  DotsThreeVertical,
-  FileText,
-  MagnifyingGlass,
-  Plus,
-} from '@phosphor-icons/react';
+import { DotsThreeVertical, FileText, MagnifyingGlass, Plus } from '@phosphor-icons/react';
 import type { BankAccountPublic } from '../../shared/types';
 import { openAuthenticatedPdf } from '../api';
 import { formatInr } from '../utils/format';
@@ -86,7 +81,7 @@ const rowStatusTint = (status: string): string => {
   if (status === 'PARTIALLY_PAID') return 'bg-amber-500/[0.045] hover:bg-amber-500/[0.085]';
   if (status === 'CANCELLED') return 'bg-red-500/[0.045] hover:bg-red-500/[0.085] opacity-80';
   if (status === 'ISSUED') return 'bg-blue-500/[0.025] hover:bg-blue-500/[0.06]';
-  return 'bg-slate-500/[0.03] hover:bg-slate-500/[0.06]';
+  return 'bg-[var(--bg-surface-muted)]/40 hover:bg-[var(--bg-surface-muted)]/70';
 };
 
 const cellStatusBar = (status: string): string => {
@@ -213,8 +208,7 @@ export const InvoiceListSection: React.FC<Props> = ({
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         return (
-          inv.invoice_number.toLowerCase().includes(q) ||
-          inv.client_name.toLowerCase().includes(q)
+          inv.invoice_number.toLowerCase().includes(q) || inv.client_name.toLowerCase().includes(q)
         );
       }
       return true;
@@ -259,7 +253,7 @@ export const InvoiceListSection: React.FC<Props> = ({
           <div className="stat-value tabular-nums text-[var(--status-success)]">
             {formatInr(totals.cash)}
           </div>
-          <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
+          <div className="text-xs text-[var(--text-secondary)] mt-1 tabular-nums">
             Remaining: {formatInr(totals.rem)}
           </div>
         </div>
@@ -280,7 +274,9 @@ export const InvoiceListSection: React.FC<Props> = ({
                 aria-hidden="true"
               />
               <Input
+                data-search-input="true"
                 aria-label="Search invoices by number or client"
+                title="Search invoices (Ctrl+K or /)"
                 className="pl-8 w-56 h-8 text-xs"
                 placeholder="Search invoice # or client..."
                 value={searchQuery}
@@ -301,7 +297,12 @@ export const InvoiceListSection: React.FC<Props> = ({
               <option value="CANCELLED">Cancelled</option>
             </Select>
           </div>
-          <Button variant="primary" size="md" onClick={onNewInvoice}>
+          <Button
+            variant="primary"
+            size="md"
+            onClick={onNewInvoice}
+            title="Create new invoice (N or Alt+N)"
+          >
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>New Invoice</span>
           </Button>
@@ -386,11 +387,11 @@ export const InvoiceListSection: React.FC<Props> = ({
                             </strong>
                           )}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--text-muted)] whitespace-nowrap">
                           <span>FY {inv.financial_year}</span>
                           {(inv.revision_number ?? 0) > 0 && (
                             <span
-                              className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-[var(--status-warning-bg)] text-[var(--status-warning)] border border-[var(--status-warning-border)]"
+                              className="inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-semibold bg-[var(--status-warning-bg)] text-[var(--status-warning)] border border-[var(--status-warning-border)]"
                               title={inv.last_revision_reason || `Revision v${inv.revision_number}`}
                             >
                               v{inv.revision_number}
@@ -398,14 +399,14 @@ export const InvoiceListSection: React.FC<Props> = ({
                           )}
                         </div>
                         {(inv.billing_period_label || inv.duration_months) && (
-                          <div className="text-[11px] font-medium text-[var(--accent-primary)] mt-0.5">
+                          <div className="text-xs font-medium text-[var(--accent-primary)] mt-0.5">
                             {inv.billing_period_label || `${inv.duration_months} mo`}
                           </div>
                         )}
                       </TableCell>
                       <TableCell className="py-3.5 align-top">
                         <div className="font-medium">{inv.client_name}</div>
-                        <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                        <div className="text-xs text-[var(--text-muted)] tabular-nums mt-0.5">
                           Issued {inv.invoice_date}
                         </div>
                       </TableCell>
@@ -413,7 +414,7 @@ export const InvoiceListSection: React.FC<Props> = ({
                         <div className="text-xs font-medium text-[var(--text-primary)]">
                           {inv.place_of_supply_state_name}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                        <div className="text-xs text-[var(--text-muted)] mt-0.5">
                           {formatSupplyType(inv.supply_type)}
                         </div>
                       </TableCell>
@@ -421,13 +422,13 @@ export const InvoiceListSection: React.FC<Props> = ({
                         <div className="font-semibold">
                           {formatInr(inv.gross_invoice_amount_paise)}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                        <div className="text-xs text-[var(--text-muted)] mt-0.5">
                           {formatInr(inv.taxable_value_paise)} + {formatInr(inv.gst_amount_paise)}
                         </div>
                       </TableCell>
                       <TableCell className="py-3.5 align-top text-right tabular-nums">
                         <div className="font-semibold">{formatInr(inv.net_payable_paise)}</div>
-                        <div className="text-[11px] text-[var(--status-warning)] mt-0.5">
+                        <div className="text-xs text-[var(--status-warning)] mt-0.5">
                           {inv.tds_credit_receivable_paise > 0
                             ? `TDS -${formatInr(inv.tds_credit_receivable_paise)}${inv.tds_section ? ` (${inv.tds_section})` : ''}`
                             : 'No TDS'}
@@ -437,7 +438,7 @@ export const InvoiceListSection: React.FC<Props> = ({
                         <div className="font-semibold">
                           {formatInr(inv.remaining_balance_paise)}
                         </div>
-                        <div className="text-[11px] text-[var(--status-success)] mt-0.5">
+                        <div className="text-xs text-[var(--status-success)] mt-0.5">
                           Paid: {formatInr(inv.actual_cash_received_paise)}
                         </div>
                       </TableCell>
@@ -450,15 +451,15 @@ export const InvoiceListSection: React.FC<Props> = ({
                             {inv.status !== 'PAID' &&
                               inv.status !== 'CANCELLED' &&
                               inv.status !== 'DRAFT' && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 px-2.5 text-xs"
-                                onClick={() => onOpenPaymentModal(inv)}
-                              >
-                                Pay
-                              </Button>
-                            )}
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2.5 text-xs"
+                                  onClick={() => onOpenPaymentModal(inv)}
+                                >
+                                  Pay
+                                </Button>
+                              )}
                             <Button
                               size="sm"
                               variant="primary"
@@ -528,6 +529,7 @@ export const InvoiceListSection: React.FC<Props> = ({
         }}
         labelledBy="pay-modal-title"
         maxWidthClassName="max-w-lg"
+        dirty={Boolean(payInvoice && (payRef.trim().length > 0 || payBankId !== ''))}
       >
         <DialogHeader
           titleId="pay-modal-title"

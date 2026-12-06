@@ -57,15 +57,28 @@
   --accent-primary: var(--bl-blue-700);
   --accent-primary-hover: var(--bl-blue-800);
   --accent-primary-soft: var(--bl-blue-50);
+  --accent-primary-border: #bfdbfe;
   --accent-amber: var(--bl-amber-600);
   --status-success: var(--bl-emerald-700);
+  --status-success-bg: var(--bl-emerald-50);
+  --status-success-border: #a7f3d0;
   --status-warning: var(--bl-amber-700);
+  --status-warning-bg: var(--bl-amber-50);
+  --status-warning-border: #fde68a;
   --status-danger: var(--bl-red-700);
+  --status-danger-bg: var(--bl-red-50);
+  --status-danger-border: #fecaca;
   --focus-ring: var(--bl-blue-500);
 
   /* Layer 3: Component Tokens */
   --sidebar-bg: var(--bl-navy-950);
   --sidebar-border: #1e293b;
+  --sidebar-text: #cbd5e1;
+  --sidebar-text-muted: #94a3b8;
+  --sidebar-hover: #1e293b;
+  --sidebar-card: rgba(30, 41, 59, 0.7);
+  --sidebar-card-border: rgba(51, 65, 85, 0.65);
+  --hero-gradient: linear-gradient(135deg, #0b1120 0%, #0f172a 55%, #172554 100%);
   --card-bg: var(--bg-surface);
   --card-border: var(--border-default);
   --card-radius: var(--bl-radius-lg);
@@ -86,14 +99,27 @@
   --accent-primary: #3b82f6;
   --accent-primary-hover: #2563eb;
   --accent-primary-soft: rgba(59, 130, 246, 0.14);
+  --accent-primary-border: rgba(59, 130, 246, 0.35);
   --accent-amber: #f59e0b;
   --status-success: #34d399;
+  --status-success-bg: rgba(16, 185, 129, 0.14);
+  --status-success-border: rgba(52, 211, 153, 0.35);
   --status-warning: #fbbf24;
+  --status-warning-bg: rgba(245, 158, 11, 0.14);
+  --status-warning-border: rgba(251, 191, 36, 0.35);
   --status-danger: #f87171;
+  --status-danger-bg: rgba(239, 68, 68, 0.14);
+  --status-danger-border: rgba(248, 113, 113, 0.35);
   --focus-ring: #60a5fa;
 
   --sidebar-bg: #050811;
   --sidebar-border: #1e293b;
+  --sidebar-text: #cbd5e1;
+  --sidebar-text-muted: #94a3b8;
+  --sidebar-hover: #111827;
+  --sidebar-card: rgba(17, 24, 39, 0.85);
+  --sidebar-card-border: rgba(51, 65, 85, 0.65);
+  --hero-gradient: linear-gradient(135deg, #050811 0%, #0b1120 55%, #172554 100%);
   --card-bg: var(--bg-surface);
   --card-border: var(--border-default);
   --input-bg: #0f172a;
@@ -157,7 +183,7 @@
 }
 .stat-label {
   color: var(--text-muted);
-  @apply text-[11px] uppercase tracking-wider font-semibold;
+  @apply text-xs uppercase tracking-wider font-semibold;
 }
 .stat-value {
   @apply text-xl font-bold mt-1 tabular-nums;
@@ -182,19 +208,23 @@
   border: 1px solid var(--border-strong);
   background-color: var(--bg-surface);
   color: var(--text-primary);
-  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
 }
 .btn-primary {
   background-color: var(--accent-primary);
   border-color: var(--accent-primary);
   color: #ffffff;
-  @apply hover:bg-blue-800 dark:hover:bg-blue-600;
+}
+.btn-primary:hover {
+  background-color: var(--accent-primary-hover);
 }
 .btn-sm {
   @apply px-2.5 py-1.5 text-xs;
 }
 .btn-danger {
-  @apply text-red-700 dark:text-red-300 border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70;
+  color: var(--status-danger);
+  border-color: var(--status-danger-border);
+  background-color: var(--status-danger-bg);
 }
 .table-wrap {
   border: 1px solid var(--border-default);
@@ -207,7 +237,7 @@ th {
   background-color: var(--bg-surface-muted);
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-default);
-  @apply text-left px-3 py-2.5 text-[11px] uppercase tracking-wider font-semibold;
+  @apply text-left px-3 py-2.5 text-xs uppercase tracking-wider font-semibold;
 }
 td {
   border-bottom: 1px solid var(--border-default);
@@ -217,22 +247,27 @@ td {
   @apply text-right tabular-nums;
 }
 .badge {
-  @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap;
+  @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap;
 }
 .badge-blue {
-  @apply bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300;
+  background-color: var(--accent-primary-soft);
+  color: var(--accent-primary);
 }
 .badge-green {
-  @apply bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300;
+  background-color: var(--status-success-bg);
+  color: var(--status-success);
 }
 .badge-amber {
-  @apply bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300;
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning);
 }
 .badge-red {
-  @apply bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300;
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
 }
 .badge-gray {
-  @apply bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300;
+  background-color: var(--bg-surface-muted);
+  color: var(--text-secondary);
 }
 .alert {
   @apply px-3.5 py-2.5 rounded-lg text-xs mb-3.5 border;
@@ -265,10 +300,12 @@ td {
   @apply inline-flex items-center gap-2 text-sm cursor-pointer;
 }
 .checkbox-row input[type='checkbox'] {
-  @apply w-4 h-4 m-0 rounded border-slate-300 accent-blue-700;
+  border-color: var(--border-strong);
+  accent-color: var(--accent-primary);
+  @apply w-4 h-4 m-0 rounded;
 }
 .modal-backdrop {
-  @apply fixed inset-0 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center z-50 p-4;
+  @apply fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4;
 }
 .modal-panel {
   background-color: var(--bg-surface);

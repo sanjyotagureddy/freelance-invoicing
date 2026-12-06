@@ -13,7 +13,7 @@ import {
 import { INDIAN_STATES } from '../../shared/indianStates';
 import { extractPanFromGstin } from '../../shared/amountInWords';
 import type { Business, UserBusinessAccessDTO, UserDTO, UserRole } from '../../shared/types';
-import { apiRequest } from '../api';
+import { apiRequest, getFieldErrorMap } from '../api';
 import { TenantServicesModal } from '../components/TenantServicesModal';
 import { useToast } from '../lib/toast';
 import { formatInr } from '../utils/format';
@@ -67,6 +67,7 @@ export const BusinessesPage: React.FC<Props> = ({
   const [isActive, setIsActive] = useState(true);
   const [gstEnabled, setGstEnabled] = useState(true);
   const [gstin, setGstin] = useState('');
+  const [bizFormErrors, setBizFormErrors] = useState<Record<string, string>>({});
 
   // Access management modal
   const [accessBiz, setAccessBiz] = useState<Business | null>(null);
@@ -82,6 +83,7 @@ export const BusinessesPage: React.FC<Props> = ({
   const [servicesBiz, setServicesBiz] = useState<Business | null>(null);
 
   const openModal = (biz?: Business) => {
+    setBizFormErrors({});
     if (biz) {
       setEditing(biz);
       setName(biz.name);
@@ -178,6 +180,7 @@ export const BusinessesPage: React.FC<Props> = ({
       await onRefresh();
     } catch (err: any) {
       notify({ type: 'error', title: 'Save Failed', description: err.message });
+      setBizFormErrors(getFieldErrorMap(err));
     }
   };
 
@@ -186,7 +189,7 @@ export const BusinessesPage: React.FC<Props> = ({
       await apiRequest(`/businesses/${biz.id}/activate`, { method: 'POST' });
       onSelectBusiness(biz.id);
       await onRefresh();
-      notify({ type: 'success', title: 'Active Tenant Switched', description: biz.name });
+      notify({ type: 'success', title: 'Active Business Switched', description: biz.name });
     } catch (err: any) {
       notify({ type: 'error', title: 'Switch Failed', description: err.message });
     }
@@ -224,7 +227,7 @@ export const BusinessesPage: React.FC<Props> = ({
       });
       notify({
         type: 'success',
-        title: 'Tenant Permissions Updated',
+        title: 'Business Permissions Updated',
         description:
           assignments.length === 0
             ? 'All active non-admin users retain default access.'
@@ -243,7 +246,7 @@ export const BusinessesPage: React.FC<Props> = ({
     try {
       await apiRequest(`/businesses/${deleteBiz.id}`, {
         method: 'DELETE',
-        body: JSON.stringify({ reason: `Deleted tenant ${deleteBiz.name} via UI` }),
+        body: JSON.stringify({ reason: `Deleted business ${deleteBiz.name} via UI` }),
       });
       notify({
         type: 'info',
@@ -265,10 +268,11 @@ export const BusinessesPage: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-            Businesses &amp; Tenant Management
+            My Businesses
           </h1>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Manage independent business entities, invoice numbering sequences, status, and user access
+            Manage independent business entities, invoice numbering sequences, status, and user
+            access
           </p>
         </div>
         {isAdmin && (
@@ -313,7 +317,9 @@ export const BusinessesPage: React.FC<Props> = ({
                         {biz.is_active === 1 ? 'Active' : 'Inactive'}
                       </Badge>
                     </div>
-                    <div className="text-xs text-[var(--text-secondary)] mt-0.5">{biz.legal_name}</div>
+                    <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+                      {biz.legal_name}
+                    </div>
                     <div className="text-xs text-[var(--text-primary)] mt-1">
                       State: {biz.state_code} ({biz.state_name}) &bull;{' '}
                       <span className={biz.pan ? 'font-mono' : 'text-[var(--status-warning)]'}>
@@ -321,7 +327,9 @@ export const BusinessesPage: React.FC<Props> = ({
                       </span>
                       {biz.signatory_name ? ` • Signatory: ${biz.signatory_name}` : ''}
                     </div>
-                    <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">{biz.address}</div>
+                    <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
+                      {biz.address}
+                    </div>
                   </div>
                 </div>
                 {!isCurrent && biz.is_active === 1 && (
@@ -339,15 +347,16 @@ export const BusinessesPage: React.FC<Props> = ({
 
               <div className="grid grid-cols-4 gap-2 mt-4 pt-3 border-t border-[var(--border-default)] text-xs">
                 <div>
-                  <div className="text-[var(--text-muted)] text-[10px] uppercase font-semibold">
+                  <div className="text-[var(--text-muted)] text-xs uppercase font-semibold">
                     Format
                   </div>
                   <div className="font-mono font-semibold text-[var(--text-primary)]">
-                    {biz.invoice_prefix}-{String(biz.next_invoice_seq).padStart(biz.seq_padding, '0')}
+                    {biz.invoice_prefix}-
+                    {String(biz.next_invoice_seq).padStart(biz.seq_padding, '0')}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[var(--text-muted)] text-[10px] uppercase font-semibold">
+                  <div className="text-[var(--text-muted)] text-xs uppercase font-semibold">
                     Clients
                   </div>
                   <div className="font-semibold text-[var(--text-primary)] tabular-nums">
@@ -355,7 +364,7 @@ export const BusinessesPage: React.FC<Props> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[var(--text-muted)] text-[10px] uppercase font-semibold">
+                  <div className="text-[var(--text-muted)] text-xs uppercase font-semibold">
                     Invoices
                   </div>
                   <div className="font-semibold text-[var(--text-primary)] tabular-nums">
@@ -363,7 +372,7 @@ export const BusinessesPage: React.FC<Props> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[var(--text-muted)] text-[10px] uppercase font-semibold">
+                  <div className="text-[var(--text-muted)] text-xs uppercase font-semibold">
                     Pending
                   </div>
                   <div className="font-semibold text-[var(--status-warning)] tabular-nums">
@@ -377,22 +386,28 @@ export const BusinessesPage: React.FC<Props> = ({
                   <Button
                     size="sm"
                     variant="outline"
-                    className="w-full justify-center border-blue-200 dark:border-blue-800/70 hover:border-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/40"
+                    className="w-full justify-center"
                     onClick={() => openModal(biz)}
                   >
-                    <PencilSimple className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-                    <span>Edit Tenant</span>
+                    <PencilSimple
+                      className="h-3.5 w-3.5 text-[var(--accent-primary)]"
+                      aria-hidden="true"
+                    />
+                    <span>Edit Business</span>
                   </Button>
                 )}
                 {canWrite && (
                   <Button
                     size="sm"
                     variant="outline"
-                    className="w-full justify-center border-emerald-200 dark:border-emerald-800/70 hover:border-emerald-400 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/40"
+                    className="w-full justify-center"
                     onClick={() => setServicesBiz(biz)}
                   >
-                    <CurrencyInr className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    <span>Service Rates</span>
+                    <CurrencyInr
+                      className="h-3.5 w-3.5 text-[var(--status-success)]"
+                      aria-hidden="true"
+                    />
+                    <span>Business default rates</span>
                   </Button>
                 )}
                 {onNavigateTab && biz.is_active === 1 && (
@@ -400,25 +415,31 @@ export const BusinessesPage: React.FC<Props> = ({
                     <Button
                       size="sm"
                       variant="outline"
-                      className="w-full justify-center border-indigo-200 dark:border-indigo-800/70 hover:border-indigo-400 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40"
+                      className="w-full justify-center"
                       onClick={async () => {
                         if (!isCurrent) await handleActivate(biz);
                         onNavigateTab('setup');
                       }}
                     >
-                      <Users className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                      <Users
+                        className="h-3.5 w-3.5 text-[var(--accent-primary)]"
+                        aria-hidden="true"
+                      />
                       <span>Manage Clients</span>
                     </Button>
                     <Button
                       size="sm"
                       variant="outline"
-                      className="w-full justify-center border-cyan-200 dark:border-cyan-800/70 hover:border-cyan-400 hover:bg-cyan-50/70 dark:hover:bg-cyan-950/40"
+                      className="w-full justify-center"
                       onClick={async () => {
                         if (!isCurrent) await handleActivate(biz);
                         onNavigateTab('banking');
                       }}
                     >
-                      <Bank className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" aria-hidden="true" />
+                      <Bank
+                        className="h-3.5 w-3.5 text-[var(--accent-primary)]"
+                        aria-hidden="true"
+                      />
                       <span>Bank Accounts</span>
                     </Button>
                   </>
@@ -428,16 +449,19 @@ export const BusinessesPage: React.FC<Props> = ({
                     <Button
                       size="sm"
                       variant="outline"
-                      className="w-full justify-center border-violet-200 dark:border-violet-800/70 hover:border-violet-400 hover:bg-violet-50/70 dark:hover:bg-violet-950/40"
+                      className="w-full justify-center"
                       onClick={() => void openAccessModal(biz)}
                     >
-                      <ShieldCheck className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" aria-hidden="true" />
+                      <ShieldCheck
+                        className="h-3.5 w-3.5 text-[var(--accent-primary)]"
+                        aria-hidden="true"
+                      />
                       <span>User Access</span>
                     </Button>
                     <Button
                       size="sm"
                       variant="danger"
-                      className="w-full justify-center border-rose-300 dark:border-rose-800 hover:border-rose-400"
+                      className="w-full justify-center"
                       disabled={businesses.length <= 1}
                       title={
                         businesses.length <= 1
@@ -466,10 +490,20 @@ export const BusinessesPage: React.FC<Props> = ({
         onOpenChange={setModalOpen}
         labelledBy="biz-modal-title"
         maxWidthClassName="max-w-2xl"
+        dirty={Boolean(
+          modalOpen &&
+          (editing
+            ? name !== editing.name ||
+              legalName !== editing.legal_name ||
+              address !== editing.address ||
+              pan !== (editing.pan || '') ||
+              invoicePrefix !== editing.invoice_prefix
+            : name.trim() !== '' || legalName.trim() !== '' || address.trim() !== '')
+        )}
       >
         <DialogHeader
           titleId="biz-modal-title"
-          title={editing ? `Edit Tenant: ${editing.name}` : 'Create Business Entity'}
+          title={editing ? `Edit Business: ${editing.name}` : 'Create Business Entity'}
           onClose={() => setModalOpen(false)}
         />
         <form onSubmit={handleSave}>
@@ -477,7 +511,18 @@ export const BusinessesPage: React.FC<Props> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <Label htmlFor="biz-name">Display Name *</Label>
-                <Input id="biz-name" value={name} onChange={(e) => setName(e.target.value)} required />
+                <Input
+                  id="biz-name"
+                  aria-invalid={Boolean(bizFormErrors.name)}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+                {bizFormErrors.name && (
+                  <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                    {bizFormErrors.name}
+                  </p>
+                )}
               </div>
               <div>
                 <Label htmlFor="biz-legal">Legal Name *</Label>
@@ -505,7 +550,7 @@ export const BusinessesPage: React.FC<Props> = ({
                 </Select>
               </div>
               <div>
-                <Label htmlFor="biz-pan">Tenant PAN (10-char)</Label>
+                <Label htmlFor="biz-pan">Business PAN (10-char)</Label>
                 <Input
                   id="biz-pan"
                   value={pan}
@@ -541,7 +586,7 @@ export const BusinessesPage: React.FC<Props> = ({
                   <Label htmlFor="biz-sig-img" className="mb-0">
                     Stamp / Signature Image (Optional PNG/JPEG)
                   </Label>
-                  <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                  <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                     Printed inside the large stamp &amp; signatory box on invoice PDFs (max 500 KB).
                   </p>
                 </div>
@@ -649,10 +694,39 @@ export const BusinessesPage: React.FC<Props> = ({
               </div>
             </div>
 
+            {(() => {
+              const previewSample = `${invoicePrefix.trim().toUpperCase() || 'INV'}-2026-27-${String(
+                Math.max(1, Number(nextSeq) || 1)
+              ).padStart(Math.min(8, Math.max(2, Number(seqPadding) || 4)), '0')}`;
+              const tooLong = previewSample.length > 16;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3 py-2 text-xs">
+                  <span className="text-[var(--text-secondary)]">
+                    Sample GST Invoice #:{' '}
+                    <code className="font-mono font-semibold text-[var(--text-primary)]">
+                      {previewSample}
+                    </code>
+                  </span>
+                  <span
+                    className={`font-mono tabular-nums ${
+                      tooLong
+                        ? 'text-[var(--status-danger)] font-semibold'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {previewSample.length}/16 chars (Rule 46 limit{tooLong ? ' exceeded' : ''})
+                  </span>
+                </div>
+              );
+            })()}
+
             {!editing && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-center">
                 <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
-                  <label htmlFor="biz-gst" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                  <label
+                    htmlFor="biz-gst"
+                    className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                  >
                     GST Enabled for this Business
                   </label>
                   <Switch id="biz-gst" checked={gstEnabled} onCheckedChange={setGstEnabled} />
@@ -681,13 +755,19 @@ export const BusinessesPage: React.FC<Props> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
-                <label htmlFor="biz-default" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                <label
+                  htmlFor="biz-default"
+                  className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                >
                   Default Startup Business
                 </label>
                 <Switch id="biz-default" checked={isDefault} onCheckedChange={setIsDefault} />
               </div>
               <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
-                <label htmlFor="biz-active" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                <label
+                  htmlFor="biz-active"
+                  className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                >
                   Active Business
                 </label>
                 <Switch id="biz-active" checked={isActive} onCheckedChange={setIsActive} />
@@ -700,7 +780,7 @@ export const BusinessesPage: React.FC<Props> = ({
               Cancel
             </Button>
             <Button type="submit" variant="primary">
-              {editing ? 'Save Tenant Changes' : 'Create Business & Seed Tax Defaults'}
+              {editing ? 'Save Business Changes' : 'Create Business & Seed Tax Defaults'}
             </Button>
           </DialogFooter>
         </form>
@@ -746,7 +826,9 @@ export const BusinessesPage: React.FC<Props> = ({
                   className="flex items-center justify-between gap-3 border border-[var(--border-default)] rounded-xl px-3.5 py-2.5 bg-[var(--bg-surface-muted)]/40"
                 >
                   <div>
-                    <div className="text-sm font-semibold text-[var(--text-primary)]">{u.fullName}</div>
+                    <div className="text-sm font-semibold text-[var(--text-primary)]">
+                      {u.fullName}
+                    </div>
                     <div className="text-xs text-[var(--text-secondary)]">
                       @{u.username} &bull; Global: {u.role}
                     </div>
@@ -763,7 +845,7 @@ export const BusinessesPage: React.FC<Props> = ({
                     }
                   >
                     <option value="none">No Access (Restricted)</option>
-                    <option value="admin">Tenant Admin</option>
+                    <option value="admin">Business Admin</option>
                     <option value="accountant">Accountant (Read/Write)</option>
                     <option value="viewer">Viewer (Read-Only)</option>
                   </Select>
@@ -809,8 +891,8 @@ export const BusinessesPage: React.FC<Props> = ({
               <Alert variant="danger" title="Permanent Action">
                 This permanently deletes <strong>{deleteBiz.name}</strong> along with its{' '}
                 <strong>{deleteBiz.stats?.clientCount ?? 0} client(s)</strong>,{' '}
-                <strong>{deleteBiz.stats?.invoiceCount ?? 0} invoice(s)</strong>, TDS ledger entries,
-                GST config, and encrypted bank accounts.
+                <strong>{deleteBiz.stats?.invoiceCount ?? 0} invoice(s)</strong>, TDS ledger
+                entries, GST config, and encrypted bank accounts.
               </Alert>
 
               <div>

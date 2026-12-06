@@ -1,4 +1,5 @@
 import type { RoundingMode } from '../../shared/types.js';
+import { badRequest } from '../utils/errors.js';
 
 /**
  * Multiply two BigInts and divide by denom using half-up rounding.
@@ -6,7 +7,7 @@ import type { RoundingMode } from '../../shared/types.js';
  */
 export function mulDivRoundHalfUp(a: bigint, b: bigint, denom: bigint): bigint {
   if (denom <= 0n) {
-    throw new Error('Denominator must be positive');
+    throw badRequest('Denominator must be positive');
   }
   const prod = a * b;
   if (prod >= 0n) {
@@ -26,7 +27,7 @@ export function rupeesToPaise(input: string | number): number {
   const unsigned = negative ? str.slice(1) : str;
   const match = unsigned.match(/^(\d+)(?:\.(\d+))?$/);
   if (!match) {
-    throw new Error(`Invalid currency amount: ${input}`);
+    throw badRequest(`Invalid currency amount: ${input}`);
   }
   const whole = BigInt(match[1]);
   const fracRaw = match[2] || '';
@@ -46,7 +47,7 @@ export function percentToBps(input: string | number): number {
   if (!str) return 0;
   const match = str.match(/^(\d+)(?:\.(\d+))?$/);
   if (!match) {
-    throw new Error(`Invalid percentage value: ${input}`);
+    throw badRequest(`Invalid percentage value: ${input}`);
   }
   const whole = BigInt(match[1]);
   const fracRaw = match[2] || '';
@@ -129,7 +130,7 @@ export function getFinancialYearForDate(dateIso: string): string {
   const year = Number(yStr);
   const month = Number(mStr);
   if (!Number.isFinite(year) || !Number.isFinite(month)) {
-    throw new Error(`Invalid ISO date: ${dateIso}`);
+    throw badRequest(`Invalid ISO date: ${dateIso}`);
   }
   const startYear = month >= 4 ? year : year - 1;
   const endShort = String((startYear + 1) % 100).padStart(2, '0');

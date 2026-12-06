@@ -1,0 +1,243 @@
+import React from 'react';
+import { Calculator, FilePdf, PencilSimple, PlusCircle } from '@phosphor-icons/react';
+import { paiseToIndianWords } from '../../../shared/amountInWords';
+import { bpsToInput, formatInr } from '../../utils/format';
+import { Alert } from '../ui/alert';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Input, Label } from '../ui/input';
+import type { EditingInvoiceMeta } from './invoiceBuilderReducer';
+
+interface InvoiceCalculationSidebarProps {
+  preview: any;
+  previewStatus: 'idle' | 'calculating' | 'stale' | 'ready' | 'error';
+  previewError: string | null;
+  editingInvoice: EditingInvoiceMeta | null;
+  revisionReason: string;
+  onRevisionReasonChange: (val: string) => void;
+  digitallySign: boolean;
+  onDigitallySignChange: (val: boolean) => void;
+  clientId: string;
+  busyPreview: boolean;
+  busyPdfPreview: boolean;
+  busyCreate: boolean;
+  onRecalculate: () => void;
+  onPdfPreview: () => void;
+  onSaveDraft: () => void;
+}
+
+export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps> = ({
+  preview,
+  previewStatus,
+  previewError,
+  editingInvoice,
+  revisionReason,
+  onRevisionReasonChange,
+  digitallySign,
+  onDigitallySignChange,
+  clientId,
+  busyPreview,
+  busyPdfPreview,
+  busyCreate,
+  onRecalculate,
+  onPdfPreview,
+  onSaveDraft,
+}) => {
+  return (
+    <div className="xl:col-span-4 xl:sticky xl:top-4 space-y-4">
+      <div className="summary-box p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] pb-3">
+          <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+            9-Step Live Breakdown
+          </span>
+          <div className="flex items-center gap-1.5">
+            {previewStatus === 'calculating' && <Badge variant="amber">Calculating...</Badge>}
+            {previewStatus === 'stale' && <Badge variant="amber">Updating...</Badge>}
+            {previewStatus === 'ready' && <Badge variant="success">Live</Badge>}
+            {previewStatus === 'error' && <Badge variant="danger">Error</Badge>}
+            {preview && <Badge variant="info">{preview.supplyType}</Badge>}
+          </div>
+        </div>
+
+        {previewError && <Alert variant="warning">{previewError}</Alert>}
+
+        {!preview ? (
+          <div className="py-8 text-center text-xs text-[var(--text-secondary)] space-y-2.5">
+            <Calculator
+              className="h-8 w-8 mx-auto text-[var(--accent-primary)]"
+              weight="duotone"
+              aria-hidden="true"
+            />
+            <p>
+              Select a client and add line items to see live GST &amp; TDS computation, or click{' '}
+              <strong>Recalculate</strong>.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-1.5 text-xs">
+            <div className="summary-row">
+              <span className="text-[var(--text-secondary)]">1. Service Value</span>
+              <strong className="tabular-nums">{formatInr(preview.serviceValuePaise)}</strong>
+            </div>
+            <div className="summary-row">
+              <span className="text-[var(--text-secondary)]">2. Discount</span>
+              <span className="tabular-nums">-{formatInr(preview.discountPaise)}</span>
+            </div>
+            <div className="summary-row">
+              <span className="text-[var(--text-secondary)]">3. Taxable Value</span>
+              <strong className="tabular-nums">{formatInr(preview.taxableValuePaise)}</strong>
+            </div>
+            <div className="summary-row">
+              <span className="text-[var(--text-secondary)]">
+                4. GST {preview.isSupplyTypeOverridden ? '(Overridden)' : ''}
+              </span>
+              <span className="tabular-nums text-right">
+                {preview.supplyType === 'INTRA_STATE'
+                  ? `CGST ${formatInr(preview.cgstPaise)} + SGST ${formatInr(preview.sgstPaise)}`
+                  : preview.supplyType === 'INTER_STATE'
+                    ? `IGST ${formatInr(preview.igstPaise)}`
+                    : formatInr(preview.gstAmountPaise)}
+              </span>
+            </div>
+            {preview.roundingAdjustmentPaise !== 0 && (
+              <div className="summary-row">
+                <span className="text-[var(--text-secondary)]">Rounding Adj.</span>
+                <span className="tabular-nums">{formatInr(preview.roundingAdjustmentPaise)}</span>
+              </div>
+            )}
+            <div className="summary-row">
+              <span className="text-[var(--text-secondary)]">5. Gross Invoice</span>
+              <strong className="tabular-nums">{formatInr(preview.grossInvoiceAmountPaise)}</strong>
+            </div>
+            <div className="summary-row">
+              <span className="text-[var(--text-secondary)]">
+                6. TDS ({preview.tds.tdsSection || 'None'} @ {bpsToInput(preview.tds.rateBps)}%)
+              </span>
+              <span className="tabular-nums text-[var(--status-warning)] font-medium">
+                -{formatInr(preview.tdsDeductionPaise)}
+              </span>
+            </div>
+            <div className="summary-row">
+              <span className="text-[var(--text-secondary)]">7. TDS Receivable</span>
+              <span className="tabular-nums">{formatInr(preview.tdsCreditReceivablePaise)}</span>
+            </div>
+            <div className="summary-row total">
+              <span>Net Client Payable</span>
+              <span className="tabular-nums text-[var(--accent-primary)]">
+                {formatInr(preview.netPayablePaise)}
+              </span>
+            </div>
+            <div className="pt-2.5 border-t border-[var(--border-default)] text-xs leading-relaxed text-[var(--text-secondary)]">
+              <span className="font-semibold text-[var(--text-primary)]">In Words: </span>
+              {paiseToIndianWords(preview.netPayablePaise)}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2.5 pt-2">
+          {editingInvoice && editingInvoice.status !== 'DRAFT' && (
+            <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 dark:bg-amber-950/20 p-2.5 space-y-1.5">
+              <Label htmlFor="rev-reason" className="text-xs font-semibold">
+                Revision Reason (for Rev {editingInvoice.revision_number + 1}) *
+              </Label>
+              <Input
+                id="rev-reason"
+                placeholder="e.g. Updated consulting hours / rate"
+                value={revisionReason}
+                onChange={(e) => onRevisionReasonChange(e.target.value)}
+                required
+              />
+              {editingInvoice.digitally_signed === 1 && (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Prior signature will be cleared on edit; keep Sign as business checked to sign Rev{' '}
+                  {editingInvoice.revision_number + 1}.
+                </p>
+              )}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onRecalculate}
+              disabled={busyPreview || !clientId}
+            >
+              <Calculator className="h-4 w-4" aria-hidden="true" />
+              <span>{busyPreview ? 'Calculating...' : 'Recalculate'}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onPdfPreview}
+              disabled={busyPdfPreview || !clientId}
+            >
+              <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
+              <span>{busyPdfPreview ? 'Rendering...' : 'Preview PDF'}</span>
+            </Button>
+          </div>
+          <label className="flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={digitallySign}
+              onChange={(e) => onDigitallySignChange(e.target.checked)}
+              className="rounded border-[var(--border-strong)]"
+            />
+            <span>
+              <strong className="text-[var(--text-primary)]">
+                {editingInvoice && editingInvoice.status !== 'DRAFT'
+                  ? `Sign Rev ${editingInvoice.revision_number + 1} as business`
+                  : 'Sign as business upon issue'}
+              </strong>{' '}
+              (Ed25519 key seal)
+            </span>
+          </label>
+          {(!editingInvoice || editingInvoice.status === 'DRAFT') && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={busyCreate || !clientId}
+              onClick={(e) => {
+                const form = e.currentTarget.form;
+                if (form && !form.reportValidity()) return;
+                onSaveDraft();
+              }}
+            >
+              <PencilSimple className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {busyCreate
+                  ? 'Saving Draft...'
+                  : editingInvoice
+                    ? 'Save Draft Changes'
+                    : 'Save as Draft'}
+              </span>
+            </Button>
+          )}
+          <Button
+            type="submit"
+            variant="primary"
+            className="w-full"
+            disabled={busyCreate || !clientId}
+          >
+            {editingInvoice ? (
+              <PencilSimple className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <PlusCircle className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>
+              {busyCreate
+                ? editingInvoice && editingInvoice.status !== 'DRAFT'
+                  ? 'Saving Revision...'
+                  : 'Issuing...'
+                : editingInvoice
+                  ? editingInvoice.status === 'DRAFT'
+                    ? 'Issue Invoice Now'
+                    : `Save Revision (Rev ${editingInvoice.revision_number + 1})`
+                  : 'Create & Issue Invoice'}
+            </span>
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+};

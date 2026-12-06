@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { findStateByCode } from '../../shared/indianStates.js';
 import { logAudit, withTransaction } from '../db/database.js';
 import type { DbContext } from '../services/backupService.js';
+import { sendRouteError } from '../utils/errors.js';
 import { getBusinessOr404, parseId } from './routeHelpers.js';
 
 export function registerTaxRoutes(router: express.Router, ctx: DbContext): void {
@@ -21,8 +22,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
         .all(businessId);
       const activeConfig = configs.find((c: any) => c.is_active === 1) || configs[0] || null;
       res.json({ config: activeConfig, history: configs });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -130,8 +131,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       });
 
       res.json({ config: updated });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -141,11 +142,13 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const rates = db
-        .prepare('SELECT * FROM gst_rates WHERE business_id = ? ORDER BY is_default DESC, rate_bps DESC, id ASC')
+        .prepare(
+          'SELECT * FROM gst_rates WHERE business_id = ? ORDER BY is_default DESC, rate_bps DESC, id ASC'
+        )
         .all(businessId);
       res.json({ rates });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -201,10 +204,9 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
           );
         const id = Number(info.lastInsertRowid);
         if (data.is_default) {
-          db.prepare('UPDATE gst_configurations SET default_gst_rate_id = ? WHERE business_id = ?').run(
-            id,
-            businessId
-          );
+          db.prepare(
+            'UPDATE gst_configurations SET default_gst_rate_id = ? WHERE business_id = ?'
+          ).run(id, businessId);
         }
         logAudit(db, {
           businessId,
@@ -218,8 +220,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       });
 
       res.status(201).json({ rate });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -236,7 +238,11 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       const data = gstRateSchema.partial().parse(req.body);
       const taxability = data.taxability_type ?? existing.taxability_type;
       const rateBps =
-        taxability !== 'TAXABLE' ? 0 : data.rate_bps !== undefined ? data.rate_bps : existing.rate_bps;
+        taxability !== 'TAXABLE'
+          ? 0
+          : data.rate_bps !== undefined
+            ? data.rate_bps
+            : existing.rate_bps;
       const cgstBps =
         data.cgst_bps !== undefined
           ? data.cgst_bps
@@ -281,10 +287,9 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
           businessId
         );
         if (data.is_default) {
-          db.prepare('UPDATE gst_configurations SET default_gst_rate_id = ? WHERE business_id = ?').run(
-            rateId,
-            businessId
-          );
+          db.prepare(
+            'UPDATE gst_configurations SET default_gst_rate_id = ? WHERE business_id = ?'
+          ).run(rateId, businessId);
         }
         logAudit(db, {
           businessId,
@@ -299,8 +304,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       });
 
       res.json({ rate: updated });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -318,8 +323,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
         )
         .get(businessId);
       res.json({ config: config || null });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -411,8 +416,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       });
 
       res.json({ config: updated });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -422,11 +427,13 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const rules = db
-        .prepare('SELECT * FROM tds_rules WHERE business_id = ? ORDER BY section ASC, rate_bps DESC, id ASC')
+        .prepare(
+          'SELECT * FROM tds_rules WHERE business_id = ? ORDER BY section ASC, rate_bps DESC, id ASC'
+        )
         .all(businessId);
       res.json({ rules });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -489,8 +496,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       });
 
       res.status(201).json({ rule });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -543,11 +550,10 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       });
 
       res.json({ rule: updated });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
-
 
   // =========================================================================
   // TDS LEDGER & FORM 16A CERTIFICATES
@@ -585,8 +591,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
         .all(...params);
 
       res.json({ transactions });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -645,8 +651,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       });
 
       res.json({ transaction: updated });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -665,8 +671,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
         )
         .all(businessId);
       res.json({ certificates });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -762,9 +768,8 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       });
 
       res.status(201).json({ certificate: created });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
-
 }

@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell } from 'electron';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ import {
   type DbContext,
 } from '../server/services/backupService.js';
 import { registerMasterKeyProtector } from '../server/utils/crypto.js';
+import { registerDesktopUpdater } from './updater.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,6 +20,22 @@ const __dirname = path.dirname(__filename);
 let mainWindow: BrowserWindow | null = null;
 let server: http.Server | null = null;
 let dbCtx: DbContext | null = null;
+let appApiSecret: string | null = null;
+let appBaseUrl: string | null = null;
+
+function isAllowedAppSender(
+  sender: Electron.WebContents,
+  senderFrame: Electron.WebFrameMain | null
+): boolean {
+  if (!mainWindow || sender !== mainWindow.webContents || !appBaseUrl || !senderFrame) {
+    return false;
+  }
+  try {
+    return new URL(senderFrame.url).origin === appBaseUrl;
+  } catch {
+    return false;
+  }
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -32,6 +50,8 @@ if (!gotLock) {
 }
 
 async function startLocalServer(): Promise<number> {
+  process.env.LEKHYRA_APP_VERSION = app.getVersion();
+  process.env.LEKHYRA_PACKAGED = app.isPackaged ? '1' : '0';
   const userDataDir = path.join(app.getPath('userData'), 'data');
   process.env.DATA_DIR = userDataDir;
 
@@ -50,7 +70,12 @@ async function startLocalServer(): Promise<number> {
   dbCtx = { db, paths };
 
   const distDir = path.resolve(__dirname, '../../dist');
-  const expressApp = createApp(dbCtx, distDir);
+  appApiSecret = crypto.randomBytes(32).toString('hex');
+  const expressApp = createApp(dbCtx, {
+    customDistDir: distDir,
+    mode: 'electron',
+    apiSecret: appApiSecret,
+  });
   server = http.createServer(expressApp);
 
   await new Promise<void>((resolve) => {
@@ -58,10 +83,19 @@ async function startLocalServer(): Promise<number> {
   });
 
   const addr = server.address() as { port: number };
+  appBaseUrl = `http://127.0.0.1:${addr.port}`;
   return addr.port;
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.on('desktop:getApiSecret', (event) => {
+    if (!appApiSecret || !isAllowedAppSender(event.sender, event.senderFrame)) {
+      event.returnValue = null;
+      return;
+    }
+    event.returnValue = appApiSecret;
+  });
+
   ipcMain.handle('desktop:chooseDirectory', async (_event, title?: string) => {
     const opts: Electron.OpenDialogOptions = {
       title: title || 'Choose Backup Folder (e.g. OneDrive, External Drive, or Local Folder)',
@@ -110,6 +144,13 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('desktop:openPath', async (_event, targetPath: string) => {
     return shell.openPath(targetPath);
+  });
+
+  registerDesktopUpdater({
+    app,
+    ipcMain,
+    getMainWindow: () => mainWindow,
+    isAllowedSender: isAllowedAppSender,
   });
 }
 

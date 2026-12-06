@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import {
+  CheckCircle,
   Database,
   Eye,
   EyeSlash,
+  FolderOpen,
   HardDrive,
   Moon,
   ShieldCheck,
@@ -18,7 +20,7 @@ import {
   APP_TAGLINE,
   type UserDTO,
 } from '../../shared/types';
-import { apiRequest, setAuthToken } from '../api';
+import { apiRequest, getFieldErrorMap, setAuthToken } from '../api';
 import { LegalModal } from '../components/LegalModal';
 import { Alert } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
@@ -27,32 +29,53 @@ import { useTheme } from '../lib/theme';
 
 export function FirstRunSetupPage({
   hasExistingBusinesses,
+  requiresSetupCode = false,
   onComplete,
 }: {
   hasExistingBusinesses: boolean;
+  requiresSetupCode?: boolean;
   onComplete: (user: UserDTO) => void;
 }) {
   const { theme, toggleTheme } = useTheme();
+  const [step, setStep] = useState<'account' | 'backup'>('account');
+  const [createdUser, setCreatedUser] = useState<UserDTO | null>(null);
+
   const [username, setUsername] = useState('admin');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [setupCode, setSetupCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loadDemoData, setLoadDemoData] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+
+  // Step 2: Backup folder state
+  const [backupDirectory, setBackupDirectory] = useState('');
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(true);
+  const [savingBackup, setSavingBackup] = useState(false);
+  const [backupError, setBackupError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setFieldErrors({});
     if (password.length < 10) {
       setErrorMsg('Administrator password must be at least 10 characters.');
+      setFieldErrors({ password: 'Must be at least 10 characters.' });
       return;
     }
     if (password !== confirmPassword) {
       setErrorMsg('Passwords do not match.');
+      setFieldErrors({ confirmPassword: 'Passwords do not match.' });
+      return;
+    }
+    if (requiresSetupCode && !setupCode.trim()) {
+      setErrorMsg('Please enter the one-time setup code printed in the server console.');
+      setFieldErrors({ setupCode: 'One-time setup code is required.' });
       return;
     }
     if (!acceptedTerms) {
@@ -70,29 +93,74 @@ export function FirstRunSetupPage({
           fullName: fullName.trim() || 'Administrator',
           password,
           loadDemoData: !hasExistingBusinesses && loadDemoData,
+          ...(requiresSetupCode ? { setupCode: setupCode.trim() } : {}),
         }),
       });
       setAuthToken(res.token);
-      onComplete(res.user);
+      setCreatedUser(res.user);
+      setStep('backup');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Initial setup failed.');
+      setFieldErrors(getFieldErrorMap(err));
     } finally {
       setBusy(false);
     }
   };
 
+  const handleBrowseFolder = async () => {
+    if (!window.desktopApp?.chooseDirectory) return;
+    const chosen = await window.desktopApp.chooseDirectory(
+      'Choose Auto-Backup Folder (e.g. OneDrive or External Drive)'
+    );
+    if (chosen) {
+      setBackupDirectory(chosen);
+      setBackupError(null);
+    }
+  };
+
+  const handleSaveBackupStep = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createdUser) return;
+    setBackupError(null);
+    const dir = backupDirectory.trim();
+    if (!dir) {
+      setBackupError('Choose or enter a backup folder, or click Skip for now.');
+      return;
+    }
+    setSavingBackup(true);
+    try {
+      await apiRequest('/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          backupDirectory: dir,
+          backupFolderConfigured: true,
+          autoBackupEnabled,
+          autoBackupFrequency: 'daily',
+        }),
+      });
+      onComplete(createdUser);
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Could not save backup folder.');
+    } finally {
+      setSavingBackup(false);
+    }
+  };
+
   return (
-    <div className="relative min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 flex items-center justify-center p-6">
+    <div
+      style={{ background: 'var(--hero-gradient)' }}
+      className="relative min-h-screen flex items-center justify-center p-6"
+    >
       <button
         type="button"
         onClick={toggleTheme}
         aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-        className="absolute right-5 top-5 inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+        className="absolute right-5 top-5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--sidebar-card-border)] bg-[var(--sidebar-card)] px-3 py-1.5 text-xs font-medium text-[var(--sidebar-text)] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
         {theme === 'dark' ? (
           <Sun className="h-4 w-4 text-amber-300" aria-hidden="true" />
         ) : (
-          <Moon className="h-4 w-4 text-indigo-300" aria-hidden="true" />
+          <Moon className="h-4 w-4 text-[var(--sidebar-text)]" aria-hidden="true" />
         )}
         <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
       </button>
@@ -101,7 +169,7 @@ export function FirstRunSetupPage({
         <div className="text-white space-y-5 p-2">
           <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-3 py-1 text-xs font-medium text-emerald-200">
             <HardDrive className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
-            <span>First-Run Workstation Setup</span>
+            <span>First-Run Workstation Setup · Works offline</span>
           </div>
 
           <div className="flex items-center gap-4">
@@ -110,34 +178,42 @@ export function FirstRunSetupPage({
             </div>
             <div>
               <h1 className="text-3xl font-bold tracking-tight text-white">{APP_NAME}</h1>
-              <p className="text-slate-300 text-sm">{APP_TAGLINE}</p>
+              <p className="text-[var(--sidebar-text)] text-sm">{APP_TAGLINE}</p>
             </div>
           </div>
 
-          <p className="text-slate-300 text-sm leading-relaxed">
+          <p className="text-[var(--sidebar-text)] text-sm leading-relaxed">
             No pre-configured passwords exist on this installation. Create a dedicated local
-            administrator account to unlock your encrypted workspace, or start with sample Indian
-            freelance businesses to explore GST &amp; TDS workflows.
+            administrator account to unlock your encrypted workspace, then configure a safe local or
+            cloud-synced backup folder.
           </p>
 
-          <div className="space-y-3 text-xs text-slate-300 pt-1">
+          <div className="space-y-3 text-xs text-[var(--sidebar-text)] pt-1">
             <div className="flex items-center gap-2.5">
-              <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" weight="duotone" aria-hidden="true" />
+              <ShieldCheck
+                className="h-4 w-4 text-emerald-400 shrink-0"
+                weight="duotone"
+                aria-hidden="true"
+              />
               <span>Bank account master key sealed to your OS user credential store</span>
             </div>
             <div className="flex items-center gap-2.5">
-              <Database className="h-4 w-4 text-indigo-300 shrink-0" weight="duotone" aria-hidden="true" />
+              <Database
+                className="h-4 w-4 text-[var(--focus-ring)] shrink-0"
+                weight="duotone"
+                aria-hidden="true"
+              />
               <span>Start completely clean or load sample businesses on demand</span>
             </div>
           </div>
 
-          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300">
-            <span className="text-slate-400">Created by</span>
+          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--sidebar-text)]">
+            <span className="text-[var(--sidebar-text-muted)]">Created by</span>
             <a
               href={APP_AUTHOR_GITHUB_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="font-semibold text-white hover:text-indigo-200 tracking-tight underline underline-offset-2"
+              className="font-semibold text-white hover:opacity-85 tracking-tight underline underline-offset-2"
             >
               {APP_AUTHOR} (@{APP_AUTHOR_GITHUB_HANDLE})
             </a>
@@ -145,146 +221,314 @@ export function FirstRunSetupPage({
         </div>
 
         <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6 shadow-2xl">
-          <div className="flex items-center gap-2 mb-1">
-            <UserPlus className="h-5 w-5 text-[var(--accent-primary)]" aria-hidden="true" />
-            <h2 className="text-xl font-bold text-[var(--text-primary)] tracking-tight">
-              Initialize Administrator
-            </h2>
-          </div>
-          <p className="text-xs text-[var(--text-secondary)] mb-5">
-            Minimum 10 characters required for the local administrator password.
-          </p>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {errorMsg && <Alert variant="danger">{errorMsg}</Alert>}
-
-            <div>
-              <Label htmlFor="setup-username">Admin Username</Label>
-              <Input
-                id="setup-username"
-                autoFocus
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                minLength={2}
-                maxLength={50}
-                required
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="setup-fullname">Full Name</Label>
-              <Input
-                id="setup-fullname"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="e.g., Proprietor / Finance Lead"
-                required
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="setup-password">Password (min 10 characters)</Label>
-              <div className="relative">
-                <Input
-                  id="setup-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  minLength={10}
-                  className="pr-10"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((s) => !s)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  {showPassword ? (
-                    <EyeSlash className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
+          {step === 'account' ? (
+            <>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center gap-2">
+                  <UserPlus className="h-5 w-5 text-[var(--accent-primary)]" aria-hidden="true" />
+                  <h2 className="text-xl font-bold text-[var(--text-primary)] tracking-tight">
+                    Initialize Administrator
+                  </h2>
+                </div>
+                <span className="text-xs font-medium text-[var(--text-muted)]">Step 1 of 2</span>
               </div>
-            </div>
+              <p className="text-xs text-[var(--text-secondary)] mb-5">
+                Minimum 10 characters required for the local administrator password.
+              </p>
 
-            <div>
-              <Label htmlFor="setup-confirm">Confirm Password</Label>
-              <Input
-                id="setup-confirm"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                minLength={10}
-                required
-              />
-            </div>
+              <form onSubmit={handleSubmit} className="space-y-4">
+                {errorMsg && <Alert variant="danger">{errorMsg}</Alert>}
 
-            {!hasExistingBusinesses && (
-              <label className="flex items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)] p-3 text-xs text-[var(--text-secondary)] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={loadDemoData}
-                  onChange={(e) => setLoadDemoData(e.target.checked)}
-                  className="mt-0.5 rounded border-[var(--border-strong)]"
-                />
-                <span>
-                  <strong className="text-[var(--text-primary)] block">
-                    Load Sample Businesses &amp; Demo Data
-                  </strong>
-                  Populates example Indian business profiles, clients, GST rates, and TDS sections
-                  for evaluation in {APP_NAME}. Leave unchecked to begin with a blank ledger.
-                </span>
-              </label>
-            )}
+                <div>
+                  <Label htmlFor="setup-username">Admin Username</Label>
+                  <Input
+                    id="setup-username"
+                    autoFocus
+                    autoComplete="username"
+                    aria-invalid={Boolean(fieldErrors.username)}
+                    value={username}
+                    onChange={(e) => {
+                      setUsername(e.target.value);
+                      if (fieldErrors.username) setFieldErrors((p) => ({ ...p, username: '' }));
+                    }}
+                    minLength={2}
+                    maxLength={50}
+                    required
+                  />
+                  {fieldErrors.username && (
+                    <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                      {fieldErrors.username}
+                    </p>
+                  )}
+                </div>
 
-            <label className="flex items-start gap-2.5 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)]/45 p-3 text-xs text-[var(--text-secondary)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={acceptedTerms}
-                onChange={(e) => setAcceptedTerms(e.target.checked)}
-                className="mt-0.5 rounded border-[var(--border-strong)]"
-              />
-              <span>
-                I understand <strong className="text-[var(--text-primary)]">{APP_NAME}</strong> is{' '}
-                <strong>not an accredited tax application</strong> (not approved by GSTN, CBIC,
-                CBDT, or ICAI) and I will consult a <strong>Chartered Accountant (CA)</strong> or
-                qualified legal/tax authority for statutory compliance. I accept the{' '}
-                <button
-                  type="button"
-                  onClick={() => setLegalDoc('terms')}
-                  className="text-[var(--accent-primary)] underline underline-offset-2 font-medium"
+                <div>
+                  <Label htmlFor="setup-fullname">Full Name</Label>
+                  <Input
+                    id="setup-fullname"
+                    aria-invalid={Boolean(fieldErrors.fullName)}
+                    value={fullName}
+                    onChange={(e) => {
+                      setFullName(e.target.value);
+                      if (fieldErrors.fullName) setFieldErrors((p) => ({ ...p, fullName: '' }));
+                    }}
+                    placeholder="e.g., Proprietor / Finance Lead"
+                    required
+                  />
+                  {fieldErrors.fullName && (
+                    <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                      {fieldErrors.fullName}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <Label htmlFor="setup-password">Password (min 10 characters)</Label>
+                  <div className="relative">
+                    <Input
+                      id="setup-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      aria-invalid={Boolean(fieldErrors.password)}
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (fieldErrors.password) setFieldErrors((p) => ({ ...p, password: '' }));
+                      }}
+                      minLength={10}
+                      className="pr-10"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((s) => !s)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      {showPassword ? (
+                        <EyeSlash className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  {fieldErrors.password && (
+                    <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                      {fieldErrors.password}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <Label htmlFor="setup-confirm">Confirm Password</Label>
+                  <Input
+                    id="setup-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (fieldErrors.confirmPassword) {
+                        setFieldErrors((p) => ({ ...p, confirmPassword: '' }));
+                      }
+                    }}
+                    minLength={10}
+                    required
+                  />
+                  {fieldErrors.confirmPassword && (
+                    <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                      {fieldErrors.confirmPassword}
+                    </p>
+                  )}
+                </div>
+
+                {requiresSetupCode && (
+                  <div>
+                    <Label htmlFor="setup-code">One-Time Server Setup Code</Label>
+                    <Input
+                      id="setup-code"
+                      aria-invalid={Boolean(fieldErrors.setupCode)}
+                      value={setupCode}
+                      onChange={(e) => {
+                        setSetupCode(e.target.value);
+                        if (fieldErrors.setupCode) setFieldErrors((p) => ({ ...p, setupCode: '' }));
+                      }}
+                      placeholder="XXXX-XXXX-XXXX"
+                      className="font-mono uppercase"
+                      autoComplete="off"
+                      required
+                    />
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                      Printed in the Lekhyra server terminal on startup to authorize first-run
+                      setup.
+                    </p>
+                    {fieldErrors.setupCode && (
+                      <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                        {fieldErrors.setupCode}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {!hasExistingBusinesses && (
+                  <label className="flex items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)] p-3 text-xs text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={loadDemoData}
+                      onChange={(e) => setLoadDemoData(e.target.checked)}
+                      className="mt-0.5 rounded border-[var(--border-strong)]"
+                    />
+                    <span>
+                      <strong className="text-[var(--text-primary)] block">
+                        Load Sample Businesses &amp; Demo Data
+                      </strong>
+                      Populates example Indian business profiles, clients, GST rates, and TDS
+                      sections for evaluation in {APP_NAME}. Leave unchecked to begin with a blank
+                      ledger.
+                    </span>
+                  </label>
+                )}
+
+                <label className="flex items-start gap-2.5 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-3 text-xs text-[var(--text-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                    className="mt-0.5 rounded border-[var(--border-strong)]"
+                  />
+                  <span>
+                    I understand <strong className="text-[var(--text-primary)]">{APP_NAME}</strong>{' '}
+                    is <strong>not an accredited tax application</strong> (not approved by GSTN,
+                    CBIC, CBDT, or ICAI) and I will consult a{' '}
+                    <strong>Chartered Accountant (CA)</strong> or qualified legal/tax authority for
+                    statutory compliance. I accept the{' '}
+                    <button
+                      type="button"
+                      onClick={() => setLegalDoc('terms')}
+                      className="text-[var(--accent-primary)] underline underline-offset-2 font-medium"
+                    >
+                      Terms &amp; Conditions
+                    </button>
+                    ,{' '}
+                    <button
+                      type="button"
+                      onClick={() => setLegalDoc('privacy')}
+                      className="text-[var(--accent-primary)] underline underline-offset-2 font-medium"
+                    >
+                      Privacy Notice
+                    </button>
+                    , and{' '}
+                    <button
+                      type="button"
+                      onClick={() => setLegalDoc('disclaimer')}
+                      className="text-[var(--accent-primary)] underline underline-offset-2 font-medium"
+                    >
+                      Tax Disclaimer
+                    </button>
+                    .
+                  </span>
+                </label>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  className="w-full"
+                  disabled={busy}
                 >
-                  Terms &amp; Conditions
-                </button>
-                ,{' '}
-                <button
-                  type="button"
-                  onClick={() => setLegalDoc('privacy')}
-                  className="text-[var(--accent-primary)] underline underline-offset-2 font-medium"
-                >
-                  Privacy Notice
-                </button>
-                , and{' '}
-                <button
-                  type="button"
-                  onClick={() => setLegalDoc('disclaimer')}
-                  className="text-[var(--accent-primary)] underline underline-offset-2 font-medium"
-                >
-                  Tax Disclaimer
-                </button>
-                .
-              </span>
-            </label>
+                  {busy ? 'Creating Administrator...' : 'Continue to Backup Setup'}
+                </Button>
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center gap-2">
+                  <CheckCircle
+                    className="h-5 w-5 text-[var(--status-success)]"
+                    weight="duotone"
+                    aria-hidden="true"
+                  />
+                  <h2 className="text-xl font-bold text-[var(--text-primary)] tracking-tight">
+                    Choose Backup Folder
+                  </h2>
+                </div>
+                <span className="text-xs font-medium text-[var(--text-muted)]">Step 2 of 2</span>
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] mb-4">
+                Account <strong>@{createdUser?.username}</strong> is ready. Pick a folder (such as
+                OneDrive or an external drive) so your invoices and ledgers stay backed up.
+              </p>
 
-            <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy}>
-              {busy ? 'Creating Administrator...' : 'Complete Setup & Sign In'}
-            </Button>
-          </form>
+              <form onSubmit={handleSaveBackupStep} className="space-y-4">
+                {backupError && <Alert variant="danger">{backupError}</Alert>}
+
+                <div>
+                  <Label htmlFor="setup-backup-dir">Backup Folder Path</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="setup-backup-dir"
+                      value={backupDirectory}
+                      onChange={(e) => setBackupDirectory(e.target.value)}
+                      placeholder="e.g. C:\Users\You\OneDrive\Lekhyra-Backups"
+                    />
+                    {window.desktopApp?.chooseDirectory && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => void handleBrowseFolder()}
+                      >
+                        <FolderOpen className="h-4 w-4" aria-hidden="true" />
+                        <span>Browse</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)] p-3 text-xs text-[var(--text-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoBackupEnabled}
+                    onChange={(e) => setAutoBackupEnabled(e.target.checked)}
+                    className="mt-0.5 rounded border-[var(--border-strong)]"
+                  />
+                  <span>
+                    <strong className="text-[var(--text-primary)] block">
+                      Enable Automatic Daily Backups
+                    </strong>
+                    Creates hot SQLite snapshots automatically without interrupting your work.
+                  </span>
+                </label>
+
+                <Alert variant="info" title="Encryption & Recovery Notice">
+                  Bank account numbers are encrypted locally using AES-256-GCM and protected by your
+                  OS user session. Export backups regularly from <strong>Backup &amp; Data</strong>.
+                </Alert>
+
+                <div className="flex flex-wrap gap-2.5">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    className="flex-1"
+                    disabled={savingBackup}
+                  >
+                    {savingBackup ? 'Saving Folder...' : 'Save Backup & Enter Workspace'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="lg"
+                    disabled={savingBackup}
+                    onClick={() => createdUser && onComplete(createdUser)}
+                  >
+                    Skip for now
+                  </Button>
+                </div>
+              </form>
+            </>
+          )}
         </div>
       </div>
       <LegalModal

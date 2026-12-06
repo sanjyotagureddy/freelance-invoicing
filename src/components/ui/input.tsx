@@ -1,39 +1,45 @@
 import * as React from 'react';
 import { cn } from '../../lib/utils';
 
-export const Label = React.forwardRef<HTMLLabelElement, React.LabelHTMLAttributes<HTMLLabelElement>>(
-  ({ className, ...props }, ref) => (
-    <label
-      ref={ref}
-      className={cn('block text-xs font-medium text-[var(--text-secondary)] mb-1.5', className)}
-      {...props}
-    />
-  )
-);
+export const Label = React.forwardRef<
+  HTMLLabelElement,
+  React.LabelHTMLAttributes<HTMLLabelElement>
+>(({ className, ...props }, ref) => (
+  <label
+    ref={ref}
+    className={cn('block text-xs font-medium text-[var(--text-secondary)] mb-1.5', className)}
+    {...props}
+  />
+));
 Label.displayName = 'Label';
 
 const controlBase =
   'w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 motion-reduce:transition-none focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)] focus:border-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50';
 
-export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
-  ({ className, type = 'text', ...props }, ref) => (
-    <input ref={ref} type={type} className={cn(controlBase, className)} {...props} />
-  )
-);
+export const Input = React.forwardRef<
+  HTMLInputElement,
+  React.InputHTMLAttributes<HTMLInputElement>
+>(({ className, type = 'text', ...props }, ref) => (
+  <input ref={ref} type={type} className={cn(controlBase, className)} {...props} />
+));
 Input.displayName = 'Input';
 
-export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(
-  ({ className, ...props }, ref) => <textarea ref={ref} className={cn(controlBase, 'min-h-[80px]', className)} {...props} />
-);
+export const Textarea = React.forwardRef<
+  HTMLTextAreaElement,
+  React.TextareaHTMLAttributes<HTMLTextAreaElement>
+>(({ className, ...props }, ref) => (
+  <textarea ref={ref} className={cn(controlBase, 'min-h-[80px]', className)} {...props} />
+));
 Textarea.displayName = 'Textarea';
 
-export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttributes<HTMLSelectElement>>(
-  ({ className, children, ...props }, ref) => (
-    <select ref={ref} className={cn(controlBase, className)} {...props}>
-      {children}
-    </select>
-  )
-);
+export const Select = React.forwardRef<
+  HTMLSelectElement,
+  React.SelectHTMLAttributes<HTMLSelectElement>
+>(({ className, children, ...props }, ref) => (
+  <select ref={ref} className={cn(controlBase, className)} {...props}>
+    {children}
+  </select>
+));
 Select.displayName = 'Select';
 
 export interface SwitchProps {
@@ -44,7 +50,13 @@ export interface SwitchProps {
   'aria-label'?: string;
 }
 
-export function Switch({ checked, onCheckedChange, id, disabled, 'aria-label': ariaLabel }: SwitchProps) {
+export function Switch({
+  checked,
+  onCheckedChange,
+  id,
+  disabled,
+  'aria-label': ariaLabel,
+}: SwitchProps) {
   return (
     <button
       id={id}

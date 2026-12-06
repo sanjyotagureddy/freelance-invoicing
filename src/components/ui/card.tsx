@@ -17,16 +17,26 @@ export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDiv
   return <div className={cn('flex flex-col space-y-1 p-5 pb-3', className)} {...props} />;
 }
 
-export function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
+export function CardTitle({
+  as: Tag = 'h3',
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLHeadingElement> & { as?: 'h2' | 'h3' | 'h4' }) {
   return (
-    <h3
-      className={cn('text-base font-semibold leading-tight tracking-tight text-[var(--text-primary)]', className)}
+    <Tag
+      className={cn(
+        'text-base font-semibold leading-tight tracking-tight text-[var(--text-primary)]',
+        className
+      )}
       {...props}
     />
   );
 }
 
-export function CardDescription({ className, ...props }: React.HTMLAttributes<HTMLParagraphElement>) {
+export function CardDescription({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLParagraphElement>) {
   return <p className={cn('text-xs text-[var(--text-secondary)]', className)} {...props} />;
 }
 

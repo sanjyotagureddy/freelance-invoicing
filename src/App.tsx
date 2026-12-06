@@ -1,38 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Bank,
-  Buildings,
-  CaretLeft,
-  CaretRight,
-  ChartBar,
-  FileText,
-  FolderOpen,
-  GearSix,
-  HardDrive,
-  House,
-  Moon,
-  Percent,
-  PlusCircle,
-  Receipt,
-  ShieldCheck,
-  SignOut,
-  Sun,
-  Users,
-} from '@phosphor-icons/react';
+import { Buildings, FolderOpen, Moon, PlusCircle, ShieldCheck, Sun } from '@phosphor-icons/react';
 import type { LegalDocId } from '../shared/legal';
 import {
   APP_NAME,
   STATUTORY_DISCLAIMER,
   type AppSettingsDTO,
-  type BankAccountPublic,
-  type Business,
-  type Client,
-  type GstConfiguration,
-  type GstRate,
-  type InvoiceTemplate,
-  type ServiceItem,
-  type TdsConfiguration,
-  type TdsRule,
   type UserDTO,
   type UpdateCheckResultDTO,
 } from '../shared/types';
@@ -43,7 +15,9 @@ import {
   setPdfPreviewHandler,
   setUnauthorizedHandler,
 } from './api';
+import { AppSidebar, type TabId } from './components/AppSidebar';
 import { BankingTab } from './components/BankingTab';
+import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
 import { GstTab } from './components/GstTab';
 import { InvoiceDetailModal } from './components/InvoiceDetailModal';
 import { InvoicesTab } from './components/InvoicesTab';
@@ -56,64 +30,16 @@ import { Alert } from './components/ui/alert';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card';
-import { Input, Label } from './components/ui/input';
 import { useTheme } from './lib/theme';
 import { ToastProvider, useToast } from './lib/toast';
+import { useAppUpdater } from './lib/useAppUpdater';
+import { useWorkspace } from './lib/useWorkspace';
 import { BackupPage } from './pages/BackupPage';
 import { BusinessesPage } from './pages/BusinessesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FirstRunSetupPage } from './pages/FirstRunSetupPage';
 import { LoginPage } from './pages/LoginPage';
 import { SettingsPage } from './pages/SettingsPage';
-
-type TabId =
-  | 'dashboard'
-  | 'invoices'
-  | 'gst'
-  | 'tds'
-  | 'banking'
-  | 'setup'
-  | 'businesses'
-  | 'reports'
-  | 'backup'
-  | 'settings';
-
-interface NavGroup {
-  label: string;
-  items: Array<{
-    id: TabId;
-    label: string;
-    icon: React.ComponentType<{ className?: string; weight?: 'regular' | 'duotone' }>;
-  }>;
-}
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    label: 'Operations',
-    items: [
-      { id: 'dashboard', label: 'Dashboard', icon: House },
-      { id: 'invoices', label: 'Invoices & Engine', icon: FileText },
-    ],
-  },
-  {
-    label: 'Compliance & Treasury',
-    items: [
-      { id: 'gst', label: 'GST Config & Rates', icon: Percent },
-      { id: 'tds', label: 'TDS & Form 16A', icon: Receipt },
-      { id: 'banking', label: 'Bank Accounts', icon: Bank },
-      { id: 'setup', label: 'Clients & Services', icon: Users },
-      { id: 'reports', label: 'Reports & Exports', icon: ChartBar },
-    ],
-  },
-  {
-    label: 'Administration',
-    items: [
-      { id: 'businesses', label: 'Businesses (Tenants)', icon: Buildings },
-      { id: 'backup', label: 'Backup & Data', icon: HardDrive },
-      { id: 'settings', label: 'Settings & Users', icon: GearSix },
-    ],
-  },
-];
 
 function AppShell() {
   const { notify } = useToast();
@@ -123,17 +49,32 @@ function AppShell() {
   const [backendError, setBackendError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [hasExistingBusinesses, setHasExistingBusinesses] = useState(false);
+  const [requiresSetupCode, setRequiresSetupCode] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [loadingDemo, setLoadingDemo] = useState(false);
-  const [forceCurrentPw, setForceCurrentPw] = useState('');
-  const [forceNewPw, setForceNewPw] = useState('');
-  const [forceConfirmPw, setForceConfirmPw] = useState('');
-  const [forcePwError, setForcePwError] = useState<string | null>(null);
-  const [forcePwBusy, setForcePwBusy] = useState(false);
 
-  const [businesses, setBusinesses] = useState<Business[]>([]);
-  const [selectedBusinessId, setSelectedBusinessId] = useState<number | null>(null);
-  const [settings, setSettings] = useState<AppSettingsDTO | null>(null);
+  const {
+    businesses,
+    selectedBusinessId,
+    setSelectedBusinessId,
+    settings,
+    setSettings,
+    gstConfig,
+    gstRates,
+    tdsConfig,
+    tdsRules,
+    bankAccounts,
+    clients,
+    services,
+    templates,
+    loadErrors,
+    setLoadErrors,
+    loadWorkspace,
+    loadBusinessContext,
+  } = useWorkspace();
+
+  const { canSelfUpdate, nativeState, currentVersion, downloadUpdate, installUpdate } =
+    useAppUpdater();
   const [backupBannerDismissed, setBackupBannerDismissed] = useState(false);
   const [updateBanner, setUpdateBanner] = useState<UpdateCheckResultDTO | null>(() => {
     try {
@@ -146,24 +87,14 @@ function AppShell() {
     }
   });
 
-  // Scoped state for selected business
-  const [gstConfig, setGstConfig] = useState<GstConfiguration | null>(null);
-  const [gstRates, setGstRates] = useState<GstRate[]>([]);
-  const [tdsConfig, setTdsConfig] = useState<TdsConfiguration | null>(null);
-  const [tdsRules, setTdsRules] = useState<TdsRule[]>([]);
-  const [bankAccounts, setBankAccounts] = useState<BankAccountPublic[]>([]);
-  const [clients, setClients] = useState<Client[]>([]);
-  const [services, setServices] = useState<ServiceItem[]>([]);
-  const [templates, setTemplates] = useState<InvoiceTemplate[]>([]);
-
   const [detailInvoiceId, setDetailInvoiceId] = useState<number | null>(null);
   const [invoiceRefreshKey, setInvoiceRefreshKey] = useState(0);
+  const [newInvoiceTrigger, setNewInvoiceTrigger] = useState(0);
   const [reviseRequest, setReviseRequest] = useState<{ invoiceId: number; nonce: number } | null>(
     null
   );
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
   const [pdfPreview, setPdfPreview] = useState<PdfPreviewItem | null>(null);
-  const [loadErrors, setLoadErrors] = useState<string[]>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem('lekhyra_sidebar_collapsed');
@@ -195,86 +126,6 @@ function AppShell() {
     return () => window.removeEventListener('lekhyra-update-result', handleUpdateResult);
   }, []);
 
-  const loadWorkspace = useCallback(async () => {
-    const [bRes, sRes] = await Promise.allSettled([
-      apiRequest<{ businesses: Business[] }>('/businesses'),
-      apiRequest<{ settings: AppSettingsDTO }>('/settings'),
-    ]);
-    const failures: string[] = [];
-    if (bRes.status === 'fulfilled') {
-      setBusinesses(bRes.value.businesses);
-      if (bRes.value.businesses.length > 0) {
-        setSelectedBusinessId((prev) => {
-          if (prev && bRes.value.businesses.some((b) => b.id === prev && b.is_active === 1)) {
-            return prev;
-          }
-          const def = bRes.value.businesses.find((b) => b.is_default === 1 && b.is_active === 1);
-          const firstActive = bRes.value.businesses.find((b) => b.is_active === 1);
-          return def?.id ?? firstActive?.id ?? bRes.value.businesses[0].id;
-        });
-      }
-    } else {
-      failures.push(`Businesses (${bRes.reason?.message || 'failed'})`);
-    }
-    if (sRes.status === 'fulfilled') {
-      setSettings(sRes.value.settings);
-    } else {
-      failures.push(`App Settings (${sRes.reason?.message || 'failed'})`);
-    }
-    setLoadErrors(failures);
-  }, []);
-
-  const loadBusinessContext = useCallback(
-    async (bizId: number) => {
-      const results = await Promise.allSettled([
-        apiRequest<{ config: GstConfiguration | null }>(`/businesses/${bizId}/gst-config`),
-        apiRequest<{ rates: GstRate[] }>(`/businesses/${bizId}/gst-rates`),
-        apiRequest<{ config: TdsConfiguration | null }>(`/businesses/${bizId}/tds-config`),
-        apiRequest<{ rules: TdsRule[] }>(`/businesses/${bizId}/tds-rules`),
-        apiRequest<{ bankAccounts: BankAccountPublic[] }>(`/businesses/${bizId}/bank-accounts`),
-        apiRequest<{ clients: Client[] }>(`/businesses/${bizId}/clients`),
-        apiRequest<{ services: ServiceItem[] }>(`/businesses/${bizId}/services`),
-        apiRequest<{ templates: InvoiceTemplate[] }>(`/businesses/${bizId}/templates`),
-      ]);
-      const [gc, gr, tc, tr, ba, cl, sv, tp] = results;
-      const failures: string[] = [];
-
-      if (gc.status === 'fulfilled') setGstConfig(gc.value.config);
-      else failures.push(`GST Config (${gc.reason?.message || 'failed'})`);
-
-      if (gr.status === 'fulfilled') setGstRates(gr.value.rates);
-      else failures.push(`GST Rates (${gr.reason?.message || 'failed'})`);
-
-      if (tc.status === 'fulfilled') setTdsConfig(tc.value.config);
-      else failures.push(`TDS Config (${tc.reason?.message || 'failed'})`);
-
-      if (tr.status === 'fulfilled') setTdsRules(tr.value.rules);
-      else failures.push(`TDS Rules (${tr.reason?.message || 'failed'})`);
-
-      if (ba.status === 'fulfilled') setBankAccounts(ba.value.bankAccounts);
-      else failures.push(`Bank Accounts (${ba.reason?.message || 'failed'})`);
-
-      if (cl.status === 'fulfilled') setClients(cl.value.clients);
-      else failures.push(`Clients (${cl.reason?.message || 'failed'})`);
-
-      if (sv.status === 'fulfilled') setServices(sv.value.services);
-      else failures.push(`Services (${sv.reason?.message || 'failed'})`);
-
-      if (tp.status === 'fulfilled') setTemplates(tp.value.templates);
-      else failures.push(`Invoice Templates (${tp.reason?.message || 'failed'})`);
-
-      setLoadErrors(failures);
-      if (failures.length > 0) {
-        notify({
-          type: 'error',
-          title: 'Partial Load Error',
-          description: failures.join('; '),
-        });
-      }
-    },
-    [notify]
-  );
-
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setUser(null);
@@ -296,11 +147,14 @@ function AppShell() {
     setBooting(true);
     setBackendError(null);
     try {
-      const status = await apiRequest<{ needsSetup: boolean; hasBusinesses: boolean }>(
-        '/auth/setup-status'
-      );
+      const status = await apiRequest<{
+        needsSetup: boolean;
+        hasBusinesses: boolean;
+        requiresSetupCode?: boolean;
+      }>('/auth/setup-status');
       setNeedsSetup(status.needsSetup);
       setHasExistingBusinesses(status.hasBusinesses);
+      setRequiresSetupCode(Boolean(status.requiresSetupCode));
       if (status.needsSetup) return;
       if (!getAuthToken()) return;
       try {
@@ -314,9 +168,7 @@ function AppShell() {
       }
     } catch (err) {
       setBackendError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach the local backend API on port 3001.'
+        err instanceof Error ? err.message : 'Unable to reach the local backend API on port 3001.'
       );
     } finally {
       setBooting(false);
@@ -326,6 +178,61 @@ function AppShell() {
   useEffect(() => {
     void checkBootStatus();
   }, [checkBootStatus]);
+
+  useEffect(() => {
+    if (!user || user.mustChangePassword) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isTyping =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setActiveTab('invoices');
+        window.setTimeout(() => {
+          const el = document.querySelector<HTMLInputElement>('[data-search-input="true"]');
+          el?.focus();
+          el?.select();
+        }, 40);
+        return;
+      }
+
+      if (isTyping) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        const existingSearch = document.querySelector<HTMLInputElement>(
+          '[data-search-input="true"]'
+        );
+        if (existingSearch) {
+          existingSearch.focus();
+          existingSearch.select();
+        } else {
+          setActiveTab('invoices');
+          window.setTimeout(() => {
+            const el = document.querySelector<HTMLInputElement>('[data-search-input="true"]');
+            el?.focus();
+          }, 40);
+        }
+        return;
+      }
+
+      if ((e.key === 'n' || e.key === 'N') && (e.altKey || (!e.ctrlKey && !e.metaKey))) {
+        if (user.role !== 'viewer') {
+          e.preventDefault();
+          setActiveTab('invoices');
+          setNewInvoiceTrigger((n) => n + 1);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [user]);
 
   useEffect(() => {
     if (user && selectedBusinessId) {
@@ -359,38 +266,6 @@ function AppShell() {
     }
   };
 
-  const handleForcePasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setForcePwError(null);
-    if (forceNewPw.length < 10) {
-      setForcePwError('New password must be at least 10 characters.');
-      return;
-    }
-    if (forceNewPw !== forceConfirmPw) {
-      setForcePwError('New passwords do not match.');
-      return;
-    }
-    setForcePwBusy(true);
-    try {
-      const res = await apiRequest<{ user: UserDTO }>('/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify({
-          currentPassword: forceCurrentPw,
-          newPassword: forceNewPw,
-        }),
-      });
-      setUser(res.user);
-      setForceCurrentPw('');
-      setForceNewPw('');
-      setForceConfirmPw('');
-      notify({ type: 'success', title: 'Password Updated' });
-    } catch (err) {
-      setForcePwError(err instanceof Error ? err.message : 'Unable to update password.');
-    } finally {
-      setForcePwBusy(false);
-    }
-  };
-
   const handleLoadSampleData = async () => {
     setLoadingDemo(true);
     try {
@@ -416,7 +291,7 @@ function AppShell() {
     return (
       <div className="h-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-[var(--text-secondary)] text-sm">
         <img src="/logo.png" alt={APP_NAME} className="h-12 w-12 rounded-xl shadow" />
-        <span>Initializing local SQLite workspace...</span>
+        <span>Opening your workspace...</span>
       </div>
     );
   }
@@ -455,6 +330,7 @@ function AppShell() {
     return (
       <FirstRunSetupPage
         hasExistingBusinesses={hasExistingBusinesses}
+        requiresSetupCode={requiresSetupCode}
         onComplete={(u) => {
           setNeedsSetup(false);
           void handleLogin(u);
@@ -469,61 +345,13 @@ function AppShell() {
 
   if (user.mustChangePassword) {
     return (
-      <div className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center p-6">
-        <Card className="w-full max-w-md shadow-xl">
-          <CardHeader>
-            <CardTitle>Password Change Required</CardTitle>
-            <CardDescription>
-              Your administrator requires a personal password before accessing the ledger.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleForcePasswordSubmit} className="space-y-4">
-              {forcePwError && <Alert variant="danger">{forcePwError}</Alert>}
-              <div>
-                <Label htmlFor="fp-cur">Current / Temporary Password</Label>
-                <Input
-                  id="fp-cur"
-                  type="password"
-                  value={forceCurrentPw}
-                  onChange={(e) => setForceCurrentPw(e.target.value)}
-                  required
-                />
-              </div>
-              <div>
-                <Label htmlFor="fp-new">New Password (min 10 characters)</Label>
-                <Input
-                  id="fp-new"
-                  type="password"
-                  minLength={10}
-                  value={forceNewPw}
-                  onChange={(e) => setForceNewPw(e.target.value)}
-                  required
-                />
-              </div>
-              <div>
-                <Label htmlFor="fp-cfm">Confirm New Password</Label>
-                <Input
-                  id="fp-cfm"
-                  type="password"
-                  minLength={10}
-                  value={forceConfirmPw}
-                  onChange={(e) => setForceConfirmPw(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-2">
-                <Button type="button" variant="outline" onClick={() => void handleLogout()}>
-                  Sign Out
-                </Button>
-                <Button type="submit" variant="primary" disabled={forcePwBusy}>
-                  {forcePwBusy ? 'Updating...' : 'Save Password & Continue'}
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-      </div>
+      <ForcePasswordChangeScreen
+        onPasswordChanged={(updatedUser) => {
+          setUser(updatedUser);
+          notify({ type: 'success', title: 'Password Updated' });
+        }}
+        onLogout={() => void handleLogout()}
+      />
     );
   }
 
@@ -539,112 +367,14 @@ function AppShell() {
         Skip to main content
       </a>
 
-      {/* Left Navigation Sidebar */}
-      <aside
-        className={`${
-          sidebarCollapsed ? 'w-[68px]' : 'w-64'
-        } bg-[var(--sidebar-bg)] text-slate-100 border-r border-[var(--sidebar-border)] flex flex-col shrink-0 transition-[width] duration-150 motion-reduce:transition-none`}
-      >
-        <div
-          className={`px-3 py-3.5 border-b border-[var(--sidebar-border)] flex items-center ${
-            sidebarCollapsed ? 'justify-center flex-col gap-2' : 'justify-between gap-2'
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="rounded-xl bg-white/10 p-1 ring-1 ring-white/15 shrink-0">
-              <img src="/logo.png" alt={APP_NAME} className="h-8 w-8 rounded-lg block" />
-            </div>
-            {!sidebarCollapsed && (
-              <div className="min-w-0">
-                <div className="font-bold text-base tracking-tight leading-tight text-white">
-                  {APP_NAME}
-                </div>
-                <div className="text-[11px] text-indigo-300 truncate">GST, TDS &amp; Banking Suite</div>
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-expanded={!sidebarCollapsed}
-            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 shrink-0"
-          >
-            {sidebarCollapsed ? (
-              <CaretRight className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <CaretLeft className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
-        </div>
-
-        <nav aria-label="Primary Sidebar Navigation" className="flex-1 p-2.5 space-y-4 overflow-y-auto">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label} className="space-y-1">
-              {!sidebarCollapsed && (
-                <div className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  {group.label}
-                </div>
-              )}
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    title={sidebarCollapsed ? item.label : undefined}
-                    aria-label={item.label}
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => setActiveTab(item.id)}
-                    className={`w-full flex items-center ${
-                      sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
-                    } rounded-lg text-[13px] font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                      active
-                        ? 'bg-[var(--accent-primary)] text-white shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
-                    }`}
-                  >
-                    <Icon
-                      className="h-4 w-4 shrink-0"
-                      weight={active ? 'duotone' : 'regular'}
-                      aria-hidden="true"
-                    />
-                    {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-        </nav>
-
-        <div className="p-2.5 border-t border-[var(--sidebar-border)] space-y-2">
-          {!sidebarCollapsed && (
-            <div className="rounded-xl bg-slate-800/70 border border-slate-700/60 p-2.5 text-xs">
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="font-semibold text-white truncate">{user.fullName}</span>
-                <span className="px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 text-[10px] font-semibold uppercase">
-                  {user.role}
-                </span>
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">@{user.username}</div>
-            </div>
-          )}
-          <button
-            type="button"
-            title={sidebarCollapsed ? `Sign Out (@${user.username})` : undefined}
-            aria-label="Sign Out"
-            className={`w-full flex items-center ${
-              sidebarCollapsed ? 'justify-center px-2 py-2' : 'gap-2 px-3 py-2'
-            } rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400`}
-            onClick={() => void handleLogout()}
-          >
-            <SignOut className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {!sidebarCollapsed && <span>Sign Out</span>}
-          </button>
-        </div>
-      </aside>
+      <AppSidebar
+        user={user}
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
+        onLogout={() => void handleLogout()}
+      />
 
       {/* Main Workspace Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -673,18 +403,26 @@ function AppShell() {
                 ))}
             </select>
             <Button size="sm" variant="outline" onClick={() => setActiveTab('businesses')}>
-              Manage Tenants
+              My Businesses
             </Button>
           </div>
 
           <div className="flex items-center gap-2.5">
             <Badge variant="success" className="hidden sm:inline-flex">
               <ShieldCheck className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
-              <span>Offline-First &bull; SQLite</span>
+              <span>Works offline</span>
             </Badge>
 
             {activeTab !== 'invoices' && (
-              <Button size="sm" variant="primary" onClick={() => setActiveTab('invoices')}>
+              <Button
+                size="sm"
+                variant="primary"
+                title="Create new invoice (N or Alt+N)"
+                onClick={() => {
+                  setActiveTab('invoices');
+                  setNewInvoiceTrigger((n) => n + 1);
+                }}
+              >
                 <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>New Invoice</span>
               </Button>
@@ -693,7 +431,18 @@ function AppShell() {
             <Button
               size="icon"
               variant="outline"
-              onClick={toggleTheme}
+              onClick={() => {
+                const nextLabel = theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+                toggleTheme();
+                notify({
+                  type: 'info',
+                  title: `Switched to ${nextLabel}`,
+                  action: {
+                    label: 'Undo',
+                    onClick: () => toggleTheme(),
+                  },
+                });
+              }}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             >
@@ -706,23 +455,44 @@ function AppShell() {
           </div>
         </header>
 
-        {updateBanner && (
+        {updateBanner && updateBanner.latestVersion !== currentVersion && (
           <div className="bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800/70 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
             <span>
-              <strong className="text-amber-700 dark:text-amber-300">Update Available:</strong>{' '}
-              Lekhyra v{updateBanner.latestVersion} is available. You are currently running v
-              {updateBanner.currentVersion}.
+              <strong className="text-amber-700 dark:text-amber-300">
+                {nativeState?.phase === 'downloaded' ? 'Update Ready:' : 'Update Available:'}
+              </strong>{' '}
+              {nativeState?.phase === 'downloading'
+                ? nativeState.message
+                : nativeState?.phase === 'downloaded'
+                  ? `Lekhyra v${updateBanner.latestVersion} is ready to install.`
+                  : `Lekhyra v${updateBanner.latestVersion} is available. You are currently running v${currentVersion}.`}
             </span>
             <div className="flex items-center gap-2">
-              {updateBanner.downloadUrl && (
-                <a
-                  href={updateBanner.downloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center rounded-md border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-2.5 py-1.5 text-xs font-semibold text-white hover:brightness-95"
-                >
-                  Download Update
-                </a>
+              {canSelfUpdate ? (
+                nativeState?.phase === 'downloaded' ? (
+                  <Button size="sm" onClick={() => void installUpdate()}>
+                    Restart &amp; Install v{updateBanner.latestVersion}
+                  </Button>
+                ) : nativeState?.phase === 'downloading' ? (
+                  <span className="inline-flex items-center rounded-md border border-amber-300 dark:border-amber-700 bg-amber-100/70 dark:bg-amber-900/40 px-2.5 py-1 text-xs font-semibold tabular-nums">
+                    Downloading {nativeState.progressPercent ?? 0}%
+                  </span>
+                ) : (
+                  <Button size="sm" onClick={() => void downloadUpdate()}>
+                    Download &amp; Install Update
+                  </Button>
+                )
+              ) : (
+                updateBanner.downloadUrl && (
+                  <a
+                    href={updateBanner.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center rounded-md border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-2.5 py-1.5 text-xs font-semibold text-white hover:brightness-95"
+                  >
+                    Download Update
+                  </a>
+                )
               )}
               <Button size="sm" variant="outline" onClick={() => setActiveTab('settings')}>
                 View Details
@@ -731,11 +501,22 @@ function AppShell() {
                 size="sm"
                 variant="ghost"
                 onClick={() => {
+                  const prevBanner = updateBanner;
                   setUpdateBanner(null);
                   try {
                     window.localStorage.removeItem('lekhyra_update_available');
                   } catch {
                     // ignore storage errors
+                  }
+                  if (prevBanner) {
+                    notify({
+                      type: 'info',
+                      title: 'Update notice dismissed',
+                      action: {
+                        label: 'Undo',
+                        onClick: () => setUpdateBanner(prevBanner),
+                      },
+                    });
                   }
                 }}
               >
@@ -747,7 +528,7 @@ function AppShell() {
 
         {/* Backup Folder Reminder Banner */}
         {user.role === 'admin' && !settings.backupFolderConfigured && !backupBannerDismissed && (
-          <div className="bg-[var(--accent-primary-soft)] border-b border-indigo-200 dark:border-indigo-800/70 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
+          <div className="bg-[var(--accent-primary-soft)] border-b border-[var(--accent-primary-border)] px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
             <span>
               <strong className="text-[var(--accent-primary)]">Auto-Backup Setup:</strong> Choose a
               backup folder (such as your <strong>OneDrive</strong> folder or USB drive) to keep
@@ -798,7 +579,21 @@ function AppShell() {
                 <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Choose Backup Folder...</span>
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setBackupBannerDismissed(true)}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setBackupBannerDismissed(true);
+                  notify({
+                    type: 'info',
+                    title: 'Backup reminder hidden',
+                    action: {
+                      label: 'Undo',
+                      onClick: () => setBackupBannerDismissed(false),
+                    },
+                  });
+                }}
+              >
                 Later
               </Button>
             </div>
@@ -806,7 +601,11 @@ function AppShell() {
         )}
 
         {/* Scrollable Workspace Body */}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto p-6 space-y-5 focus:outline-none">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 overflow-y-auto p-6 space-y-5 focus:outline-none"
+        >
           {loadErrors.length > 0 && (
             <Alert
               variant="danger"
@@ -881,6 +680,7 @@ function AppShell() {
               onOpenInvoice={(id) => setDetailInvoiceId(id)}
               refreshTrigger={invoiceRefreshKey}
               reviseRequest={reviseRequest}
+              newInvoiceTrigger={newInvoiceTrigger}
             />
           )}
 
@@ -933,9 +733,7 @@ function AppShell() {
               onNavigateTab={(tab) => setActiveTab(tab)}
               onRefresh={loadWorkspace}
               onServicesUpdated={
-                selectedBusinessId
-                  ? () => loadBusinessContext(selectedBusinessId)
-                  : undefined
+                selectedBusinessId ? () => loadBusinessContext(selectedBusinessId) : undefined
               }
             />
           )}
@@ -959,15 +757,11 @@ function AppShell() {
           )}
 
           {activeTab === 'settings' && (
-            <SettingsPage
-              currentUser={user}
-              settings={settings}
-              onSettingsUpdated={setSettings}
-            />
+            <SettingsPage currentUser={user} settings={settings} onSettingsUpdated={setSettings} />
           )}
         </main>
 
-        <footer className="bg-[var(--bg-surface)] border-t border-[var(--border-default)] px-6 py-2 text-[11px] text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <footer className="bg-[var(--bg-surface)] border-t border-[var(--border-default)] px-6 py-2 text-xs text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <span className="min-w-0">{STATUTORY_DISCLAIMER}</span>
           <div className="flex items-center gap-3 shrink-0 font-medium">
             <button

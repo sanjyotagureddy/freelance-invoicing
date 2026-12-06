@@ -10,3 +10,6 @@ release/
 .env
 .DS_Store
 .agents/
+*.pfx
+*.p12
+todo.md
