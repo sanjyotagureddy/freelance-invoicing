@@ -41,7 +41,7 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocumentSpec> = {
     id: 'terms',
     tabLabel: 'Terms & Conditions',
     title: 'Terms & Conditions of Use',
-    subtitle: 'Effective December 7, 2026 · Lekhyra v1.0.3',
+    subtitle: 'Effective December 7, 2026 · Lekhyra v1.0.2',
     sections: [
       {
         heading: '1. Dual License & Permitted Use',

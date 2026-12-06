@@ -1,7 +1,7 @@
 # Terms & Conditions of Use
 
 **Effective Date:** December 7, 2026  
-**Software:** Lekhyra Desktop Application (`v1.0.3`)  
+**Software:** Lekhyra Desktop Application (`v1.0.2`)  
 **Author:** Sanjyot Agureddy (https://github.com/sanjyotagureddy)
 
 By installing, launching, or using **Lekhyra**, you agree to the following Terms & Conditions:

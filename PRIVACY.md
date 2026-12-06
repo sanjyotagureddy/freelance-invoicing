@@ -1,6 +1,6 @@
 # Privacy & Local Data Handling Notice
 
-**Software:** Lekhyra (`v1.0.3`)  
+**Software:** Lekhyra (`v1.0.2`)  
 **Author:** Sanjyot Agureddy (https://github.com/sanjyotagureddy)
 
 ## 1. Offline-First, Local-First Architecture
