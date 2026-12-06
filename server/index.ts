@@ -147,7 +147,12 @@ export function createApp(
     initialSetupCode: options.setupCode,
   });
 
-  app.use('/api', createApiRouter(ctx, setupGuard));
+  app.use(
+    '/api',
+    createApiRouter(ctx, setupGuard, {
+      pinnedOrigins: Array.from(allowedCrossOrigins),
+    })
+  );
   app.use(errorHandlerMiddleware);
 
   const candidateDirs = [
@@ -199,7 +204,7 @@ if (isEntryPoint) {
   );
 
   app.listen(port, '127.0.0.1', () => {
-    console.log(`Lekhyra API listening on http://127.0.0.1:${port}`);
+    console.log(`Lekhyra API listening on http://localhost:${port} (127.0.0.1:${port})`);
     if (setupCode) {
       console.log('');
       console.log('============================================================');
@@ -209,4 +214,13 @@ if (isEntryPoint) {
       console.log('');
     }
   });
+  // Listen on IPv6 ::1 as well (ignoring if IPv6 loopback is unavailable) so localhost resolves seamlessly
+  try {
+    const v6App = app.listen(port, '::1');
+    v6App.on('error', () => {
+      // ignore if IPv6 loopback disabled or already bound
+    });
+  } catch {
+    // ignore IPv6 bind errors
+  }
 }

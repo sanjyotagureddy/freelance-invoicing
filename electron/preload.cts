@@ -2,7 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { NativeUpdaterStateDTO } from '../shared/types.js';
 
 const isAllowedAppOrigin =
-  window.location.protocol === 'http:' && window.location.hostname === '127.0.0.1';
+  window.location.protocol === 'http:' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
 const apiSecret: string | null = isAllowedAppOrigin
   ? (ipcRenderer.sendSync('desktop:getApiSecret') as string | null)
@@ -18,10 +19,8 @@ if (isAllowedAppOrigin && apiSecret) {
     chooseDirectory: (title?: string): Promise<string | null> =>
       ipcRenderer.invoke('desktop:chooseDirectory', title),
     chooseBackupFile: (): Promise<string | null> => ipcRenderer.invoke('desktop:chooseBackupFile'),
-    saveDatabaseDialog: (defaultName?: string): Promise<string | null> =>
-      ipcRenderer.invoke('desktop:saveDatabaseDialog', defaultName),
-    exportDatabaseToPath: (destPath: string, actorUsername: string): Promise<string> =>
-      ipcRenderer.invoke('desktop:exportDatabaseToPath', destPath, actorUsername),
+    exportDatabase: (authToken: string, defaultName?: string): Promise<string | null> =>
+      ipcRenderer.invoke('desktop:exportDatabase', authToken, defaultName),
     openPath: (targetPath: string): Promise<string> =>
       ipcRenderer.invoke('desktop:openPath', targetPath),
     getUpdateState: (): Promise<NativeUpdaterStateDTO> =>

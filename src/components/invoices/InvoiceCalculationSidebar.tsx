@@ -175,20 +175,22 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
               <span>{busyPdfPreview ? 'Rendering...' : 'Preview PDF'}</span>
             </Button>
           </div>
-          <label className="flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)] cursor-pointer">
+          <label className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)] cursor-pointer">
             <input
               type="checkbox"
               checked={digitallySign}
               onChange={(e) => onDigitallySignChange(e.target.checked)}
-              className="rounded border-[var(--border-strong)]"
+              className="mt-0.5 rounded border-[var(--border-strong)]"
             />
             <span>
-              <strong className="text-[var(--text-primary)]">
+              <strong className="text-[var(--text-primary)] block">
                 {editingInvoice && editingInvoice.status !== 'DRAFT'
-                  ? `Sign Rev ${editingInvoice.revision_number + 1} as business`
-                  : 'Sign as business upon issue'}
-              </strong>{' '}
-              (Ed25519 key seal)
+                  ? `Apply self-signed integrity seal to Rev ${editingInvoice.revision_number + 1}`
+                  : 'Apply self-signed integrity seal upon issue'}
+              </strong>
+              <span className="text-[var(--text-muted)]">
+                Ed25519 tamper-evident seal only — not a statutory CA-issued DSC
+              </span>
             </span>
           </label>
           {(!editingInvoice || editingInvoice.status === 'DRAFT') && (

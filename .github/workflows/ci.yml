@@ -44,6 +44,4 @@ jobs:
         run: pnpm run build
 
       - name: Production dependency audit
-        # Surfaces high/critical production advisories (e.g. zod S5 upgrade pending)
-        continue-on-error: true
         run: pnpm audit --prod

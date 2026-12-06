@@ -1,6 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { CurrencyInr, FilePdf, PencilSimple, Prohibit, SealCheck } from '@phosphor-icons/react';
-import { apiRequest, openAuthenticatedPdf } from '../api';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowCounterClockwise,
+  CurrencyInr,
+  DownloadSimple,
+  FilePdf,
+  PencilSimple,
+  Prohibit,
+  SealCheck,
+} from '@phosphor-icons/react';
+import { apiRequest, downloadAuthenticatedFile, openAuthenticatedPdf } from '../api';
+import { SealVerifierDialog } from './SealVerifierDialog';
 import { paiseToIndianWords } from '../../shared/amountInWords';
 import type { InvoiceTemplate } from '../../shared/types';
 import { useToast } from '../lib/toast';
@@ -42,24 +51,63 @@ export const InvoiceDetailModal: React.FC<Props> = ({
   const [detail, setDetail] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [signing, setSigning] = useState(false);
+  const [sealVerifierOpen, setSealVerifierOpen] = useState(false);
   const [updatingTemplate, setUpdatingTemplate] = useState(false);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
+  const [reverseTarget, setReverseTarget] = useState<any>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reversing, setReversing] = useState(false);
 
-  useEffect(() => {
-    setConfirmCancelOpen(false);
-    setCancelReason('');
-    if (!invoiceId) {
-      setDetail(null);
-      return;
-    }
+  const loadDetail = useCallback(() => {
+    if (!invoiceId) return;
     setLoading(true);
     apiRequest(`/businesses/${businessId}/invoices/${invoiceId}`)
       .then(setDetail)
       .catch((err) => notify({ type: 'error', title: 'Load Failed', description: err.message }))
       .finally(() => setLoading(false));
   }, [businessId, invoiceId, notify]);
+
+  useEffect(() => {
+    setConfirmCancelOpen(false);
+    setCancelReason('');
+    setReverseTarget(null);
+    setReverseReason('');
+    if (!invoiceId) {
+      setDetail(null);
+      return;
+    }
+    loadDetail();
+  }, [invoiceId, loadDetail]);
+
+  const handleConfirmReverse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invoiceId || !reverseTarget) return;
+    setReversing(true);
+    try {
+      await apiRequest(
+        `/businesses/${businessId}/invoices/${invoiceId}/payments/${reverseTarget.id}/reverse`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: reverseReason.trim() }),
+        }
+      );
+      notify({
+        type: 'info',
+        title: 'Payment Entry Reversed',
+        description: `Reversed ${formatInr(reverseTarget.amount_paise)} on ${detail?.invoice?.invoice_number || ''}.`,
+      });
+      setReverseTarget(null);
+      setReverseReason('');
+      onUpdated();
+      loadDetail();
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Reversal Failed', description: err.message });
+    } finally {
+      setReversing(false);
+    }
+  };
 
   const handleConfirmCancel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,12 +156,12 @@ export const InvoiceDetailModal: React.FC<Props> = ({
       );
       notify({
         type: 'success',
-        title: 'Invoice Digitally Signed',
-        description: `Signed with Ed25519 key (${res.signatureVerification?.signerFingerprint || ''})`,
+        title: 'Self-Signed Integrity Seal Applied',
+        description: `Sealed with Ed25519 key (${res.signatureVerification?.signerFingerprint || ''}) — tamper detection only, not a CA DSC.`,
       });
       onUpdated();
     } catch (err: any) {
-      notify({ type: 'error', title: 'Digital Signing Failed', description: err.message });
+      notify({ type: 'error', title: 'Integrity Seal Failed', description: err.message });
     } finally {
       setSigning(false);
     }
@@ -378,21 +426,39 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                         {formatInr(detail.invoice.rounding_adjustment_paise)}
                       </span>
                     </div>
-                    <div className="pt-2 mt-2 border-t border-[var(--border-default)] text-xs space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[var(--text-secondary)]">Electronic Signature</span>
-                        <div className="flex items-center gap-2">
+                    <div className="pt-2 mt-2 border-t border-[var(--border-default)] text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[var(--text-secondary)]">
+                          Integrity Seal (Self-Signed)
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
                           {detail.signatureVerification?.signed ? (
-                            <Badge
-                              variant={detail.signatureVerification.valid ? 'success' : 'danger'}
-                            >
-                              {detail.signatureVerification.valid
-                                ? 'Digitally Signed (Verified)'
-                                : 'Signature Mismatch'}
-                            </Badge>
+                            <>
+                              <Badge
+                                variant={detail.signatureVerification.valid ? 'success' : 'danger'}
+                              >
+                                {detail.signatureVerification.valid
+                                  ? 'Self-Signed Seal Verified'
+                                  : 'Seal Mismatch'}
+                              </Badge>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-6 px-2 text-xs"
+                                onClick={() =>
+                                  void downloadAuthenticatedFile(
+                                    `/businesses/${businessId}/invoices/${detail.invoice.id}/seal-proof`,
+                                    `${detail.invoice.invoice_number}.lekhyra-seal.json`
+                                  )
+                                }
+                              >
+                                <DownloadSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Export Seal (.json)</span>
+                              </Button>
+                            </>
                           ) : (
                             <>
-                              <Badge variant="neutral">Unsigned</Badge>
+                              <Badge variant="neutral">Unsealed</Badge>
                               {detail.invoice.status !== 'CANCELLED' && (
                                 <Button
                                   size="sm"
@@ -406,18 +472,40 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                                     weight="duotone"
                                     aria-hidden="true"
                                   />
-                                  <span>{signing ? 'Signing...' : 'Sign Now'}</span>
+                                  <span>{signing ? 'Sealing...' : 'Apply Seal'}</span>
                                 </Button>
                               )}
                             </>
                           )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => setSealVerifierOpen(true)}
+                          >
+                            Verify File...
+                          </Button>
                         </div>
                       </div>
                       {detail.signatureVerification?.signed && (
-                        <div className="text-xs text-[var(--text-secondary)] font-mono">
-                          Signed by business: {detail.signatureVerification.signedBy} · Key{' '}
-                          {detail.signatureVerification.signerFingerprint?.slice(0, 12)} · SHA256{' '}
-                          {detail.signatureVerification.digest?.slice(0, 12)}
+                        <div className="text-xs text-[var(--text-secondary)] space-y-0.5">
+                          <div className="font-mono">
+                            Entity label: {detail.signatureVerification.signedBy}
+                            {detail.signatureVerification.signedByUser
+                              ? ` · Applied by user: @${detail.signatureVerification.signedByUser}`
+                              : ''}{' '}
+                            · Key {detail.signatureVerification.signerFingerprint?.slice(0, 12)} ·
+                            SHA256 {detail.signatureVerification.digest?.slice(0, 12)}
+                          </div>
+                          {detail.signatureVerification.reason && (
+                            <div className="text-[var(--status-danger)] font-medium">
+                              {detail.signatureVerification.reason}
+                            </div>
+                          )}
+                          <div className="text-[var(--text-muted)]">
+                            Self-signed Ed25519 software seal for tamper detection only — not a
+                            statutory CA-issued DSC / e-Sign.
+                          </div>
                         </div>
                       )}
                     </div>
@@ -472,35 +560,79 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                         <TableHead>Bank</TableHead>
                         <TableHead>Reference</TableHead>
                         <TableHead className="text-right">Amount</TableHead>
+                        <TableHead className="text-right">Status / Action</TableHead>
                       </tr>
                     </TableHeader>
                     <TableBody>
-                      {detail.payments.map((p: any) => (
-                        <TableRow key={p.id}>
-                          <TableCell className="tabular-nums">{p.payment_date}</TableCell>
-                          <TableCell>
-                            <Badge variant="neutral">{p.payment_mode}</Badge>
-                          </TableCell>
-                          <TableCell className="text-[var(--text-secondary)]">
-                            {p.bank_name ? `${p.bank_name} (XXXX${p.account_number_last4})` : '-'}
-                          </TableCell>
-                          <TableCell className="font-mono text-xs">
-                            {p.reference_number || '-'}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums font-semibold text-[var(--status-success)]">
-                            {formatInr(p.amount_paise)}
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {detail.payments.map((p: any) => {
+                        const reversed = p.is_reversed === 1;
+                        return (
+                          <TableRow key={p.id} className={reversed ? 'opacity-65' : undefined}>
+                            <TableCell className="tabular-nums">{p.payment_date}</TableCell>
+                            <TableCell>
+                              <Badge variant="neutral">{p.payment_mode}</Badge>
+                            </TableCell>
+                            <TableCell className="text-[var(--text-secondary)]">
+                              {p.bank_name ? `${p.bank_name} (XXXX${p.account_number_last4})` : '-'}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">
+                              <div>{p.reference_number || '-'}</div>
+                              {reversed && p.reversal_reason && (
+                                <div className="font-sans text-xs text-[var(--status-danger)] mt-0.5">
+                                  Reversed: {p.reversal_reason}
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell
+                              className={`text-right tabular-nums font-semibold ${
+                                reversed
+                                  ? 'line-through text-[var(--text-muted)]'
+                                  : 'text-[var(--status-success)]'
+                              }`}
+                            >
+                              {formatInr(p.amount_paise)}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {reversed ? (
+                                <Badge variant="danger">Reversed</Badge>
+                              ) : detail.invoice.status !== 'CANCELLED' ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setReverseReason('');
+                                    setReverseTarget(p);
+                                  }}
+                                >
+                                  <ArrowCounterClockwise
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Reverse</span>
+                                </Button>
+                              ) : (
+                                <Badge variant="neutral">Recorded</Badge>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>
               )}
               {detail.revisions?.length > 0 && (
                 <div className="space-y-2">
-                  <h3 className="text-xs font-semibold text-[var(--text-primary)] uppercase tracking-wider">
-                    Revision History ({detail.revisions.length})
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-[var(--text-primary)] uppercase tracking-wider">
+                      Internal Revision History ({detail.revisions.length})
+                    </h3>
+                    <span className="text-xs text-[var(--text-muted)]">
+                      Internal record edits only — issue a Credit/Debit Note separately after GST
+                      filing
+                    </span>
+                  </div>
                   <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/30">
                     {detail.revisions.map((rev: any) => {
                       const snapInv = rev.snapshot?.invoice;
@@ -555,6 +687,12 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                 <Button
                   size="sm"
                   variant="danger"
+                  disabled={Number(detail.invoice.actual_cash_received_paise || 0) > 0}
+                  title={
+                    Number(detail.invoice.actual_cash_received_paise || 0) > 0
+                      ? 'Reverse active payments before cancelling this invoice'
+                      : 'Cancel invoice'
+                  }
                   onClick={() => {
                     setCancelReason('');
                     setConfirmCancelOpen(true);
@@ -571,7 +709,9 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                   >
                     <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>
-                      {detail.invoice.status === 'DRAFT' ? 'Edit / Issue Draft' : 'Modify / Revise'}
+                      {detail.invoice.status === 'DRAFT'
+                        ? 'Edit / Issue Draft'
+                        : 'Internal Revision'}
                     </span>
                   </Button>
                 )}
@@ -648,9 +788,12 @@ export const InvoiceDetailModal: React.FC<Props> = ({
               instead.
             </Alert>
             <div>
-              <Label htmlFor="cancel-inv-reason">Cancellation Reason (optional)</Label>
+              <Label htmlFor="cancel-inv-reason">Cancellation Reason (min 3 chars) *</Label>
               <Input
                 id="cancel-inv-reason"
+                minLength={3}
+                maxLength={500}
+                required
                 placeholder="e.g. Duplicate entry or scope cancelled by client"
                 value={cancelReason}
                 onChange={(e) => setCancelReason(e.target.value)}
@@ -673,6 +816,69 @@ export const InvoiceDetailModal: React.FC<Props> = ({
           </DialogFooter>
         </form>
       </Dialog>
+      <Dialog
+        open={Boolean(reverseTarget && detail?.invoice)}
+        onOpenChange={(open) => {
+          if (!open && !reversing) setReverseTarget(null);
+        }}
+        labelledBy="reverse-payment-title"
+        maxWidthClassName="max-w-md"
+        dirty={!reversing && reverseReason.trim().length > 0}
+      >
+        <DialogHeader
+          titleId="reverse-payment-title"
+          title="Reverse Recorded Payment"
+          subtitle={
+            reverseTarget
+              ? `${formatInr(reverseTarget.amount_paise)} • ${reverseTarget.payment_mode} (${reverseTarget.payment_date})`
+              : undefined
+          }
+          onClose={() => {
+            if (!reversing) setReverseTarget(null);
+          }}
+        />
+        <form onSubmit={handleConfirmReverse}>
+          <DialogBody className="space-y-4">
+            <Alert variant="warning" title="Ledger-Preserving Reversal">
+              This marks the receipt as <strong>Reversed</strong> (with audit trail) and restores{' '}
+              <strong>{reverseTarget ? formatInr(reverseTarget.amount_paise) : ''}</strong> back to
+              the invoice&apos;s remaining balance.
+            </Alert>
+            <div>
+              <Label htmlFor="rev-pay-reason">Reversal Reason (min 3 chars) *</Label>
+              <Input
+                id="rev-pay-reason"
+                minLength={3}
+                maxLength={500}
+                required
+                placeholder="e.g. Cheque bounced, duplicate UTR, or refunded to client"
+                value={reverseReason}
+                onChange={(e) => setReverseReason(e.target.value)}
+              />
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={reversing}
+              onClick={() => setReverseTarget(null)}
+            >
+              Keep Payment
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              disabled={reversing || reverseReason.trim().length < 3}
+            >
+              <ArrowCounterClockwise className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{reversing ? 'Reversing...' : 'Confirm Payment Reversal'}</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      <SealVerifierDialog open={sealVerifierOpen} onOpenChange={setSealVerifierOpen} />
     </>
   );
 };

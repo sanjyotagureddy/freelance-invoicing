@@ -4,16 +4,31 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { getDataPaths, openDatabase, seedBusinessDefaults } from '../server/db/database.ts';
+import {
+  CURRENT_SCHEMA_VERSION,
+  getDataPaths,
+  openDatabase,
+  seedBusinessDefaults,
+} from '../server/db/database.ts';
 import { calculateInvoiceFinancials } from '../server/engine/calculator.ts';
 import {
   authenticateUser,
+  changeOwnPassword,
   createFirstAdmin,
+  createUser,
   getSessionUser,
+  pruneExpiredSessions,
   revokeUserSessions,
   updateUser,
 } from '../server/services/authService.ts';
-import { createBackup, restoreBackup, rotateMasterKey } from '../server/services/backupService.ts';
+import {
+  createBackup,
+  exportRecoveryKeyForAdmin,
+  getPairedKeyFilePath,
+  importRecoveryKeyForAdmin,
+  restoreBackup,
+  rotateMasterKey,
+} from '../server/services/backupService.ts';
 import {
   cancelInvoice,
   createInvoice,
@@ -25,11 +40,18 @@ import {
   getPasskeyStatus,
   listUserPasskeys,
   removeUserPasskey,
+  resolveWebAuthnOrigin,
 } from '../server/services/webauthnService.ts';
 import {
   decryptSensitiveText,
   encryptSensitiveText,
+  encryptWithKey,
   getAccountLast4,
+  getKeyringPath,
+  getNextKeyPath,
+  getPrevKeyPath,
+  hashSessionToken,
+  prepareKeyRotation,
   resetMasterKeyCache,
 } from '../server/utils/crypto.ts';
 import { AppError, badRequest, conflict, notFound } from '../server/utils/errors.ts';
@@ -226,51 +248,113 @@ test('P2: Encrypted bank restore round-trip with rotated key and missing key det
         )
         .run().lastInsertRowid
     );
-    db.prepare(
-      `INSERT INTO bank_accounts (
-        business_id, account_holder, bank_name, account_number_encrypted, account_number_last4, ifsc
-      ) VALUES (?, 'Crypto Biz', 'Test Bank', ?, ?, 'TEST0001')`
-    ).run(bizId, encryptSensitiveText('987654321012'), getAccountLast4('987654321012'));
+    const acctInsert = db
+      .prepare(
+        `INSERT INTO bank_accounts (
+          business_id, account_holder, bank_name, account_number_encrypted, account_number_last4, ifsc
+        ) VALUES (?, 'Crypto Biz', 'Test Bank', ?, ?, 'TEST0001')`
+      )
+      .run(bizId, encryptSensitiveText('987654321012'), getAccountLast4('987654321012'));
+    const acctId = Number(acctInsert.lastInsertRowid);
 
-    // Backup A under initial key (with paired key copy)
+    // Export portable recovery key before rotating
+    const recoveryBeforeRotate = exportRecoveryKeyForAdmin(ctx, 'StrongRecoveryPass123!', 'admin');
+
+    // Backup A under initial key (with paired per-backup key file)
     updateAppSettings(db, paths, { includeKeyInBackup: true }, 'admin');
-    const dirA = path.join(tempRoot, 'backup-a');
+    const dirA = path.join(tempRoot, 'backup-shared');
     const bA = createBackup(ctx, false, 'admin', dirA);
-    const pairedKeyA = path.join(dirA, 'Lekhyra-Keys', 'master.key.bak');
+    const pairedKeyA = getPairedKeyFilePath(bA.filePath);
     assert.ok(fs.existsSync(pairedKeyA));
 
     // Backup A-unpaired under initial key (without paired key copy)
     updateAppSettings(db, paths, { includeKeyInBackup: false }, 'admin');
     const dirUnpaired = path.join(tempRoot, 'backup-a-unpaired');
     const bAUnpaired = createBackup(ctx, false, 'admin', dirUnpaired);
-    assert.equal(fs.existsSync(path.join(dirUnpaired, 'Lekhyra-Keys', 'master.key.bak')), false);
+    assert.equal(fs.existsSync(getPairedKeyFilePath(bAUnpaired.filePath)), false);
 
-    // Rotate master key and verify live row decrypts with new key
+    // Rotate master key and verify live row decrypts with new key + AAD,
+    // and Backup B in the SAME folder writes its own key file without overwriting Backup A's key
+    updateAppSettings(db, paths, { includeKeyInBackup: true }, 'admin');
     rotateMasterKey(ctx, 'admin');
     const rotatedRow = ctx.db
-      .prepare('SELECT account_number_encrypted FROM bank_accounts WHERE business_id = ?')
-      .get(bizId) as { account_number_encrypted: string };
-    assert.equal(decryptSensitiveText(rotatedRow.account_number_encrypted), '987654321012');
+      .prepare('SELECT id, account_number_encrypted FROM bank_accounts WHERE business_id = ?')
+      .get(bizId) as { id: number; account_number_encrypted: string };
+    assert.match(rotatedRow.account_number_encrypted, /^v2:[0-9a-f]{12}:/);
+    assert.equal(
+      decryptSensitiveText(rotatedRow.account_number_encrypted, `bank_accounts:${rotatedRow.id}`),
+      '987654321012'
+    );
+    const bB = createBackup(ctx, false, 'admin', dirA);
+    const pairedKeyB = getPairedKeyFilePath(bB.filePath);
+    assert.notEqual(pairedKeyA, pairedKeyB);
+    assert.ok(fs.existsSync(pairedKeyA));
+    assert.ok(fs.existsSync(pairedKeyB));
 
-    // Restore unpaired Backup A while rotated key is active -> fails to decrypt
-    restoreBackup(ctx, bAUnpaired.filePath, 'admin');
+    // Simulate restoring unpaired Backup A onto a clean machine without Key A -> warns & fails decrypt
+    for (const p of [
+      ctx.paths.keyPath,
+      getPrevKeyPath(ctx.paths.keyPath),
+      getKeyringPath(ctx.paths.keyPath),
+    ]) {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    }
+    resetMasterKeyCache();
+    const unpairedRestore = restoreBackup(ctx, bAUnpaired.filePath, 'admin');
+    assert.equal(unpairedRestore.decryptionCheck.ok, false);
+    assert.ok(unpairedRestore.warning && unpairedRestore.warning.length > 0);
     const rowAfterUnpaired = ctx.db
-      .prepare('SELECT account_number_encrypted FROM bank_accounts WHERE business_id = ?')
-      .get(bizId) as { account_number_encrypted: string };
-    assert.throws(() => decryptSensitiveText(rowAfterUnpaired.account_number_encrypted));
+      .prepare('SELECT id, account_number_encrypted FROM bank_accounts WHERE business_id = ?')
+      .get(bizId) as { id: number; account_number_encrypted: string };
+    assert.throws(() =>
+      decryptSensitiveText(rowAfterUnpaired.account_number_encrypted, `bank_accounts:${acctId}`)
+    );
+
+    // Importing portable recovery key unlocks the restored DB immediately
+    const imported = importRecoveryKeyForAdmin(
+      ctx,
+      { bundleJson: recoveryBeforeRotate.recoveryBundleJson, passphrase: 'StrongRecoveryPass123!' },
+      'admin'
+    );
+    assert.equal(imported.decryptionCheck.ok, true);
+    assert.equal(
+      decryptSensitiveText(
+        rowAfterUnpaired.account_number_encrypted,
+        `bank_accounts:${rowAfterUnpaired.id}`
+      ),
+      '987654321012'
+    );
 
     // Restore paired Backup A -> automatically restores paired key and decrypts cleanly
     fs.rmSync(ctx.paths.backupsDir, { recursive: true, force: true });
-    restoreBackup(ctx, bA.filePath, 'admin');
+    const pairedRestore = restoreBackup(ctx, bA.filePath, 'admin');
+    assert.equal(pairedRestore.decryptionCheck.ok, true);
     const rowAfterPaired = ctx.db
-      .prepare('SELECT account_number_encrypted FROM bank_accounts WHERE business_id = ?')
-      .get(bizId) as { account_number_encrypted: string };
-    assert.equal(decryptSensitiveText(rowAfterPaired.account_number_encrypted), '987654321012');
+      .prepare('SELECT id, account_number_encrypted FROM bank_accounts WHERE business_id = ?')
+      .get(bizId) as { id: number; account_number_encrypted: string };
+    assert.equal(
+      decryptSensitiveText(
+        rowAfterPaired.account_number_encrypted,
+        `bank_accounts:${rowAfterPaired.id}`
+      ),
+      '987654321012'
+    );
 
-    // Missing key altogether -> decrypt throws instead of silently succeeding
-    fs.unlinkSync(ctx.paths.keyPath);
+    // Missing all local key/keyring files altogether -> decrypt throws instead of silently succeeding
+    for (const p of [
+      ctx.paths.keyPath,
+      getPrevKeyPath(ctx.paths.keyPath),
+      getKeyringPath(ctx.paths.keyPath),
+    ]) {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    }
     resetMasterKeyCache();
-    assert.throws(() => decryptSensitiveText(rowAfterPaired.account_number_encrypted));
+    assert.throws(() =>
+      decryptSensitiveText(
+        rowAfterPaired.account_number_encrypted,
+        `bank_accounts:${rowAfterPaired.id}`
+      )
+    );
   } finally {
     try {
       ctx.db.close();
@@ -362,8 +446,37 @@ test('P2: Old-schema fixture migration adds missing columns and template constra
       cnt: number;
     };
     assert.equal(tmpls.cnt, 5);
-  } finally {
+
+    // Versioned migration stamps user_version and enforces hardened connection PRAGMAs
+    const verRow = migrated.prepare('PRAGMA user_version').get() as { user_version: number };
+    assert.equal(verRow.user_version, CURRENT_SCHEMA_VERSION);
+    const fkRow = migrated.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number };
+    assert.equal(fkRow.foreign_keys, 1);
+    const trustedRow = migrated.prepare('PRAGMA trusted_schema').get() as {
+      trusted_schema: number;
+    };
+    assert.equal(trustedRow.trusted_schema, 0);
+    const busyRow = migrated.prepare('PRAGMA busy_timeout').get() as { timeout: number };
+    assert.equal(busyRow.timeout, 5000);
+
+    // Pre-migration VACUUM INTO snapshot was taken automatically
+    const snapDir = path.join(tempDir, 'backups');
+    const snaps = fs.existsSync(snapDir) ? fs.readdirSync(snapDir) : [];
+    assert.ok(snaps.some((f) => f.startsWith(`pre-migration-v0-to-v${CURRENT_SCHEMA_VERSION}-`)));
+
+    // Future schema version must be refused cleanly
+    migrated.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION + 5};`);
     migrated.close();
+    assert.throws(
+      () => openDatabase(oldDbPath),
+      (err: unknown) => err instanceof AppError && err.code === 'SCHEMA_VERSION_TOO_NEW'
+    );
+  } finally {
+    try {
+      migrated.close();
+    } catch {
+      // already closed after future-version check
+    }
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
@@ -399,6 +512,119 @@ test('P2: Auth session revocation and passkey credential lifecycle', () => {
     const revoked = revokeUserSessions(db, user.id, 'secadmin');
     assert.equal(revoked.revokedCount, 1);
     assert.equal(getSessionUser(db, secondLogin.token), null);
+
+    // S4: Sessions are stored SHA-256 hashed, slide on activity, and purge expired rows
+    const storedHashedSession = db
+      .prepare('SELECT token FROM sessions WHERE token = ?')
+      .get(hashSessionToken(secondLogin.token));
+    assert.equal(storedHashedSession, undefined);
+
+    const activeLogin1 = authenticateUser(db, 'secadmin', 'AnotherStrongPassword123!');
+    const activeLogin2 = authenticateUser(db, 'secadmin', 'AnotherStrongPassword123!');
+    assert.equal(
+      db.prepare('SELECT token FROM sessions WHERE token = ?').get(activeLogin1.token),
+      undefined
+    );
+    assert.ok(
+      db
+        .prepare('SELECT token FROM sessions WHERE token = ?')
+        .get(hashSessionToken(activeLogin1.token))
+    );
+
+    // Near-expiry session slides back out to ~7 days on active getSessionUser
+    const twoDaysLeftIso = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(
+      twoDaysLeftIso,
+      hashSessionToken(activeLogin1.token)
+    );
+    assert.ok(getSessionUser(db, activeLogin1.token));
+    const slidRow = db
+      .prepare('SELECT expires_at FROM sessions WHERE token = ?')
+      .get(hashSessionToken(activeLogin1.token)) as { expires_at: string };
+    assert.ok(Date.parse(slidRow.expires_at) > Date.now() + 6.5 * 24 * 60 * 60 * 1000);
+
+    // Expired row is purged cleanly
+    db.prepare(
+      "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES ('expired-hash', ?, '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z')"
+    ).run(user.id);
+    assert.equal(pruneExpiredSessions(db), 1);
+
+    // S4: changeOwnPassword keeps caller session and revokes other sessions
+    changeOwnPassword(
+      db,
+      user.id,
+      'AnotherStrongPassword123!',
+      'SelfChangedPass123!',
+      activeLogin1.token
+    );
+    assert.ok(getSessionUser(db, activeLogin1.token));
+    assert.equal(getSessionUser(db, activeLogin2.token), null);
+
+    // S4: Admin password reset and deactivation clear user's passkeys
+    const worker = createUser(
+      db,
+      {
+        username: 'worker1',
+        fullName: 'Worker One',
+        password: 'WorkerPassword123!',
+        role: 'accountant',
+      },
+      'secadmin'
+    );
+    db.prepare(
+      `INSERT INTO webauthn_credentials (id, user_id, public_key_b64, counter, device_name)
+       VALUES ('cred-worker-1', ?, 'AQID', 1, 'Worker Key')`
+    ).run(worker.id);
+    assert.equal(listUserPasskeys(db, worker.id).length, 1);
+    updateUser(db, { id: worker.id, newPassword: 'WorkerResetPassword123!' }, 'secadmin');
+    assert.equal(listUserPasskeys(db, worker.id).length, 0);
+
+    // S4: Deactivated user gets identical 401 message; repeated failures throttle and log lockout ONCE
+    updateUser(db, { id: worker.id, isActive: false }, 'secadmin');
+    assert.throws(
+      () => authenticateUser(db, 'worker1', 'WorkerResetPassword123!', '10.0.0.5'),
+      (err: unknown) =>
+        err instanceof AppError &&
+        err.statusCode === 401 &&
+        err.message === 'Invalid username or password.'
+    );
+    for (let i = 0; i < 6; i++) {
+      try {
+        authenticateUser(db, 'nobody_user', 'WrongPassword123!', '10.0.0.99');
+      } catch {
+        // expected 401 for first 5, 429 afterwards
+      }
+    }
+    assert.throws(
+      () => authenticateUser(db, 'nobody_user', 'WrongPassword123!', '10.0.0.99'),
+      (err: unknown) =>
+        err instanceof AppError && err.statusCode === 429 && err.code === 'LOGIN_LOCKED_OUT'
+    );
+    const lockoutLogs = db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'AUTH_LOCKOUT' AND changed_by = 'nobody_user'"
+      )
+      .get() as { cnt: number };
+    assert.equal(lockoutLogs.cnt, 1);
+
+    // C7: resolveWebAuthnOrigin ignores untrusted Origin/IP headers and pins localhost
+    const fakeUntrustedReq = {
+      headers: { origin: 'https://evil.example.com', host: 'evil.example.com' },
+      socket: { localPort: 45123 },
+    } as any;
+    assert.deepEqual(resolveWebAuthnOrigin(fakeUntrustedReq), {
+      rpID: 'localhost',
+      origin: 'http://localhost:45123',
+    });
+
+    const devReq = {
+      headers: { origin: 'http://localhost:5173', host: 'localhost:3001' },
+      socket: { localPort: 3001 },
+    } as any;
+    assert.deepEqual(resolveWebAuthnOrigin(devReq, { pinnedOrigins: ['http://localhost:5173'] }), {
+      rpID: 'localhost',
+      origin: 'http://localhost:5173',
+    });
   } finally {
     db.close();
   }
@@ -440,4 +666,92 @@ test('Updater helpers sanitize release notes and detect Windows signing modes', 
       AZURE_SIGNING_PUBLISHER: 'CN=Lekhyra',
     })
   );
+});
+
+test('S3: crash-safe rotation reconciles staged .next key after crash, binds AAD per row, and uses scrypt for env passphrase', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lekhyra-s3-crash-'));
+  const prevDataDir = process.env.DATA_DIR;
+  const prevEnvKey = process.env.BANK_ENCRYPTION_KEY;
+  process.env.DATA_DIR = tempRoot;
+  delete process.env.BANK_ENCRYPTION_KEY;
+  resetMasterKeyCache();
+
+  const dbPath = path.join(tempRoot, 'live.db');
+  const db = openDatabase(dbPath);
+
+  try {
+    const bizId = Number(
+      db
+        .prepare(
+          `INSERT INTO businesses (name, legal_name, state_code, state_name, address)
+           VALUES ('S3 Biz', 'S3 Biz LLP', '27', 'Maharashtra', 'Pune')`
+        )
+        .run().lastInsertRowid
+    );
+    const bankInsert = db
+      .prepare(
+        `INSERT INTO bank_accounts (
+          business_id, account_holder, bank_name, account_number_encrypted, account_number_last4, ifsc
+        ) VALUES (?, 'S3 Biz', 'Axis', ?, ?, 'UTIB0001')`
+      )
+      .run(bizId, 'placeholder', '4455');
+    const bankId = Number(bankInsert.lastInsertRowid);
+    const v2Cipher = encryptSensitiveText('556677884455', `bank_accounts:${bankId}`);
+    db.prepare('UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?').run(
+      v2Cipher,
+      bankId
+    );
+
+    // AAD mismatch across row IDs must fail authentication
+    assert.throws(() => decryptSensitiveText(v2Cipher, `bank_accounts:${bankId + 99}`));
+
+    // Simulate crash during key rotation:
+    // 1. Stage .next on disk
+    const staged = prepareKeyRotation();
+    const nextPath = getNextKeyPath();
+    assert.ok(fs.existsSync(nextPath));
+
+    // 2. Commit DB row encrypted with nextKey, then CRASH before calling commitNextKey()
+    const reencrypted = encryptWithKey('556677884455', staged.nextKey, `bank_accounts:${bankId}`);
+    db.prepare('UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?').run(
+      reencrypted,
+      bankId
+    );
+    db.close();
+    resetMasterKeyCache();
+
+    // Verify crash state: master.key still holds old key while .next holds staged key
+    const staleRawKey = fs.readFileSync(getDataPaths(dbPath).keyPath, 'utf8').trim();
+    assert.notEqual(staleRawKey, staged.nextKey.toString('hex'));
+    assert.ok(fs.existsSync(nextPath));
+
+    // Reopen DB on startup -> reconcilePendingKeyRotation auto-promotes .next -> master.key cleanly
+    const recoveredDb = openDatabase(dbPath);
+    try {
+      assert.equal(fs.existsSync(nextPath), false);
+      assert.ok(fs.existsSync(getPrevKeyPath()));
+      const row = recoveredDb
+        .prepare('SELECT account_number_encrypted FROM bank_accounts WHERE id = ?')
+        .get(bankId) as { account_number_encrypted: string };
+      assert.equal(
+        decryptSensitiveText(row.account_number_encrypted, `bank_accounts:${bankId}`),
+        '556677884455'
+      );
+    } finally {
+      recoveredDb.close();
+    }
+
+    // Non-hex BANK_ENCRYPTION_KEY uses scrypt (different from raw SHA-256)
+    process.env.BANK_ENCRYPTION_KEY = 'custom-team-passphrase-for-ci';
+    resetMasterKeyCache();
+    const envCt = encryptSensitiveText('998877665544', 'bank_accounts:1');
+    assert.equal(decryptSensitiveText(envCt, 'bank_accounts:1'), '998877665544');
+  } finally {
+    delete process.env.BANK_ENCRYPTION_KEY;
+    if (prevEnvKey !== undefined) process.env.BANK_ENCRYPTION_KEY = prevEnvKey;
+    if (prevDataDir !== undefined) process.env.DATA_DIR = prevDataDir;
+    else delete process.env.DATA_DIR;
+    resetMasterKeyCache();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });

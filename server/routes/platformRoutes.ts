@@ -14,6 +14,8 @@ import {
   logoutSession,
   needsFirstRunSetup,
   PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  pruneExpiredSessions,
   revokeUserSessions,
   setUserTenantAccess,
   updateUser,
@@ -21,18 +23,31 @@ import {
 import { seedDemoDataIfEmpty } from '../db/seedDemo.js';
 import {
   archiveBackupsByMonth,
-  checkDatabaseIntegrity,
+  assertAllowedBackupDir,
+  assertAllowedBackupFile,
   createBackup,
-  ensureAutoBackupIfDue,
   exportDatabaseSnapshot,
+  exportRecoveryKeyForAdmin,
   getBackupStatus,
+  getCachedDatabaseIntegrity,
+  getPrintableRecoveryCodeForAdmin,
+  importRecoveryKeyForAdmin,
   listBackups,
   restoreBackup,
   rotateMasterKey,
+  scheduleAutoBackupCheck,
   verifyBackupFile,
   type DbContext,
 } from '../services/backupService.js';
 import { getAppSettings, updateAppSettings } from '../services/settingsService.js';
+import { verifyAuditLogChain } from '../db/database.js';
+import { extractSealProofFromPdfBuffer, verifyStandaloneSealProof } from '../utils/sealVerifier.js';
+import {
+  approveSelectedFsTarget,
+  browseFilesystem,
+  createSubdirectory,
+  openPathInLocalExplorer,
+} from '../services/fsBrowserService.js';
 import { checkLatestRelease, getCurrentAppVersion } from '../services/updateService.js';
 import {
   beginPasskeyAuthentication,
@@ -42,40 +57,58 @@ import {
   getPasskeyStatus,
   listUserPasskeys,
   removeUserPasskey,
+  type WebAuthnServerConfig,
 } from '../services/webauthnService.js';
-import { isMasterKeyProtectedOnDisk } from '../utils/crypto.js';
+import { getActiveMasterKeyId, isMasterKeyProtectedOnDisk } from '../utils/crypto.js';
 import {
   createSetupCodeGuard,
   SETUP_CODE_HEADER,
   type SetupCodeGuard,
 } from '../utils/apiSecurity.js';
-import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
+import { badRequest, conflict, forbidden, notFound, tooManyRequests } from '../utils/errors.js';
+import { checkPasskeyEndpointRateLimit, normalizeClientIp } from '../utils/rateLimiter.js';
 import { requireAdmin, requireAuth } from './middleware.js';
 
-export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard): express.Router {
+export function createPlatformRouter(
+  ctx: DbContext,
+  setupGuard?: SetupCodeGuard,
+  webauthnConfig?: WebAuthnServerConfig
+): express.Router {
   const router = express.Router();
   const activeSetupGuard = setupGuard ?? createSetupCodeGuard({ hasApiSecret: false });
+
+  // Daily cleanup of expired sessions alongside startup purge
+  const sessionCleanupTimer = setInterval(
+    () => {
+      try {
+        pruneExpiredSessions(ctx.db);
+      } catch {
+        // ignore if DB already closed during shutdown
+      }
+    },
+    24 * 60 * 60 * 1000
+  );
+  sessionCleanupTimer.unref();
 
   // =========================================================================
   // AUTHENTICATION
   // =========================================================================
   const loginSchema = z.object({
-    username: z.string().min(1),
-    password: z.string().min(1),
+    username: z.string().trim().min(1).max(50, 'Username must be at most 50 characters.'),
+    password: z
+      .string()
+      .min(1)
+      .max(PASSWORD_MAX_LENGTH, 'Password must be at most 200 characters.'),
   });
 
   router.post('/auth/login', (req, res) => {
     const { username, password } = loginSchema.parse(req.body);
-    const { user, token } = authenticateUser(ctx.db, username, password);
-    let autoBackup = null;
+    const clientIp = normalizeClientIp(req.socket.remoteAddress);
+    const { user, token } = authenticateUser(ctx.db, username, password, clientIp);
     if (user.role === 'admin') {
-      try {
-        autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
-      } catch {
-        // Do not block login if configured backup directory is temporarily unavailable
-      }
+      scheduleAutoBackupCheck(ctx, user.username);
     }
-    res.json({ user, token, autoBackup });
+    res.json({ user, token });
   });
 
   router.post('/auth/logout', (req, res) => {
@@ -101,7 +134,7 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
   const firstRunSetupSchema = z.object({
     username: z.string().min(2).max(50),
     fullName: z.string().min(1).max(100),
-    password: z.string().min(PASSWORD_MIN_LENGTH),
+    password: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH),
     loadDemoData: z.boolean().optional(),
     setupCode: z.string().optional(),
   });
@@ -138,8 +171,8 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
   });
 
   const changePasswordSchema = z.object({
-    currentPassword: z.string().min(1),
-    newPassword: z.string().min(PASSWORD_MIN_LENGTH),
+    currentPassword: z.string().min(1).max(PASSWORD_MAX_LENGTH),
+    newPassword: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH),
   });
 
   router.post('/auth/change-password', requireAuth, (req, res) => {
@@ -148,39 +181,51 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
       ctx.db,
       req.authUser!.id,
       data.currentPassword,
-      data.newPassword
+      data.newPassword,
+      req.authToken
     );
     res.json({ user });
   });
 
+  const enforcePasskeyLimit = (req: express.Request, endpointTag: string) => {
+    const clientIp = normalizeClientIp(req.socket.remoteAddress);
+    const check = checkPasskeyEndpointRateLimit(ctx.db, clientIp, endpointTag);
+    if (!check.allowed) {
+      throw tooManyRequests(
+        'Too many biometric verification requests. Please wait a few minutes and try again.',
+        'WEBAUTHN_RATE_LIMITED',
+        { retryAfterSec: check.retryAfterSec }
+      );
+    }
+  };
+
   // WebAuthn / Biometric Passkey routes
   router.get('/auth/webauthn/status', (req, res) => {
+    enforcePasskeyLimit(req, 'status');
     const username = typeof req.query.username === 'string' ? req.query.username : undefined;
     res.json(getPasskeyStatus(ctx.db, username));
   });
 
   router.post('/auth/webauthn/login/options', async (req, res) => {
-    const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
-    const payload = await beginPasskeyAuthentication(ctx.db, req, username);
+    enforcePasskeyLimit(req, 'login_options');
+    const username =
+      typeof req.body?.username === 'string' ? req.body.username.slice(0, 50) : undefined;
+    const payload = await beginPasskeyAuthentication(ctx.db, req, username, webauthnConfig);
     res.json(payload);
   });
 
   router.post('/auth/webauthn/login/verify', async (req, res) => {
+    enforcePasskeyLimit(req, 'login_verify');
     const challengeId = String(req.body?.challengeId || '');
     const response = req.body?.response;
     if (!challengeId || !response) {
       throw badRequest('challengeId and WebAuthn response are required.');
     }
     const { user, token } = await finishPasskeyAuthentication(ctx.db, challengeId, response);
-    let autoBackup = null;
     if (user.role === 'admin') {
-      try {
-        autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
-      } catch {
-        // Do not block login if configured backup directory is temporarily unavailable
-      }
+      scheduleAutoBackupCheck(ctx, user.username);
     }
-    res.json({ user, token, autoBackup });
+    res.json({ user, token });
   });
 
   router.get('/auth/webauthn/credentials', requireAuth, (req, res) => {
@@ -188,7 +233,7 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
   });
 
   router.post('/auth/webauthn/register/options', requireAuth, async (req, res) => {
-    const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req);
+    const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req, webauthnConfig);
     res.json(payload);
   });
 
@@ -241,7 +286,7 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
   const createUserSchema = z.object({
     username: z.string().min(2).max(50),
     fullName: z.string().min(1).max(100),
-    password: z.string().min(PASSWORD_MIN_LENGTH),
+    password: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH),
     role: z.enum(['admin', 'accountant', 'viewer']),
     accessScope: z.enum(['ALL', 'SELECTED']).optional(),
     mustChangePassword: z.boolean().optional(),
@@ -258,7 +303,7 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
     role: z.enum(['admin', 'accountant', 'viewer']).optional(),
     accessScope: z.enum(['ALL', 'SELECTED']).optional(),
     isActive: z.boolean().optional(),
-    newPassword: z.string().min(PASSWORD_MIN_LENGTH).optional(),
+    newPassword: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH).optional(),
     mustChangePassword: z.boolean().optional(),
   });
 
@@ -328,73 +373,6 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
     res.json(result);
   });
 
-  // WebAuthn / Biometric Passkey routes
-  router.get('/auth/webauthn/status', (req, res) => {
-    const username = typeof req.query.username === 'string' ? req.query.username : undefined;
-    res.json(getPasskeyStatus(ctx.db, username));
-  });
-
-  router.post('/auth/webauthn/login/options', async (req, res) => {
-    const username = typeof req.body?.username === 'string' ? req.body.username : undefined;
-    const payload = await beginPasskeyAuthentication(ctx.db, req, username);
-    res.json(payload);
-  });
-
-  router.post('/auth/webauthn/login/verify', async (req, res) => {
-    const challengeId = String(req.body?.challengeId || '');
-    const response = req.body?.response;
-    if (!challengeId || !response) {
-      throw badRequest('challengeId and WebAuthn response are required.');
-    }
-    const { user, token } = await finishPasskeyAuthentication(ctx.db, challengeId, response);
-    let autoBackup = null;
-    if (user.role === 'admin') {
-      try {
-        autoBackup = ensureAutoBackupIfDue(ctx, user.username, 'login');
-      } catch {
-        // Do not block login if configured backup directory is temporarily unavailable
-      }
-    }
-    res.json({ user, token, autoBackup });
-  });
-
-  router.get('/auth/webauthn/credentials', requireAuth, (req, res) => {
-    res.json({ credentials: listUserPasskeys(ctx.db, req.authUser!.id) });
-  });
-
-  router.post('/auth/webauthn/register/options', requireAuth, async (req, res) => {
-    const payload = await beginPasskeyRegistration(ctx.db, req.authUser!, req);
-    res.json(payload);
-  });
-
-  router.post('/auth/webauthn/register/verify', requireAuth, async (req, res) => {
-    const challengeId = String(req.body?.challengeId || '');
-    const response = req.body?.response;
-    const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined;
-    if (!challengeId || !response) {
-      throw badRequest('challengeId and WebAuthn response are required.');
-    }
-    const credential = await finishPasskeyRegistration(
-      ctx.db,
-      req.authUser!,
-      challengeId,
-      response,
-      deviceName
-    );
-    res.status(201).json({ credential });
-  });
-
-  router.delete('/auth/webauthn/credentials/:credentialId', requireAuth, (req, res) => {
-    const rawId = Array.isArray(req.params.credentialId)
-      ? req.params.credentialId[0]
-      : req.params.credentialId;
-    const removed = removeUserPasskey(ctx.db, req.authUser!, rawId);
-    if (!removed) {
-      throw notFound('Biometric credential not found.');
-    }
-    res.json({ ok: true });
-  });
-
   // =========================================================================
   // APPLICATION & BACKUP SETTINGS
   // =========================================================================
@@ -420,13 +398,20 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
   // =========================================================================
   // BACKUP & RESTORE
   // =========================================================================
-  router.get('/backups', requireAuth, (_req, res) => {
+  router.get('/backups', requireAdmin, (_req, res) => {
+    let activeKid: string | null;
+    try {
+      activeKid = getActiveMasterKeyId();
+    } catch {
+      activeKid = null;
+    }
     res.json({
       backups: listBackups(ctx),
       status: getBackupStatus(ctx),
       paths: ctx.paths,
-      integrity: checkDatabaseIntegrity(ctx.db),
+      integrity: getCachedDatabaseIntegrity(ctx),
       keyProtected: isMasterKeyProtectedOnDisk(),
+      activeKid,
     });
   });
 
@@ -435,18 +420,47 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
     res.json({ ok: true, ...result });
   });
 
+  const exportRecoverySchema = z.object({
+    passphrase: z.string().min(10, 'Recovery passphrase must be at least 10 characters.'),
+  });
+
+  router.post('/backups/recovery-key/export', requireAdmin, (req, res) => {
+    const { passphrase } = exportRecoverySchema.parse(req.body);
+    const exported = exportRecoveryKeyForAdmin(ctx, passphrase, req.authUser!.username);
+    res.json(exported);
+  });
+
+  router.get('/backups/recovery-code', requireAdmin, (req, res) => {
+    const code = getPrintableRecoveryCodeForAdmin(ctx, req.authUser!.username);
+    res.json(code);
+  });
+
+  const importRecoverySchema = z.object({
+    bundleJson: z.string().optional(),
+    passphrase: z.string().optional(),
+    recoveryCode: z.string().optional(),
+  });
+
+  router.post('/backups/recovery-key/import', requireAdmin, (req, res) => {
+    const data = importRecoverySchema.parse(req.body);
+    const imported = importRecoveryKeyForAdmin(ctx, data, req.authUser!.username);
+    res.json({ ok: true, ...imported });
+  });
+
   router.post('/backups/verify', requireAdmin, (req, res) => {
-    const filePath = z.string().min(1).parse(req.body?.filePath);
+    const filePath = assertAllowedBackupFile(ctx, z.string().min(1).parse(req.body?.filePath));
     const verification = verifyBackupFile(ctx, filePath);
     res.json({ verification });
   });
 
-  router.get('/backups/integrity', requireAuth, (_req, res) => {
-    res.json({ integrity: checkDatabaseIntegrity(ctx.db) });
+  router.get('/backups/integrity', requireAdmin, (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    res.json({ integrity: getCachedDatabaseIntegrity(ctx, { forceRefresh }) });
   });
 
   router.post('/backups/create', requireAdmin, (req, res) => {
-    const targetDir = typeof req.body?.targetDir === 'string' ? req.body.targetDir : undefined;
+    const rawTargetDir = typeof req.body?.targetDir === 'string' ? req.body.targetDir : undefined;
+    const targetDir = rawTargetDir?.trim() ? assertAllowedBackupDir(ctx, rawTargetDir) : undefined;
     const backup = createBackup(ctx, false, req.authUser!.username, targetDir);
     res.status(201).json({ backup });
   });
@@ -462,12 +476,15 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
 
   router.post('/backups/archive', requireAdmin, (req, res) => {
     const data = archiveBackupsSchema.parse(req.body ?? {});
+    if (data.filePath) {
+      data.filePath = assertAllowedBackupFile(ctx, data.filePath);
+    }
     const result = archiveBackupsByMonth(ctx, req.authUser!.username, data);
     res.status(data.mode === 'create_snapshot' ? 201 : 200).json(result);
   });
 
   router.post('/backups/restore', requireAdmin, (req, res) => {
-    const filePath = z.string().min(1).parse(req.body?.filePath);
+    const filePath = assertAllowedBackupFile(ctx, z.string().min(1).parse(req.body?.filePath));
     const result = restoreBackup(ctx, filePath, req.authUser!.username);
     res.json(result);
   });
@@ -484,6 +501,44 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
     });
   });
 
+  router.get('/backups/fs/browse', requireAdmin, (req, res) => {
+    const rawPath = typeof req.query.path === 'string' ? req.query.path : undefined;
+    const mode = req.query.mode === 'file' ? 'file' : 'directory';
+    res.json(browseFilesystem(ctx, rawPath, mode));
+  });
+
+  const createFolderSchema = z.object({
+    parentPath: z.string().min(1),
+    folderName: z.string().min(1).max(120),
+  });
+
+  router.post('/backups/fs/mkdir', requireAdmin, (req, res) => {
+    const { parentPath, folderName } = createFolderSchema.parse(req.body ?? {});
+    const createdPath = createSubdirectory(parentPath, folderName);
+    res.status(201).json({ createdPath });
+  });
+
+  const approveFsSchema = z.object({
+    kind: z.enum(['directory', 'file']),
+    targetPath: z.string().min(1),
+  });
+
+  router.post('/backups/fs/approve', requireAdmin, (req, res) => {
+    const { kind, targetPath } = approveFsSchema.parse(req.body ?? {});
+    const approvedPath = approveSelectedFsTarget(kind, targetPath);
+    res.json({ approvedPath });
+  });
+
+  const openPathSchema = z.object({
+    targetPath: z.string().min(1),
+  });
+
+  router.post('/backups/open-path', requireAdmin, (req, res) => {
+    const { targetPath } = openPathSchema.parse(req.body ?? {});
+    const openedPath = openPathInLocalExplorer(ctx, targetPath, req.socket.remoteAddress);
+    res.json({ ok: true, openedPath });
+  });
+
   router.get('/audit-logs', requireAdmin, (req, res) => {
     const rawPage = Number(req.query.page || 1);
     const rawSize = Number(req.query.pageSize || 25);
@@ -496,9 +551,10 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
     const whereClauses: string[] = [];
     const params: Array<string | number> = [];
     if (search) {
-      const pattern = `%${search}%`;
+      const escapedSearch = search.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      const pattern = `%${escapedSearch}%`;
       whereClauses.push(
-        "(changed_by LIKE ? OR action LIKE ? OR entity_type LIKE ? OR COALESCE(reason, '') LIKE ? OR COALESCE(new_values_json, '') LIKE ?)"
+        "(changed_by LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' OR entity_type LIKE ? ESCAPE '\\' OR COALESCE(reason, '') LIKE ? ESCAPE '\\' OR COALESCE(new_values_json, '') LIKE ? ESCAPE '\\')"
       );
       params.push(pattern, pattern, pattern, pattern, pattern);
     }
@@ -517,7 +573,8 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
       )
       .all(...params, pageSize, offset);
 
-    res.json({ logs, total, page: safePage, pageSize });
+    const chainStatus = verifyAuditLogChain(ctx.db);
+    res.json({ logs, total, page: safePage, pageSize, chainStatus });
   });
 
   router.get('/updates/check', requireAuth, async (_req, res) => {
@@ -527,6 +584,40 @@ export function createPlatformRouter(ctx: DbContext, setupGuard?: SetupCodeGuard
 
   router.get('/updates/version', (_req, res) => {
     res.json({ currentVersion: getCurrentAppVersion() });
+  });
+
+  const verifySealSchema = z.object({
+    proofJson: z.string().max(512_000).optional(),
+    pdfBase64: z.string().max(15_000_000).optional(),
+  });
+
+  // Public offline-style seal verifier: validates using ONLY embedded publicKeyPem & payloadJson
+  router.post('/verify-seal', (req, res) => {
+    const data = verifySealSchema.parse(req.body ?? {});
+    if (!data.proofJson && !data.pdfBase64) {
+      throw badRequest('Provide either a .lekhyra-seal.json proof or a signed PDF file.');
+    }
+
+    if (data.pdfBase64) {
+      const cleaned = data.pdfBase64.replace(/^data:application\/pdf;base64,/i, '').trim();
+      const buf = Buffer.from(cleaned, 'base64');
+      const extracted = extractSealProofFromPdfBuffer(buf);
+      if (!extracted) {
+        return res.json({
+          valid: false,
+          reason: 'No embedded Lekhyra integrity seal (LEKHYRA_SEAL_V1) found in this PDF.',
+        });
+      }
+      return res.json(verifyStandaloneSealProof(extracted));
+    }
+
+    let parsedProof: any;
+    try {
+      parsedProof = JSON.parse(data.proofJson!);
+    } catch {
+      return res.json({ valid: false, reason: 'Invalid JSON in seal proof file.' });
+    }
+    return res.json(verifyStandaloneSealProof(parsedProof));
   });
 
   return router;

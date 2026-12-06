@@ -42,10 +42,11 @@ test('C6: normalizeRouteError maps Zod issues to fields and masks SQLite/FS inte
   assert.equal(normalizedZod.statusCode, 400);
   assert.equal(normalizedZod.body.code, 'VALIDATION_ERROR');
   assert.ok(!normalizedZod.body.error.trim().startsWith('['));
-  assert.deepEqual(normalizedZod.body.fields, [
-    { field: 'username', message: 'Required' },
-    { field: 'amount', message: 'Number must be greater than 0' },
-  ]);
+  assert.equal(normalizedZod.body.fields?.length, 2);
+  assert.equal(normalizedZod.body.fields?.[0]?.field, 'username');
+  assert.match(normalizedZod.body.fields?.[0]?.message || '', /expected string|required/i);
+  assert.equal(normalizedZod.body.fields?.[1]?.field, 'amount');
+  assert.match(normalizedZod.body.fields?.[1]?.message || '', />0|greater than 0/i);
 
   const sqliteUnique = Object.assign(new Error('UNIQUE constraint failed: businesses.name'), {
     code: 'ERR_SQLITE_ERROR',

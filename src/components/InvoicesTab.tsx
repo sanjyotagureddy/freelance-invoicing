@@ -1,4 +1,4 @@
-import React, { useEffect, useReducer, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ArrowLeft, CalendarBlank, FilePdf } from '@phosphor-icons/react';
 import { INDIAN_STATES } from '../../shared/indianStates';
 import type {
@@ -197,6 +197,23 @@ export const InvoicesTab: React.FC<Props> = ({
   const computedDurationMonths = Math.min(
     60,
     Math.max(1, Math.trunc(Number(builder.durationMonths) || 1))
+  );
+
+  const latestIssuedInvoiceDate = useMemo(() => {
+    const editingId = builder.editingInvoice?.id;
+    let latest: string | null = null;
+    for (const inv of invoices) {
+      if (editingId && inv.id === editingId) continue;
+      if (inv.status === 'DRAFT' || inv.status === 'CANCELLED') continue;
+      if (!latest || inv.invoice_date > latest) {
+        latest = inv.invoice_date;
+      }
+    }
+    return latest;
+  }, [invoices, builder.editingInvoice?.id]);
+
+  const isDateEarlierThanLatest = Boolean(
+    builder.invoiceDate && latestIssuedInvoiceDate && builder.invoiceDate < latestIssuedInvoiceDate
   );
   const resolvedPeriod =
     builder.durationMode === 'MONTHS'
@@ -429,36 +446,49 @@ export const InvoicesTab: React.FC<Props> = ({
           });
         } else {
           const nextRev = builder.editingInvoice.revision_number + 1;
-          await apiRequest(`/businesses/${businessId}/invoices/${builder.editingInvoice.id}`, {
-            method: 'PUT',
-            body: JSON.stringify({
-              ...payload,
-              status: 'ISSUED',
-              revisionReason: builder.revisionReason.trim() || `Modified invoice (Rev ${nextRev})`,
-            }),
-          });
+          const revRes = await apiRequest<{ warnings?: string[] }>(
+            `/businesses/${businessId}/invoices/${builder.editingInvoice.id}`,
+            {
+              method: 'PUT',
+              body: JSON.stringify({
+                ...payload,
+                status: 'ISSUED',
+                revisionReason:
+                  builder.revisionReason.trim() || `Internal revision (Rev ${nextRev})`,
+              }),
+            }
+          );
           setShowBuilder(false);
           dispatch({ type: 'PATCH', patch: { editingInvoice: null, revisionReason: '' } });
           setPreview(null);
+          const warnNote =
+            revRes.warnings && revRes.warnings.length > 0
+              ? ` Notice: ${revRes.warnings.join(' ')}`
+              : '';
           setMsg({
             type: 'success',
-            text: `Saved Revision Rev ${nextRev} for ${builder.editingInvoice.invoice_number} and updated GST/TDS ledgers.`,
+            text: `Saved Internal Revision Rev ${nextRev} for ${builder.editingInvoice.invoice_number} and updated GST/TDS ledgers.${warnNote}`,
           });
         }
       } else {
-        const res = await apiRequest<{ invoice: any }>(`/businesses/${businessId}/invoices`, {
-          method: 'POST',
-          body: JSON.stringify({ ...payload, status: targetStatus }),
-        });
+        const res = await apiRequest<{ invoice: any; warnings?: string[] }>(
+          `/businesses/${businessId}/invoices`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ ...payload, status: targetStatus }),
+          }
+        );
         setShowBuilder(false);
         setPreview(null);
         dispatch({ type: 'PATCH', patch: { notes: '', digitallySign: false } });
+        const warnNote =
+          res.warnings && res.warnings.length > 0 ? ` Notice: ${res.warnings.join(' ')}` : '';
         setMsg({
           type: 'success',
           text:
             targetStatus === 'DRAFT'
               ? `Saved as draft (${res.invoice.invoice_number}). Issue it later with zero revision.`
-              : `Issued invoice ${res.invoice.invoice_number} and updated GST/TDS ledgers.`,
+              : `Issued invoice ${res.invoice.invoice_number} and updated GST/TDS ledgers.${warnNote}`,
         });
       }
       await loadInvoices();
@@ -519,14 +549,14 @@ export const InvoicesTab: React.FC<Props> = ({
                 {builder.editingInvoice
                   ? builder.editingInvoice.status === 'DRAFT'
                     ? `Edit Draft ${builder.editingInvoice.invoice_number}`
-                    : `Modify Invoice ${builder.editingInvoice.invoice_number} (Creates Rev ${builder.editingInvoice.revision_number + 1})`
+                    : `Internal Revision: ${builder.editingInvoice.invoice_number} (Creates Internal Rev ${builder.editingInvoice.revision_number + 1})`
                   : 'New Tax Invoice'}
               </h1>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 {builder.editingInvoice
                   ? builder.editingInvoice.status === 'DRAFT'
                     ? 'Drafts do not consume an invoice sequence number or create revisions until issued.'
-                    : 'Prior revision is archived automatically in revision history; cancelled invoices cannot be modified.'
+                    : 'Internal correction log only (not a statutory GST Credit/Debit Note). Cancelled invoices cannot be modified.'
                   : 'Configure billing duration, GST place-of-supply, line items, and save as draft or issue'}
               </p>
             </div>
@@ -829,6 +859,13 @@ export const InvoicesTab: React.FC<Props> = ({
                       </>
                     )}
                   </div>
+                  {isDateEarlierThanLatest && (
+                    <Alert variant="warning" title="Chronological Date Warning">
+                      Invoice date (<strong>{builder.invoiceDate}</strong>) is earlier than your
+                      latest issued invoice date (<strong>{latestIssuedInvoiceDate}</strong>).
+                      Verify GST chronological sequencing before issuing.
+                    </Alert>
+                  )}
                 </CardContent>
               </Card>
 

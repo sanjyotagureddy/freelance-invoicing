@@ -11,12 +11,14 @@ import { registerCatalogRoutes } from './catalogRoutes.js';
 import { registerInvoiceRoutes } from './invoiceRoutes.js';
 import { attachAuth, requireAuth, requireBusinessAccess, requireWriteRole } from './middleware.js';
 import { createPlatformRouter } from './platformRoutes.js';
+import type { WebAuthnServerConfig } from '../services/webauthnService.js';
 import { registerReportRoutes } from './reportRoutes.js';
 import { registerTaxRoutes } from './taxRoutes.js';
 
 export function createApiRouter(
   dbOrCtx: DatabaseSync | DbContext,
-  setupGuard?: SetupCodeGuard
+  setupGuard?: SetupCodeGuard,
+  webauthnConfig?: WebAuthnServerConfig
 ): express.Router {
   const ctx: DbContext = 'db' in dbOrCtx ? dbOrCtx : { db: dbOrCtx, paths: getDataPaths() };
 
@@ -34,7 +36,7 @@ export function createApiRouter(
   });
 
   // Auth, users, settings, backup/restore routes
-  router.use(createPlatformRouter(ctx, setupGuard));
+  router.use(createPlatformRouter(ctx, setupGuard, webauthnConfig));
 
   // Enforce authentication and per-tenant authorization for all business routes
   router.use('/businesses', requireAuth);

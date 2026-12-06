@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 
 export interface FieldValidationError {
   field: string;
@@ -42,8 +42,16 @@ export function notFound(message = 'Resource not found.'): AppError {
   return new AppError(message, 404, 'NOT_FOUND');
 }
 
-export function conflict(message: string, code = 'CONFLICT'): AppError {
+export function conflict(message = 'Resource conflict', code = 'CONFLICT'): AppError {
   return new AppError(message, 409, code);
+}
+
+export function tooManyRequests(
+  message = 'Too many attempts. Please wait before trying again.',
+  code = 'RATE_LIMITED',
+  details?: unknown
+): AppError {
+  return new AppError(message, 429, code, details);
 }
 
 export function internalError(
@@ -52,9 +60,25 @@ export function internalError(
   return new AppError(message, 500, 'INTERNAL_ERROR');
 }
 
+export function parsePartialSchema<T extends z.ZodRawShape>(
+  schema: z.ZodObject<T>,
+  body: unknown
+): Partial<z.output<z.ZodObject<T>>> {
+  const obj = z.looseObject({}).parse(body);
+  const pickMask: Record<string, true> = {};
+  for (const key of Object.keys(obj)) {
+    if (key in schema.shape && obj[key] !== undefined) {
+      pickMask[key] = true;
+    }
+  }
+  return schema.pick(pickMask as Parameters<typeof schema.pick>[0]).parse(obj) as Partial<
+    z.output<z.ZodObject<T>>
+  >;
+}
+
 export function formatZodIssues(err: ZodError): FieldValidationError[] {
   return err.issues.map((issue) => ({
-    field: issue.path.length > 0 ? issue.path.join('.') : '_root',
+    field: issue.path.length > 0 ? issue.path.map(String).join('.') : '_root',
     message: issue.message,
   }));
 }
@@ -185,6 +209,17 @@ export function sendRouteError(res: Response, err: unknown, _fallbackStatus = 40
   const normalized = normalizeRouteError(err);
   if (normalized.isInternal) {
     console.error('[Lekhyra API Error]', err);
+  }
+  if (
+    err instanceof AppError &&
+    err.statusCode === 429 &&
+    err.details &&
+    typeof (err.details as { retryAfterSec?: unknown }).retryAfterSec === 'number'
+  ) {
+    res.setHeader(
+      'Retry-After',
+      String(Math.max(1, Math.trunc((err.details as { retryAfterSec: number }).retryAfterSec)))
+    );
   }
   res.status(normalized.statusCode).json(normalized.body);
 }

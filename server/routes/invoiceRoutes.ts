@@ -15,10 +15,12 @@ import {
   listInvoices,
   previewInvoiceCalculation,
   recordInvoicePayment,
+  reverseInvoicePayment,
   signInvoice,
   updateOrReviseInvoice,
 } from '../services/invoiceService.js';
 import { sendRouteError } from '../utils/errors.js';
+import { buildInvoiceSealProof } from '../services/signatureService.js';
 import { requireWriteRole } from './middleware.js';
 import { parseId } from './routeHelpers.js';
 
@@ -112,6 +114,22 @@ const paymentSchema = z.object({
   notes: z.string().nullable().optional(),
 });
 
+const reversePaymentSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Reversal reason must be at least 3 characters.')
+    .max(500, 'Reversal reason cannot exceed 500 characters.'),
+});
+
+const cancelInvoiceSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Cancellation reason must be at least 3 characters.')
+    .max(500, 'Cancellation reason cannot exceed 500 characters.'),
+});
+
 export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): void {
   router.post('/businesses/:businessId/invoices/preview', (req, res) => {
     try {
@@ -191,12 +209,42 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
     }
   });
 
+  router.post(
+    '/businesses/:businessId/invoices/:invoiceId/payments/:paymentId/reverse',
+    requireWriteRole,
+    (req, res) => {
+      try {
+        const businessId = parseId(req.params.businessId);
+        const invoiceId = parseId(req.params.invoiceId);
+        const paymentId = parseId(req.params.paymentId);
+        const data = reversePaymentSchema.parse(req.body ?? {});
+        const result = reverseInvoicePayment(
+          ctx.db,
+          businessId,
+          invoiceId,
+          paymentId,
+          req.authUser!.username,
+          data.reason
+        );
+        res.json(result);
+      } catch (err: unknown) {
+        sendRouteError(res, err, 400);
+      }
+    }
+  );
+
   router.put('/businesses/:businessId/invoices/:invoiceId/cancel', (req, res) => {
     try {
       const businessId = parseId(req.params.businessId);
       const invoiceId = parseId(req.params.invoiceId);
-      const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
-      const invoice = cancelInvoice(ctx.db, businessId, invoiceId, req.authUser!.username, reason);
+      const data = cancelInvoiceSchema.parse(req.body ?? {});
+      const invoice = cancelInvoice(
+        ctx.db,
+        businessId,
+        invoiceId,
+        req.authUser!.username,
+        data.reason
+      );
       res.json({ invoice });
     } catch (err: unknown) {
       sendRouteError(res, err, 400);
@@ -209,6 +257,29 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
       const invoiceId = parseId(req.params.invoiceId);
       const signerName = typeof req.body?.signerName === 'string' ? req.body.signerName : undefined;
       res.json(signInvoice(ctx.db, businessId, invoiceId, req.authUser!.username, signerName));
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
+    }
+  });
+
+  router.get('/businesses/:businessId/invoices/:invoiceId/seal-proof', (req, res) => {
+    try {
+      const businessId = parseId(req.params.businessId);
+      const invoiceId = parseId(req.params.invoiceId);
+      const proof = buildInvoiceSealProof(ctx.db, businessId, invoiceId);
+      if (!proof) {
+        return res
+          .status(404)
+          .json({ error: 'No self-signed integrity seal found on this invoice.' });
+      }
+      const payload = JSON.parse(proof.payloadJson) as { invoiceNumber?: string };
+      const safeNum = String(payload?.invoiceNumber || `invoice-${invoiceId}`).replace(
+        /[^A-Za-z0-9-_]/g,
+        '_'
+      );
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeNum}.lekhyra-seal.json"`);
+      res.json(proof);
     } catch (err: unknown) {
       sendRouteError(res, err, 400);
     }

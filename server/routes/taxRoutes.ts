@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { findStateByCode } from '../../shared/indianStates.js';
 import { logAudit, withTransaction } from '../db/database.js';
 import type { DbContext } from '../services/backupService.js';
-import { sendRouteError } from '../utils/errors.js';
+import { parsePartialSchema, sendRouteError } from '../utils/errors.js';
 import { getBusinessOr404, parseId } from './routeHelpers.js';
 
 export function registerTaxRoutes(router: express.Router, ctx: DbContext): void {
@@ -235,7 +235,7 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
         .get(rateId, businessId) as Record<string, any> | undefined;
       if (!existing) return res.status(404).json({ error: 'GST rate not found' });
 
-      const data = gstRateSchema.partial().parse(req.body);
+      const data = parsePartialSchema(gstRateSchema, req.body);
       const taxability = data.taxability_type ?? existing.taxability_type;
       const rateBps =
         taxability !== 'TAXABLE'
@@ -511,7 +511,7 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
         .get(ruleId, businessId) as Record<string, any> | undefined;
       if (!existing) return res.status(404).json({ error: 'TDS rule not found' });
 
-      const data = tdsRuleSchema.partial().parse(req.body);
+      const data = parsePartialSchema(tdsRuleSchema, req.body);
       const updated = withTransaction(db, () => {
         db.prepare(
           `UPDATE tds_rules SET name = ?, section = ?, description = ?, rate_bps = ?,

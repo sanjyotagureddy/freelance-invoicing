@@ -2,7 +2,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { BusinessRow, ClientRow, DbRow } from '../db/rowTypes.js';
 import { calculateInvoiceFinancials, type InvoiceCalculationInput } from '../engine/calculator.js';
 import { formatInrPaise } from '../engine/money.js';
+import { buildInvoiceSealProof } from './signatureService.js';
 import { notFound } from '../utils/errors.js';
+import type { InvoiceSealProofDTO } from '../../shared/types.js';
 
 export interface InvoicePdfOptions {
   templateIdOverride?: number | null;
@@ -35,6 +37,8 @@ export interface PdfInvoiceDataPayload {
   taxDetails: Record<string, any> | undefined;
   tdsDetails: Record<string, any> | undefined;
   items: Array<Record<string, any>>;
+  payments: Array<Record<string, any>>;
+  sealProof: InvoiceSealProofDTO | null;
 }
 
 export function formatLineItemDate(iso: string | null | undefined): string | null {
@@ -133,7 +137,19 @@ export function loadInvoicePdfPayload(
     .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? AND business_id = ? ORDER BY id ASC')
     .all(invoiceId, businessId) as DbRow[];
 
-  return { invoice, taxDetails, tdsDetails, items };
+  const payments = db
+    .prepare(
+      `SELECT id, payment_date, amount_paise, payment_mode, reference_number, notes
+       FROM payments
+       WHERE invoice_id = ? AND business_id = ? AND COALESCE(is_reversed, 0) = 0
+       ORDER BY payment_date ASC, id ASC`
+    )
+    .all(invoiceId, businessId) as DbRow[];
+
+  const sealProof =
+    invoice.digitally_signed === 1 ? buildInvoiceSealProof(db, businessId, invoiceId) : null;
+
+  return { invoice, taxDetails, tdsDetails, items, payments, sealProof };
 }
 
 export function buildPreviewInvoicePdfPayload(
@@ -237,5 +253,5 @@ export function buildPreviewInvoicePdfPayload(
     line_total_paise: item.lineTotalPaise,
   }));
 
-  return { invoice, taxDetails, tdsDetails, items };
+  return { invoice, taxDetails, tdsDetails, items, payments: [], sealProof: null };
 }

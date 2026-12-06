@@ -8,7 +8,9 @@ import {
   Database,
   DownloadSimple,
   FolderOpen,
+  Key,
   ShieldCheck,
+  UploadSimple,
   Warning,
 } from '@phosphor-icons/react';
 import type {
@@ -18,16 +20,20 @@ import type {
   BackupVerificationDTO,
   DataPathsDTO,
   MonthlyArchiveResultDTO,
+  RecoveryKeyExportDTO,
+  RestoreBackupResultDTO,
   UserDTO,
 } from '../../shared/types';
-import { apiRequest, downloadAuthenticatedFile } from '../api';
+import { apiRequest, downloadAuthenticatedFile, getAuthToken } from '../api';
+import { openBackupLocation } from '../lib/backupFs';
 import { useToast } from '../lib/toast';
 import { fmtBytes } from '../utils/format';
 import { Alert } from '../components/ui/alert';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
-import { Input, Label, Select, Switch } from '../components/ui/input';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../components/ui/dialog';
+import { Input, Label, Select, Switch, Textarea } from '../components/ui/input';
 import {
   PaginationBar,
   SortableTableHead,
@@ -39,7 +45,7 @@ import {
   TableHeader,
   TableRow,
 } from '../components/ui/table';
-import { BackupDialogs, type ManualPathPromptState } from '../components/BackupDialogs';
+import { BackupDialogs, type FsPickerPromptState } from '../components/BackupDialogs';
 
 interface Props {
   currentUser: UserDTO;
@@ -82,7 +88,22 @@ export const BackupPage: React.FC<Props> = ({
   const [paths, setPaths] = useState<DataPathsDTO | null>(null);
   const [integrity, setIntegrity] = useState<{ ok: boolean; details: string[] } | null>(null);
   const [keyProtected, setKeyProtected] = useState<boolean>(false);
+  const [activeKid, setActiveKid] = useState<string | null>(null);
   const [rotatingKey, setRotatingKey] = useState(false);
+  const [restoreDecryptionWarning, setRestoreDecryptionWarning] = useState<string | null>(null);
+
+  // Portable Recovery Key modals (S3)
+  const [exportRecoveryOpen, setExportRecoveryOpen] = useState(false);
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [exportPassphraseConfirm, setExportPassphraseConfirm] = useState('');
+  const [exportingRecovery, setExportingRecovery] = useState(false);
+
+  const [importRecoveryOpen, setImportRecoveryOpen] = useState(false);
+  const [importMode, setImportMode] = useState<'bundle' | 'code'>('bundle');
+  const [importBundleJson, setImportBundleJson] = useState('');
+  const [importPassphrase, setImportPassphrase] = useState('');
+  const [importRecoveryCode, setImportRecoveryCode] = useState('');
+  const [importingRecovery, setImportingRecovery] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [askFolderOpen, setAskFolderOpen] = useState(false);
@@ -91,8 +112,8 @@ export const BackupPage: React.FC<Props> = ({
   const [verifying, setVerifying] = useState(false);
   const [restoreCandidate, setRestoreCandidate] = useState<BackupVerificationDTO | null>(null);
 
-  // Browser fallback modal (when window.desktopApp native dialog isn't present)
-  const [manualPathPrompt, setManualPathPrompt] = useState<ManualPathPromptState | null>(null);
+  // Interactive folder/file picker modal (when window.desktopApp native dialog isn't present)
+  const [fsPickerPrompt, setFsPickerPrompt] = useState<FsPickerPromptState | null>(null);
 
   // Monthly archiving & filtering state
   const currentMonthKey = new Date().toISOString().slice(0, 7);
@@ -112,12 +133,14 @@ export const BackupPage: React.FC<Props> = ({
         paths: DataPathsDTO;
         integrity: { ok: boolean; details: string[] };
         keyProtected?: boolean;
+        activeKid?: string | null;
       }>('/backups');
       setBackups(res.backups);
       setStatus(res.status);
       setPaths(res.paths);
       setIntegrity(res.integrity);
       setKeyProtected(Boolean(res.keyProtected));
+      setActiveKid(res.activeKid ?? null);
     } catch (err: any) {
       const msg = err?.message || 'Unable to load backup information';
       setLoadError(msg);
@@ -126,8 +149,10 @@ export const BackupPage: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    void load();
-  }, []);
+    if (isAdmin) {
+      void load();
+    }
+  }, [isAdmin]);
 
   const runBackupNow = async (targetDir?: string) => {
     setBusy(true);
@@ -181,11 +206,11 @@ export const BackupPage: React.FC<Props> = ({
   const handleChoosePersistentDir = async (andBackupImmediately = false) => {
     try {
       if (!window.desktopApp) {
-        setManualPathPrompt({
-          mode: andBackupImmediately ? 'persistent_and_backup' : 'persistent',
-          title: 'Set Auto-Backup Folder Path',
-          label: 'Enter full local folder path (e.g. C:\\Users\\...\\OneDrive\\LekhyraBackups)',
-          value: settings.backupDirectory,
+        setFsPickerPrompt({
+          action: andBackupImmediately ? 'persistent_and_backup' : 'persistent',
+          mode: 'directory',
+          title: 'Choose Backup Folder (OneDrive / Local / Drive)',
+          initialPath: settings.backupDirectory,
         });
         return;
       }
@@ -216,11 +241,11 @@ export const BackupPage: React.FC<Props> = ({
   const handleSaveToCustomFolder = async () => {
     try {
       if (!window.desktopApp) {
-        setManualPathPrompt({
-          mode: 'custom_snapshot',
-          title: 'Save One-Time Backup Snapshot',
-          label: 'Enter full destination folder path',
-          value: settings.backupDirectory,
+        setFsPickerPrompt({
+          action: 'custom_snapshot',
+          mode: 'directory',
+          title: 'Save One-Time Backup Snapshot to Folder',
+          initialPath: settings.backupDirectory,
         });
         return;
       }
@@ -255,7 +280,7 @@ export const BackupPage: React.FC<Props> = ({
   const handleCheckIntegrity = async () => {
     try {
       const res = await apiRequest<{ integrity: { ok: boolean; details: string[] } }>(
-        '/backups/integrity'
+        '/backups/integrity?refresh=1'
       );
       setIntegrity(res.integrity);
       notify({
@@ -273,11 +298,11 @@ export const BackupPage: React.FC<Props> = ({
     let targetPath = filePath;
     if (!targetPath) {
       if (!window.desktopApp) {
-        setManualPathPrompt({
-          mode: 'restore_file',
-          title: 'Verify Backup File',
-          label: 'Enter full path to backup .db file',
-          value: '',
+        setFsPickerPrompt({
+          action: 'restore_file',
+          mode: 'file',
+          title: 'Select Backup File to Verify & Restore',
+          initialPath: settings.backupDirectory,
         });
         return;
       }
@@ -304,18 +329,32 @@ export const BackupPage: React.FC<Props> = ({
     if (!restoreCandidate || !restoreCandidate.valid) return;
     setBusy(true);
     try {
-      const res = await apiRequest<{ restoredFrom: string }>('/backups/restore', {
+      const res = await apiRequest<RestoreBackupResultDTO>('/backups/restore', {
         method: 'POST',
         body: JSON.stringify({ filePath: restoreCandidate.filePath }),
       });
       setRestoreCandidate(null);
-      notify({
-        type: 'success',
-        title: 'Database Restored Successfully',
-        description: res.restoredFrom,
-      });
+      if (res.warning) {
+        setRestoreDecryptionWarning(res.warning);
+        notify({
+          type: 'error',
+          title: 'Restored With Decryption Warning',
+          description: res.warning,
+        });
+      } else {
+        setRestoreDecryptionWarning(null);
+        notify({
+          type: 'success',
+          title: 'Database Restored Successfully',
+          description: res.sessionsInvalidated
+            ? `${res.restoredFrom} — sessions reset; please sign in again if prompted.`
+            : `${res.restoredFrom} (encrypted records verified)`,
+        });
+      }
       await onDataRestored();
-      await load();
+      if (!res.sessionsInvalidated) {
+        await load();
+      }
     } catch (err: any) {
       notify({ type: 'error', title: 'Restore Failed', description: err.message });
     } finally {
@@ -326,9 +365,12 @@ export const BackupPage: React.FC<Props> = ({
   const handleExportDb = async () => {
     try {
       if (window.desktopApp) {
-        const dest = await window.desktopApp.saveDatabaseDialog();
-        if (!dest) return;
-        const saved = await window.desktopApp.exportDatabaseToPath(dest, currentUser.username);
+        const token = getAuthToken();
+        if (!token) {
+          throw new Error('Your session expired. Sign in again before exporting.');
+        }
+        const saved = await window.desktopApp.exportDatabase(token);
+        if (!saved) return;
         notify({ type: 'success', title: 'SQLite Snapshot Exported', description: saved });
       } else {
         await downloadAuthenticatedFile(
@@ -345,20 +387,116 @@ export const BackupPage: React.FC<Props> = ({
   const handleRotateMasterKey = async () => {
     setRotatingKey(true);
     try {
-      const res = await apiRequest<{ ok: boolean; rotatedAccounts: number }>(
-        '/backups/rotate-key',
-        { method: 'POST' }
-      );
+      const res = await apiRequest<{
+        ok: boolean;
+        rotatedAccounts: number;
+        rotatedSigningKeys?: number;
+        activeKid?: string;
+      }>('/backups/rotate-key', { method: 'POST' });
       notify({
         type: 'success',
-        title: 'Master Key Rotated',
-        description: `Re-encrypted ${res.rotatedAccounts} bank account record(s) with a fresh 256-bit key.`,
+        title: 'Master Key Rotated Safely',
+        description: `Re-encrypted ${res.rotatedAccounts} bank account(s)${res.activeKid ? ` under Key ${res.activeKid}` : ''}. Export an updated Recovery Key for off-PC storage.`,
       });
       await load();
     } catch (err: any) {
       notify({ type: 'error', title: 'Key Rotation Failed', description: err.message });
     } finally {
       setRotatingKey(false);
+    }
+  };
+
+  const handleExportRecoveryKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (exportPassphrase.trim().length < 10) {
+      notify({
+        type: 'error',
+        title: 'Passphrase Too Short',
+        description: 'Enter at least 10 characters to wrap your encryption keyring.',
+      });
+      return;
+    }
+    if (exportPassphrase !== exportPassphraseConfirm) {
+      notify({
+        type: 'error',
+        title: 'Passphrase Mismatch',
+        description: 'Both recovery passphrase fields must match.',
+      });
+      return;
+    }
+    setExportingRecovery(true);
+    try {
+      const res = await apiRequest<RecoveryKeyExportDTO>('/backups/recovery-key/export', {
+        method: 'POST',
+        body: JSON.stringify({ passphrase: exportPassphrase }),
+      });
+      const blob = new Blob([res.recoveryBundleJson], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      notify({
+        type: 'success',
+        title: 'Portable Recovery Key Exported',
+        description: `${res.fileName} wraps ${res.keyCount} key(s) (active ID ${res.activeKid}). Store it safely with your passphrase.`,
+      });
+      setExportRecoveryOpen(false);
+      setExportPassphrase('');
+      setExportPassphraseConfirm('');
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Export Failed', description: err.message });
+    } finally {
+      setExportingRecovery(false);
+    }
+  };
+
+  const handleImportRecoveryKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setImportingRecovery(true);
+    try {
+      const payload =
+        importMode === 'bundle'
+          ? { bundleJson: importBundleJson, passphrase: importPassphrase }
+          : { recoveryCode: importRecoveryCode };
+      const res = await apiRequest<{
+        ok: boolean;
+        activeKid: string;
+        importedCount: number;
+        decryptionCheck: { ok: boolean; warnings: string[] };
+      }>('/backups/recovery-key/import', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (res.decryptionCheck.ok) {
+        setRestoreDecryptionWarning(null);
+        notify({
+          type: 'success',
+          title: 'Recovery Key Imported & Verified',
+          description: `Loaded ${res.importedCount} key(s) (active ${res.activeKid}). Encrypted bank and signing records unlocked cleanly.`,
+        });
+      } else {
+        setRestoreDecryptionWarning(res.decryptionCheck.warnings.join(' '));
+        notify({
+          type: 'error',
+          title: 'Key Imported, Records Still Locked',
+          description: res.decryptionCheck.warnings.join(' '),
+        });
+      }
+      setImportRecoveryOpen(false);
+      setImportBundleJson('');
+      setImportPassphrase('');
+      setImportRecoveryCode('');
+      await onDataRestored();
+      await load();
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Recovery Import Failed', description: err.message });
+    } finally {
+      setImportingRecovery(false);
     }
   };
 
@@ -400,14 +538,7 @@ export const BackupPage: React.FC<Props> = ({
   };
 
   const openInExplorer = async (p: string) => {
-    if (window.desktopApp) {
-      const errMsg = await window.desktopApp.openPath(p);
-      if (errMsg) {
-        notify({ type: 'error', title: 'Unable to Open Folder', description: errMsg });
-      }
-    } else {
-      notify({ type: 'info', title: 'Local Path', description: p });
-    }
+    await openBackupLocation(p, notify);
   };
 
   const lastBackup = status?.lastBackup ?? null;
@@ -500,6 +631,20 @@ export const BackupPage: React.FC<Props> = ({
       {loadError && (
         <Alert variant="danger" title="Failed to Load Backup Status" onRetry={() => void load()}>
           {loadError}
+        </Alert>
+      )}
+
+      {restoreDecryptionWarning && (
+        <Alert variant="danger" title="Encrypted Records Could Not Be Decrypted">
+          <div className="space-y-2">
+            <p>{restoreDecryptionWarning}</p>
+            {isAdmin && (
+              <Button size="sm" variant="outline" onClick={() => setImportRecoveryOpen(true)}>
+                <Key className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Import Portable Recovery Key...</span>
+              </Button>
+            )}
+          </div>
         </Alert>
       )}
 
@@ -661,26 +806,28 @@ export const BackupPage: React.FC<Props> = ({
         <div className="flex items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 gap-4">
           <div>
             <div className="text-xs font-semibold text-[var(--text-primary)]">
-              Include Encrypted Bank Master Key (
-              <code className="font-mono">Lekhyra-Keys/master.key.bak</code>)
+              Save Per-Backup Local Key Snapshot (
+              <code className="font-mono">Lekhyra-Keys/&lt;backup&gt;.key.json</code>)
             </div>
             <div className="text-xs text-[var(--text-secondary)] mt-0.5">
-              Required if restoring backups onto another computer so saved bank accounts decrypt
-              cleanly.
+              Pairs each backup snapshot with its own key file so rotating keys never overwrites
+              older backups&apos; keys. Sealed to this Windows account via DPAPI; export a portable
+              Recovery Key below for moving to another PC.
             </div>
           </div>
           <Switch
-            aria-label="Include Encrypted Bank Master Key in Backups"
+            aria-label="Save Per-Backup Local Key Snapshot"
             disabled={!isAdmin}
             checked={settings.includeKeyInBackup}
             onCheckedChange={(checked) => void handleToggleIncludeKey(checked)}
           />
         </div>
         {settings.includeKeyInBackup && (
-          <Alert variant="warning" title="Key Backup Enabled">
-            An unwrapped copy of <code className="font-mono">master.key.bak</code> is written beside
-            your backups so another PC can decrypt bank accounts. Keep your backup folder inside an
-            encrypted or access-controlled location.
+          <Alert variant="info" title="Per-Backup Key History Enabled">
+            Each snapshot writes its own <code className="font-mono">.key.json</code> entry sealed
+            with OS Keychain (<code className="font-mono">DPAPI</code>) when available. Because OS
+            Keychain seals are tied to this Windows user on this PC, also export a
+            passphrase-wrapped Recovery Key below before hardware replacement.
           </Alert>
         )}
       </Card>
@@ -701,6 +848,7 @@ export const BackupPage: React.FC<Props> = ({
               <Badge variant={keyProtected ? 'success' : 'amber'}>
                 {keyProtected ? 'OS Keychain Sealed' : 'Raw Key File'}
               </Badge>
+              {activeKid && <Badge variant="neutral">Key {activeKid}</Badge>}
               <Badge variant={integrity?.ok ? 'success' : 'danger'}>
                 {integrity?.ok ? 'PRAGMA integrity_check = OK' : 'Integrity Issue'}
               </Badge>
@@ -766,7 +914,7 @@ export const BackupPage: React.FC<Props> = ({
                     <span>{verifying ? 'Verifying...' : 'Verify & Restore from File...'}</span>
                   </Button>
                 </div>
-                <div className="pt-3 mt-3 border-t border-[var(--border-default)]">
+                <div className="pt-3 mt-3 border-t border-[var(--border-default)] flex flex-wrap gap-2">
                   <Button
                     size="sm"
                     variant="outline"
@@ -774,7 +922,15 @@ export const BackupPage: React.FC<Props> = ({
                     onClick={() => void handleRotateMasterKey()}
                   >
                     <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                    <span>{rotatingKey ? 'Rotating Key...' : 'Rotate Bank Master Key'}</span>
+                    <span>{rotatingKey ? 'Rotating Key...' : 'Rotate Master Key'}</span>
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setExportRecoveryOpen(true)}>
+                    <Key className="h-4 w-4" aria-hidden="true" />
+                    <span>Export Recovery Key...</span>
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setImportRecoveryOpen(true)}>
+                    <UploadSimple className="h-4 w-4" aria-hidden="true" />
+                    <span>Import Recovery Key...</span>
                   </Button>
                 </div>
               </div>
@@ -1055,19 +1211,180 @@ export const BackupPage: React.FC<Props> = ({
         onAskFolderChange={setAskFolderOpen}
         onKeepDefaultAndBackup={handleKeepDefaultAndBackup}
         onChoosePersistentDir={() => handleChoosePersistentDir(true)}
-        manualPathPrompt={manualPathPrompt}
-        onManualPathPromptChange={setManualPathPrompt}
-        onSubmitManualPath={async (mode, val) => {
+        fsPickerPrompt={fsPickerPrompt}
+        onFsPickerPromptChange={setFsPickerPrompt}
+        onSubmitFsPicker={async (action, chosenPath) => {
           try {
-            if (mode === 'persistent') await applyPersistentDir(val, false);
-            else if (mode === 'persistent_and_backup') await applyPersistentDir(val, true);
-            else if (mode === 'custom_snapshot') await runBackupNow(val);
-            else if (mode === 'restore_file') await startRestoreFlow(val);
+            if (action === 'persistent') await applyPersistentDir(chosenPath, false);
+            else if (action === 'persistent_and_backup') await applyPersistentDir(chosenPath, true);
+            else if (action === 'custom_snapshot') await runBackupNow(chosenPath);
+            else if (action === 'restore_file') await startRestoreFlow(chosenPath);
           } catch (err: any) {
             notify({ type: 'error', title: 'Operation Failed', description: err.message });
           }
         }}
       />
+
+      {/* Export Portable Recovery Key Dialog */}
+      <Dialog
+        open={exportRecoveryOpen}
+        onOpenChange={(open) => {
+          setExportRecoveryOpen(open);
+          if (!open) {
+            setExportPassphrase('');
+            setExportPassphraseConfirm('');
+          }
+        }}
+        labelledBy="export-recovery-title"
+        maxWidthClassName="max-w-md"
+      >
+        <DialogHeader
+          titleId="export-recovery-title"
+          title="Export Portable Recovery Key"
+          subtitle="Wraps your full encryption keyring using scrypt + AES-256-GCM for cross-PC recovery"
+          onClose={() => setExportRecoveryOpen(false)}
+        />
+        <form onSubmit={handleExportRecoveryKey}>
+          <DialogBody className="space-y-3 text-xs">
+            <Alert variant="info" title="Why Export a Recovery Key?">
+              Your local <code className="font-mono">master.key</code> is tied to this Windows user
+              account. Keep this passphrase-protected{' '}
+              <code className="font-mono">.lekhyra-key</code> file offline or in your password
+              manager so you can decrypt restored backups on a new PC.
+            </Alert>
+            <div>
+              <Label htmlFor="rec-pass">Recovery Passphrase (min 10 chars) *</Label>
+              <Input
+                id="rec-pass"
+                type="password"
+                minLength={10}
+                value={exportPassphrase}
+                onChange={(e) => setExportPassphrase(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="rec-pass-confirm">Confirm Recovery Passphrase *</Label>
+              <Input
+                id="rec-pass-confirm"
+                type="password"
+                minLength={10}
+                value={exportPassphraseConfirm}
+                onChange={(e) => setExportPassphraseConfirm(e.target.value)}
+                required
+              />
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setExportRecoveryOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={exportingRecovery}>
+              <DownloadSimple className="h-4 w-4" aria-hidden="true" />
+              <span>{exportingRecovery ? 'Encrypting...' : 'Download .lekhyra-key'}</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      {/* Import Portable Recovery Key Dialog */}
+      <Dialog
+        open={importRecoveryOpen}
+        onOpenChange={setImportRecoveryOpen}
+        labelledBy="import-recovery-title"
+        maxWidthClassName="max-w-lg"
+      >
+        <DialogHeader
+          titleId="import-recovery-title"
+          title="Import Recovery Key"
+          subtitle="Restore encryption keys on a new PC or unlock older backups"
+          onClose={() => setImportRecoveryOpen(false)}
+        />
+        <form onSubmit={handleImportRecoveryKey}>
+          <DialogBody className="space-y-3 text-xs">
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={importMode === 'bundle' ? 'primary' : 'outline'}
+                onClick={() => setImportMode('bundle')}
+              >
+                .lekhyra-key File + Passphrase
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={importMode === 'code' ? 'primary' : 'outline'}
+                onClick={() => setImportMode('code')}
+              >
+                Printable Recovery Code
+              </Button>
+            </div>
+
+            {importMode === 'bundle' ? (
+              <>
+                <div>
+                  <Label htmlFor="imp-bundle-file">Select .lekhyra-key File</Label>
+                  <Input
+                    id="imp-bundle-file"
+                    type="file"
+                    accept=".lekhyra-key,.json,application/json"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void file.text().then((txt) => setImportBundleJson(txt));
+                    }}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="imp-bundle-json">Or Paste Recovery File JSON *</Label>
+                  <Textarea
+                    id="imp-bundle-json"
+                    rows={4}
+                    className="font-mono text-xs"
+                    placeholder='{"format":"lekhyra-recovery-key", ...}'
+                    value={importBundleJson}
+                    onChange={(e) => setImportBundleJson(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="imp-pass">Recovery Passphrase *</Label>
+                  <Input
+                    id="imp-pass"
+                    type="password"
+                    value={importPassphrase}
+                    onChange={(e) => setImportPassphrase(e.target.value)}
+                    required
+                  />
+                </div>
+              </>
+            ) : (
+              <div>
+                <Label htmlFor="imp-code">Printable Recovery Code (LEK1-...) *</Label>
+                <Textarea
+                  id="imp-code"
+                  rows={3}
+                  className="font-mono text-xs uppercase"
+                  placeholder="LEK1-XXXXXXXXXXXX-...."
+                  value={importRecoveryCode}
+                  onChange={(e) => setImportRecoveryCode(e.target.value)}
+                  required
+                />
+              </div>
+            )}
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setImportRecoveryOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={importingRecovery}>
+              <Key className="h-4 w-4" aria-hidden="true" />
+              <span>{importingRecovery ? 'Importing...' : 'Unlock & Merge Keys'}</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
     </div>
   );
 };

@@ -63,6 +63,11 @@ Lekhyra uses Node.js 22+'s built-in `node:sqlite` (`DatabaseSync`) so Windows de
 - **Published SHA-256 Checksums:** `scripts/build-release.mjs` / `pnpm run release:checksums` generates `release/SHA256SUMS.txt` alongside release assets (`Get-FileHash <artifact> -Algorithm SHA256` on Windows).
 - **Reproducible Build Notes:** Builds pin `engines.node >= 22`, exact `electron` version in `package.json`, and `pnpm install --frozen-lockfile`. Run `pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run test:ui && pnpm run build` prior to packaging.
 
+## Invoice Numbering & Financial Year Sequencing
+
+- **GST Rule 46(b) Validation:** Issued invoice numbers (including configured `<prefix>-<FY>-<seq>` patterns and manual numbers) are validated server- and client-side to remain within 16 characters using only `A–Z`, `0–9`, `-`, and `/`.
+- **Monotonic Counter Across Financial Years:** `next_invoice_seq` advances continuously across financial years by design (`<PREFIX>-<FY>-<SEQ>`) rather than auto-resetting on April 1, while skipping any colliding invoice number. Administrators who prefer restarting from `0001` at the start of a new financial year can reset `Next Invoice Seq` in **My Businesses -> Edit Business**.
+
 ## Keyboard Shortcuts
 
 - `Ctrl+K` / `Cmd+K` or `/` (outside text inputs): jump to Invoices and focus the search bar

@@ -58,6 +58,8 @@ export interface BusinessRow {
   seq_padding: number;
   is_default: number;
   is_active: number;
+  deleted_at: string | null;
+  deleted_by: string | null;
   signatory_name: string | null;
   signature_image_data: string | null;
   signing_public_key_pem: string | null;
@@ -143,6 +145,7 @@ export interface InvoiceRow {
   digitally_signed: number;
   signed_at: string | null;
   signed_by: string | null;
+  signed_by_user: string | null;
   signature_digest: string | null;
   signature_value: string | null;
   signer_fingerprint: string | null;
@@ -250,6 +253,10 @@ export interface PaymentRow {
   payment_mode: PaymentMode;
   reference_number: string | null;
   notes: string | null;
+  is_reversed: number;
+  reversed_at: string | null;
+  reversed_by: string | null;
+  reversal_reason: string | null;
   created_at: string;
 }
 

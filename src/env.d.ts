@@ -8,8 +8,7 @@ export interface DesktopAppBridge {
   canSelfUpdate?: boolean;
   chooseDirectory: (title?: string) => Promise<string | null>;
   chooseBackupFile: () => Promise<string | null>;
-  saveDatabaseDialog: (defaultName?: string) => Promise<string | null>;
-  exportDatabaseToPath: (destPath: string, actorUsername: string) => Promise<string>;
+  exportDatabase: (authToken: string, defaultName?: string) => Promise<string | null>;
   openPath: (targetPath: string) => Promise<string>;
   getUpdateState?: () => Promise<NativeUpdaterStateDTO>;
   checkForUpdates?: () => Promise<NativeUpdaterStateDTO>;

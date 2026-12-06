@@ -37,7 +37,9 @@ export function parseId(raw: string | string[]): number {
 }
 
 export function getBusinessOr404(db: DatabaseSync, businessId: number, res: Response): boolean {
-  const biz = db.prepare('SELECT id FROM businesses WHERE id = ?').get(businessId);
+  const biz = db
+    .prepare('SELECT id FROM businesses WHERE id = ? AND deleted_at IS NULL')
+    .get(businessId);
   if (!biz) {
     res.status(404).json({ error: `Business ${businessId} not found` });
     return false;

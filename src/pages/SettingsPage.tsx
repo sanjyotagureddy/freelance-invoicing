@@ -2,7 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import { browserSupportsWebAuthn, platformAuthenticatorIsAvailable } from '@simplewebauthn/browser';
 import { Clock, Fingerprint, HardDrive, Info, Users } from '@phosphor-icons/react';
 import type { LegalDocId } from '../../shared/legal';
-import type { AppSettingsDTO, UserDTO } from '../../shared/types';
+import type { AppSettingsDTO, AuditChainStatusDTO, UserDTO } from '../../shared/types';
 import { apiRequest } from '../api';
 import { LegalModal } from '../components/LegalModal';
 import { Alert } from '../components/ui/alert';
@@ -38,6 +38,7 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState(15);
   const [auditSearch, setAuditSearch] = useState('');
+  const [auditChainStatus, setAuditChainStatus] = useState<AuditChainStatusDTO | null>(null);
   const [adminLoadError, setAdminLoadError] = useState<string | null>(null);
 
   const buildAuditQuery = (page: number, pageSize: number, search: string) => {
@@ -61,10 +62,12 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
         total: number;
         page: number;
         pageSize: number;
+        chainStatus?: AuditChainStatusDTO;
       }>(buildAuditQuery(nextPage, nextPageSize, nextSearch));
       setAuditLogs(res.logs);
       setAuditTotal(res.total);
       setAuditPage(res.page);
+      setAuditChainStatus(res.chainStatus ?? null);
     } catch (err: any) {
       notify({
         type: 'error',
@@ -79,9 +82,12 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
     setAdminLoadError(null);
     const [uRes, aRes] = await Promise.allSettled([
       apiRequest<{ users: UserDTO[] }>('/users'),
-      apiRequest<{ logs: AuditRow[]; total: number; page: number }>(
-        buildAuditQuery(auditPage, auditPageSize, auditSearch)
-      ),
+      apiRequest<{
+        logs: AuditRow[];
+        total: number;
+        page: number;
+        chainStatus?: AuditChainStatusDTO;
+      }>(buildAuditQuery(auditPage, auditPageSize, auditSearch)),
     ]);
     const failures: string[] = [];
     if (uRes.status === 'fulfilled') {
@@ -93,6 +99,7 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
       setAuditLogs(aRes.value.logs);
       setAuditTotal(aRes.value.total);
       setAuditPage(aRes.value.page);
+      setAuditChainStatus(aRes.value.chainStatus ?? null);
     } else {
       failures.push(`Audit Logs (${aRes.reason?.message || 'failed'})`);
     }
@@ -237,6 +244,7 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
             page={auditPage}
             pageSize={auditPageSize}
             search={auditSearch}
+            chainStatus={auditChainStatus}
             onSearchChange={(nextQ) => {
               setAuditSearch(nextQ);
               void loadAuditLogs(1, auditPageSize, nextQ);

@@ -45,8 +45,9 @@ export interface InvoicePaymentJoinedRow extends PaymentRow {
 }
 
 export function assertBusinessExists(db: DatabaseSync, businessId: number): void {
-  const row = db.prepare('SELECT id FROM businesses WHERE id = ?').get(businessId) as
-    IdRow | undefined;
+  const row = db
+    .prepare('SELECT id FROM businesses WHERE id = ? AND deleted_at IS NULL')
+    .get(businessId) as IdRow | undefined;
   if (!row) {
     throw notFound(`Business ${businessId} not found`);
   }
@@ -220,6 +221,49 @@ export function resolveInvoiceParties(
   return { client, bankAccountId, templateId };
 }
 
+const GST_RULE_46_REGEX = /^[A-Za-z0-9-/]+$/;
+
+export function validateGstRule46InvoiceNumber(rawNumber: string, field = 'invoiceNumber'): string {
+  const trimmed = rawNumber.trim();
+  if (!trimmed || trimmed.length > 16 || !GST_RULE_46_REGEX.test(trimmed)) {
+    throw badRequest(
+      `Invoice number "${trimmed}" violates GST Rule 46(b): max 16 characters, letters, digits, hyphen (-), and slash (/) only.`,
+      'VALIDATION_ERROR',
+      [
+        {
+          field,
+          message:
+            'GST Rule 46(b): must be 1–16 characters using only A–Z, 0–9, hyphen (-), or slash (/).',
+        },
+      ]
+    );
+  }
+  return trimmed;
+}
+
+export function getLatestIssuedInvoiceDate(
+  db: DatabaseSync,
+  businessId: number,
+  excludeInvoiceId?: number
+): string | null {
+  const row = excludeInvoiceId
+    ? (db
+        .prepare(
+          `SELECT MAX(invoice_date) AS max_date
+           FROM invoices
+           WHERE business_id = ? AND id != ? AND status NOT IN ('DRAFT', 'CANCELLED')`
+        )
+        .get(businessId, excludeInvoiceId) as { max_date: string | null } | undefined)
+    : (db
+        .prepare(
+          `SELECT MAX(invoice_date) AS max_date
+           FROM invoices
+           WHERE business_id = ? AND status NOT IN ('DRAFT', 'CANCELLED')`
+        )
+        .get(businessId) as { max_date: string | null } | undefined);
+  return row?.max_date ?? null;
+}
+
 export function allocateInvoiceNumber(
   db: DatabaseSync,
   businessId: number,
@@ -232,10 +276,11 @@ export function allocateInvoiceNumber(
   );
   const trimmedManual = manualNumber?.trim();
   if (trimmedManual) {
-    if (existsStmt.get(businessId, trimmedManual)) {
-      throw conflict(`Invoice number "${trimmedManual}" already exists for this business.`);
+    const validated = isDraft ? trimmedManual : validateGstRule46InvoiceNumber(trimmedManual);
+    if (existsStmt.get(businessId, validated)) {
+      throw conflict(`Invoice number "${validated}" already exists for this business.`);
     }
-    return trimmedManual;
+    return validated;
   }
 
   if (isDraft) {
@@ -265,6 +310,7 @@ export function allocateInvoiceNumber(
     seqNum += 1;
     invoiceNumber = `${prefix}-${financialYear}-${String(seqNum).padStart(pad, '0')}`;
   }
+  validateGstRule46InvoiceNumber(invoiceNumber, 'invoiceNumber');
   db.prepare('UPDATE businesses SET next_invoice_seq = ? WHERE id = ?').run(seqNum + 1, businessId);
   return invoiceNumber;
 }

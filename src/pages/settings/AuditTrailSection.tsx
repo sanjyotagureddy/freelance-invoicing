@@ -1,5 +1,6 @@
 import React from 'react';
 import { ArrowsClockwise, Clock, MagnifyingGlass } from '@phosphor-icons/react';
+import type { AuditChainStatusDTO } from '../../../shared/types';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import {
@@ -38,6 +39,7 @@ interface AuditTrailSectionProps {
   page: number;
   pageSize: number;
   search: string;
+  chainStatus: AuditChainStatusDTO | null;
   onSearchChange: (nextSearch: string) => void;
   onPageChange: (nextPage: number) => void;
   onPageSizeChange: (nextSize: number) => void;
@@ -50,6 +52,7 @@ export const AuditTrailSection: React.FC<AuditTrailSectionProps> = ({
   page,
   pageSize,
   search,
+  chainStatus,
   onSearchChange,
   onPageChange,
   onPageSizeChange,
@@ -59,16 +62,23 @@ export const AuditTrailSection: React.FC<AuditTrailSectionProps> = ({
     <Card>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 pb-3">
         <div>
-          <CardTitle className="flex items-center gap-2">
+          <CardTitle className="flex flex-wrap items-center gap-2">
             <Clock
               className="h-4 w-4 text-[var(--accent-primary)]"
               weight="duotone"
               aria-hidden="true"
             />
             <span>System &amp; Tax Audit Trail ({total})</span>
+            {chainStatus && (
+              <Badge variant={chainStatus.valid ? 'success' : 'danger'}>
+                {chainStatus.valid
+                  ? `Hash Chain Verified (${chainStatus.checkedEntries})`
+                  : `Hash Chain Mismatch (#${chainStatus.brokenAtId ?? '?'})`}
+              </Badge>
+            )}
           </CardTitle>
           <CardDescription>
-            Immutable log of authentication, backups, bank reveals, and overrides
+            Append-only hash-chained log of authentication, backups, bank reveals, and overrides
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">

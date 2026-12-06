@@ -25,6 +25,7 @@ extraResources:
       - README.md
       - CHANGELOG.md
 asar: true
+afterPack: scripts/electron-after-pack.mjs
 compression: normal
 electronLanguages:
   - en-US

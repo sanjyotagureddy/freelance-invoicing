@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { DotsThreeVertical, FileText, MagnifyingGlass, Plus } from '@phosphor-icons/react';
 import type { BankAccountPublic } from '../../shared/types';
 import { openAuthenticatedPdf } from '../api';
-import { formatInr } from '../utils/format';
+import { formatInr, parseRupeesToPaise } from '../utils/format';
+import { Alert } from './ui/alert';
 import { Badge, type BadgeVariant } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
@@ -538,7 +539,15 @@ export const InvoiceListSection: React.FC<Props> = ({
           onClose={onClosePaymentModal}
         />
         <form onSubmit={onSubmitPayment}>
-          <DialogBody>
+          <DialogBody className="space-y-3">
+            {payInvoice && (
+              <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3 py-2 flex items-center justify-between text-xs">
+                <span className="text-[var(--text-secondary)]">Remaining Payable Balance</span>
+                <span className="font-semibold tabular-nums text-[var(--text-primary)]">
+                  {formatInr(Math.max(0, payInvoice.remaining_balance_paise))}
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <Label htmlFor="pay-amount">Cash Amount Received (INR)</Label>
@@ -560,6 +569,14 @@ export const InvoiceListSection: React.FC<Props> = ({
                 />
               </div>
             </div>
+            {payInvoice &&
+              parseRupeesToPaise(payAmount) > Math.max(0, payInvoice.remaining_balance_paise) && (
+                <Alert variant="danger" title="Overpayment Not Permitted">
+                  Entered amount exceeds the remaining payable balance of{' '}
+                  <strong>{formatInr(Math.max(0, payInvoice.remaining_balance_paise))}</strong>.
+                  Reduce the payment amount or check prior receipts.
+                </Alert>
+              )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <Label htmlFor="pay-bank">Receiving Bank Account</Label>
@@ -606,7 +623,14 @@ export const InvoiceListSection: React.FC<Props> = ({
             <Button variant="outline" onClick={onClosePaymentModal}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary">
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={Boolean(
+                payInvoice &&
+                parseRupeesToPaise(payAmount) > Math.max(0, payInvoice.remaining_balance_paise)
+              )}
+            >
               Allocate Payment
             </Button>
           </DialogFooter>

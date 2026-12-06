@@ -17,6 +17,7 @@ import {
 } from './api';
 import { AppSidebar, type TabId } from './components/AppSidebar';
 import { BankingTab } from './components/BankingTab';
+import { DirectoryPickerDialog } from './components/DirectoryPickerDialog';
 import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
 import { GstTab } from './components/GstTab';
 import { InvoiceDetailModal } from './components/InvoiceDetailModal';
@@ -76,6 +77,7 @@ function AppShell() {
   const { canSelfUpdate, nativeState, currentVersion, downloadUpdate, installUpdate } =
     useAppUpdater();
   const [backupBannerDismissed, setBackupBannerDismissed] = useState(false);
+  const [bannerDirPickerOpen, setBannerDirPickerOpen] = useState(false);
   const [updateBanner, setUpdateBanner] = useState<UpdateCheckResultDTO | null>(() => {
     try {
       const saved = window.localStorage.getItem('lekhyra_update_available');
@@ -541,12 +543,7 @@ function AppShell() {
                 onClick={async () => {
                   try {
                     if (!window.desktopApp) {
-                      setActiveTab('backup');
-                      notify({
-                        type: 'info',
-                        title: 'Open Backup & Data',
-                        description: 'Enter your local or OneDrive folder path on the Backup page.',
-                      });
+                      setBannerDirPickerOpen(true);
                       return;
                     }
                     const chosen = await window.desktopApp.chooseDirectory(
@@ -801,6 +798,37 @@ function AppShell() {
         initialDoc={legalDoc ?? 'disclaimer'}
         onOpenChange={(open) => {
           if (!open) setLegalDoc(null);
+        }}
+      />
+
+      <DirectoryPickerDialog
+        open={bannerDirPickerOpen}
+        mode="directory"
+        title="Choose Auto-Backup Folder (OneDrive / Local / USB)"
+        initialPath={settings.backupDirectory}
+        onOpenChange={setBannerDirPickerOpen}
+        onSelect={async (chosen) => {
+          try {
+            const res = await apiRequest<{ settings: AppSettingsDTO }>('/settings', {
+              method: 'PUT',
+              body: JSON.stringify({
+                backupDirectory: chosen,
+                backupFolderConfigured: true,
+              }),
+            });
+            setSettings(res.settings);
+            notify({
+              type: 'success',
+              title: 'Backup Folder Saved',
+              description: res.settings.backupDirectory,
+            });
+          } catch (err: any) {
+            notify({
+              type: 'error',
+              title: 'Folder Setup Failed',
+              description: err?.message || 'Unable to save backup folder',
+            });
+          }
         }}
       />
 

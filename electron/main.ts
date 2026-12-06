@@ -6,12 +6,23 @@ import { fileURLToPath } from 'node:url';
 import { getDataPaths, openDatabase } from '../server/db/database.js';
 import { seedDemoDataIfEmpty } from '../server/db/seedDemo.js';
 import { createApp } from '../server/index.js';
+import { getSessionUser } from '../server/services/authService.js';
 import {
   ensureAutoBackupIfDue,
   exportDatabaseSnapshot,
+  registerApprovedBackupDirectory,
+  registerApprovedBackupFile,
   type DbContext,
 } from '../server/services/backupService.js';
+import { getAppSettings } from '../server/services/settingsService.js';
+import { ensureAllowedBackupDirExists } from '../server/utils/openTargetSecurity.js';
 import { registerMasterKeyProtector } from '../server/utils/crypto.js';
+import {
+  isAllowedAppNavigationUrl,
+  isAllowedExternalGitHubUrl,
+  isAllowedSenderOrigin,
+  validateSafeOpenTarget,
+} from './security.js';
 import { registerDesktopUpdater } from './updater.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -19,6 +30,7 @@ const __dirname = path.dirname(__filename);
 
 let mainWindow: BrowserWindow | null = null;
 let server: http.Server | null = null;
+let v6Server: http.Server | null = null;
 let dbCtx: DbContext | null = null;
 let appApiSecret: string | null = null;
 let appBaseUrl: string | null = null;
@@ -30,10 +42,12 @@ function isAllowedAppSender(
   if (!mainWindow || sender !== mainWindow.webContents || !appBaseUrl || !senderFrame) {
     return false;
   }
-  try {
-    return new URL(senderFrame.url).origin === appBaseUrl;
-  } catch {
-    return false;
+  return isAllowedSenderOrigin(senderFrame.url, appBaseUrl);
+}
+
+function assertAllowedInvoke(event: Electron.IpcMainInvokeEvent): void {
+  if (!isAllowedAppSender(event.sender, event.senderFrame)) {
+    throw new Error('Unauthorized IPC sender.');
   }
 }
 
@@ -83,7 +97,25 @@ async function startLocalServer(): Promise<number> {
   });
 
   const addr = server.address() as { port: number };
-  appBaseUrl = `http://127.0.0.1:${addr.port}`;
+  // Also listen on IPv6 ::1 on the same port so http://localhost:<port> connects cleanly on both stacks
+  await new Promise<void>((resolve) => {
+    try {
+      const candidate = http.createServer(expressApp);
+      candidate.once('error', () => {
+        v6Server = null;
+        resolve();
+      });
+      candidate.listen(addr.port, '::1', () => {
+        v6Server = candidate;
+        resolve();
+      });
+    } catch {
+      v6Server = null;
+      resolve();
+    }
+  });
+
+  appBaseUrl = `http://localhost:${addr.port}`;
   return addr.port;
 }
 
@@ -96,7 +128,8 @@ function registerIpcHandlers(): void {
     event.returnValue = appApiSecret;
   });
 
-  ipcMain.handle('desktop:chooseDirectory', async (_event, title?: string) => {
+  ipcMain.handle('desktop:chooseDirectory', async (event, title?: string) => {
+    assertAllowedInvoke(event);
     const opts: Electron.OpenDialogOptions = {
       title: title || 'Choose Backup Folder (e.g. OneDrive, External Drive, or Local Folder)',
       properties: ['openDirectory', 'createDirectory'],
@@ -105,10 +138,12 @@ function registerIpcHandlers(): void {
       ? await dialog.showOpenDialog(mainWindow, opts)
       : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
+    registerApprovedBackupDirectory(res.filePaths[0]);
     return res.filePaths[0];
   });
 
-  ipcMain.handle('desktop:chooseBackupFile', async () => {
+  ipcMain.handle('desktop:chooseBackupFile', async (event) => {
+    assertAllowedInvoke(event);
     const opts: Electron.OpenDialogOptions = {
       title: 'Select Lekhyra SQLite Backup File',
       filters: [{ name: 'SQLite Database', extensions: ['db', 'sqlite'] }],
@@ -118,32 +153,63 @@ function registerIpcHandlers(): void {
       ? await dialog.showOpenDialog(mainWindow, opts)
       : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
+    registerApprovedBackupFile(res.filePaths[0]);
     return res.filePaths[0];
   });
 
-  ipcMain.handle('desktop:saveDatabaseDialog', async (_event, defaultName?: string) => {
-    const opts: Electron.SaveDialogOptions = {
-      title: 'Export SQLite Database Snapshot',
-      defaultPath: defaultName || `lekhyra-backup-${new Date().toISOString().slice(0, 10)}.db`,
-      filters: [{ name: 'SQLite Database', extensions: ['db'] }],
-    };
-    const res = mainWindow
-      ? await dialog.showSaveDialog(mainWindow, opts)
-      : await dialog.showSaveDialog(opts);
-    if (res.canceled || !res.filePath) return null;
-    return res.filePath;
-  });
-
   ipcMain.handle(
-    'desktop:exportDatabaseToPath',
-    async (_event, destPath: string, actorUsername: string) => {
+    'desktop:exportDatabase',
+    async (event, authToken: string, defaultName?: string) => {
+      assertAllowedInvoke(event);
       if (!dbCtx) throw new Error('Database is not initialized.');
-      return exportDatabaseSnapshot(dbCtx, destPath, actorUsername || 'admin');
+      if (typeof authToken !== 'string' || !authToken.trim()) {
+        throw new Error('Authentication required to export database.');
+      }
+      const sessionUser = getSessionUser(dbCtx.db, authToken.trim());
+      if (!sessionUser) {
+        throw new Error('Session expired or invalid.');
+      }
+      if (sessionUser.role !== 'admin') {
+        throw new Error('Administrator role is required to export full database backups.');
+      }
+
+      const safeDefaultName = path.basename(
+        (defaultName && defaultName.trim()) ||
+          `lekhyra-backup-${new Date().toISOString().slice(0, 10)}.db`
+      );
+      const opts: Electron.SaveDialogOptions = {
+        title: 'Export SQLite Database Snapshot',
+        defaultPath: safeDefaultName.endsWith('.db') ? safeDefaultName : `${safeDefaultName}.db`,
+        filters: [{ name: 'SQLite Database', extensions: ['db'] }],
+      };
+      const res = mainWindow
+        ? await dialog.showSaveDialog(mainWindow, opts)
+        : await dialog.showSaveDialog(opts);
+      if (res.canceled || !res.filePath) return null;
+
+      return exportDatabaseSnapshot(dbCtx, res.filePath, sessionUser.username);
     }
   );
 
-  ipcMain.handle('desktop:openPath', async (_event, targetPath: string) => {
-    return shell.openPath(targetPath);
+  ipcMain.handle('desktop:openPath', async (event, targetPath: string) => {
+    assertAllowedInvoke(event);
+    if (!dbCtx) return 'Database workspace is not initialized.';
+    const settings = getAppSettings(dbCtx.db, dbCtx.paths);
+    try {
+      ensureAllowedBackupDirExists(targetPath, [dbCtx.paths.backupsDir, settings.backupDirectory]);
+    } catch (err: any) {
+      return err?.message || 'Unable to create backup directory.';
+    }
+    const allowedRoots = [dbCtx.paths.dataDir, dbCtx.paths.backupsDir, settings.backupDirectory];
+    const check = validateSafeOpenTarget(targetPath, allowedRoots);
+    if (!check.ok) {
+      return check.reason;
+    }
+    if (check.useShowInFolder) {
+      shell.showItemInFolder(check.resolvedPath);
+      return '';
+    }
+    return shell.openPath(check.resolvedPath);
   });
 
   registerDesktopUpdater({
@@ -155,7 +221,7 @@ function registerIpcHandlers(): void {
 }
 
 function createMainWindow(port: number): void {
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const baseUrl = `http://localhost:${port}`;
   const iconPath = path.resolve(__dirname, '../../dist/logo.png');
 
   mainWindow = new BrowserWindow({
@@ -176,8 +242,28 @@ function createMainWindow(port: number): void {
 
   Menu.setApplicationMenu(null);
 
+  // Deny all browser/device permission requests and checks by default
+  mainWindow.webContents.session.setPermissionRequestHandler(
+    (_webContents, _permission, callback) => {
+      callback(false);
+    }
+  );
+  mainWindow.webContents.session.setPermissionCheckHandler(() => false);
+
+  // Prevent navigation or redirects away from the local application origin
+  mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
+    if (!isAllowedAppNavigationUrl(navigationUrl, baseUrl)) {
+      event.preventDefault();
+    }
+  });
+  mainWindow.webContents.on('will-redirect', (event, redirectUrl) => {
+    if (!isAllowedAppNavigationUrl(redirectUrl, baseUrl)) {
+      event.preventDefault();
+    }
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('blob:') || url.startsWith(baseUrl)) {
+    if (isAllowedAppNavigationUrl(url, baseUrl)) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -194,7 +280,7 @@ function createMainWindow(port: number): void {
         },
       };
     }
-    if (url.startsWith('https://github.com/sanjyotagureddy')) {
+    if (isAllowedExternalGitHubUrl(url)) {
       void shell.openExternal(url);
       return { action: 'deny' };
     }
@@ -247,6 +333,10 @@ app.on('will-quit', () => {
   if (server) {
     server.close();
     server = null;
+  }
+  if (v6Server) {
+    v6Server.close();
+    v6Server = null;
   }
   if (dbCtx) {
     try {

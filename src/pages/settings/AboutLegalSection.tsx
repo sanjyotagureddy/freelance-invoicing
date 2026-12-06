@@ -1,5 +1,6 @@
-import React from 'react';
-import { ArrowsClockwise, DownloadSimple, RocketLaunch } from '@phosphor-icons/react';
+import React, { useState } from 'react';
+import { ArrowsClockwise, DownloadSimple, RocketLaunch, SealCheck } from '@phosphor-icons/react';
+import { SealVerifierDialog } from '../../components/SealVerifierDialog';
 import type { LegalDocId } from '../../../shared/legal';
 import {
   APP_AUTHOR,
@@ -33,6 +34,7 @@ export const AboutLegalSection: React.FC<{
     downloadUpdate,
     installUpdate,
   } = useAppUpdater();
+  const [verifySealOpen, setVerifySealOpen] = useState(false);
 
   return (
     <div className="space-y-4 max-w-2xl">
@@ -273,10 +275,15 @@ export const AboutLegalSection: React.FC<{
               <Button size="sm" variant="outline" onClick={() => onOpenLegalDoc('licenses')}>
                 AGPL-3.0, Commercial &amp; Third-Party Licenses
               </Button>
+              <Button size="sm" variant="outline" onClick={() => setVerifySealOpen(true)}>
+                <SealCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Verify Invoice Seal (.pdf / .json)</span>
+              </Button>
             </div>
           </div>
         </CardContent>
       </Card>
+      <SealVerifierDialog open={verifySealOpen} onOpenChange={setVerifySealOpen} />
     </div>
   );
 };

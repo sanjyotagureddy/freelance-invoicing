@@ -16,6 +16,7 @@ import {
   findInvoiceById,
   getInvoiceDetailRecords,
   getInvoiceRevisions,
+  getLatestIssuedInvoiceDate,
   listInvoicesByBusiness,
   resolveInvoiceParties,
   syncInvoiceDerivedRecords,
@@ -130,6 +131,15 @@ export function createInvoice(
   assertBusinessExists(db, businessId);
   const { client, bankAccountId, templateId } = resolveInvoiceParties(db, businessId, data);
   const calc = calculateInvoiceFinancials(db, buildCalcInput(businessId, data));
+  const warnings: string[] = [];
+  if (data.status !== 'DRAFT') {
+    const latestIssuedDate = getLatestIssuedInvoiceDate(db, businessId);
+    if (latestIssuedDate && data.invoiceDate < latestIssuedDate) {
+      warnings.push(
+        `Invoice date (${data.invoiceDate}) is earlier than the latest issued invoice date (${latestIssuedDate}).`
+      );
+    }
+  }
 
   const invoice = withTransaction(db, () => {
     const invoiceNumber = allocateInvoiceNumber(
@@ -246,7 +256,7 @@ export function createInvoice(
       .get(invoiceId) as unknown as InvoiceRow;
   });
 
-  return { invoice, calculation: calc };
+  return { invoice, calculation: calc, warnings };
 }
 
 export function updateOrReviseInvoice(
@@ -268,11 +278,20 @@ export function updateOrReviseInvoice(
   const revisionReason = data.revisionReason || 'Invoice revised by user';
   const { client, bankAccountId, templateId } = resolveInvoiceParties(db, businessId, data);
   const calc = calculateInvoiceFinancials(db, buildCalcInput(businessId, data));
+  const warnings: string[] = [];
+  if (data.status !== 'DRAFT') {
+    const latestIssuedDate = getLatestIssuedInvoiceDate(db, businessId, invoiceId);
+    if (latestIssuedDate && data.invoiceDate < latestIssuedDate) {
+      warnings.push(
+        `Invoice date (${data.invoiceDate}) is earlier than the latest issued invoice date (${latestIssuedDate}).`
+      );
+    }
+  }
 
   const result = withTransaction(db, () => {
     const payRow = db
       .prepare(
-        'SELECT COALESCE(SUM(amount_paise), 0) AS total_paid FROM payments WHERE invoice_id = ? AND business_id = ?'
+        'SELECT COALESCE(SUM(amount_paise), 0) AS total_paid FROM payments WHERE invoice_id = ? AND business_id = ? AND is_reversed = 0'
       )
       .get(invoiceId, businessId) as { total_paid: number };
     const actualCash = Number(payRow.total_paid || 0);
@@ -501,6 +520,7 @@ export function updateOrReviseInvoice(
     invoice: result.invoice,
     revisions: result.revisions,
     calculation: calc,
+    warnings,
   };
 }
 
@@ -511,6 +531,7 @@ export function recordInvoicePayment(
   data: RecordPaymentInput,
   actorUsername: string
 ) {
+  assertBusinessExists(db, businessId);
   const invoice = findInvoiceById(db, businessId, invoiceId);
   if (!invoice) throw notFound('Invoice not found');
   if (invoice.status === 'CANCELLED') {
@@ -531,6 +552,27 @@ export function recordInvoicePayment(
   }
 
   return withTransaction(db, () => {
+    const preSumRow = db
+      .prepare(
+        'SELECT COALESCE(SUM(amount_paise), 0) AS total_paid FROM payments WHERE invoice_id = ? AND business_id = ? AND is_reversed = 0'
+      )
+      .get(invoiceId, businessId) as { total_paid: number };
+
+    const alreadyPaid = Number(preSumRow.total_paid || 0);
+    const remainingBefore = Math.max(0, invoice.net_payable_paise - alreadyPaid);
+    if (remainingBefore <= 0 || data.amountPaise > remainingBefore) {
+      throw badRequest(
+        `Payment amount (${data.amountPaise} paise) exceeds remaining payable balance (${remainingBefore} paise).`,
+        'OVERPAYMENT_NOT_ALLOWED',
+        [
+          {
+            field: 'amountPaise',
+            message: `Cannot exceed remaining payable balance of Rs ${(remainingBefore / 100).toFixed(2)}.`,
+          },
+        ]
+      );
+    }
+
     const payInfo = db
       .prepare(
         `INSERT INTO payments (
@@ -552,12 +594,12 @@ export function recordInvoicePayment(
 
     const sumRow = db
       .prepare(
-        'SELECT COALESCE(SUM(amount_paise), 0) AS total_paid FROM payments WHERE invoice_id = ? AND business_id = ?'
+        'SELECT COALESCE(SUM(amount_paise), 0) AS total_paid FROM payments WHERE invoice_id = ? AND business_id = ? AND is_reversed = 0'
       )
       .get(invoiceId, businessId) as { total_paid: number };
 
-    const actualCash = sumRow.total_paid;
-    const remaining = invoice.net_payable_paise - actualCash;
+    const actualCash = Number(sumRow.total_paid || 0);
+    const remaining = Math.max(0, invoice.net_payable_paise - actualCash);
     const newStatus = remaining <= 0 ? 'PAID' : actualCash > 0 ? 'PARTIALLY_PAID' : 'ISSUED';
 
     db.prepare(
@@ -592,6 +634,92 @@ export function recordInvoicePayment(
   });
 }
 
+export function reverseInvoicePayment(
+  db: DatabaseSync,
+  businessId: number,
+  invoiceId: number,
+  paymentId: number,
+  actorUsername: string,
+  reason: string
+): { payment: PaymentRow; invoice: InvoiceRow } {
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+  if (trimmedReason.length < 3 || trimmedReason.length > 500) {
+    throw badRequest('Reversal reason must be 3 to 500 characters.', 'VALIDATION_ERROR', [
+      { field: 'reason', message: 'Reversal reason must be 3 to 500 characters.' },
+    ]);
+  }
+
+  assertBusinessExists(db, businessId);
+  const invoice = findInvoiceById(db, businessId, invoiceId);
+  if (!invoice) throw notFound('Invoice not found');
+  if (invoice.status === 'CANCELLED') {
+    throw conflict('Payments cannot be reversed on a cancelled invoice.');
+  }
+
+  return withTransaction(db, () => {
+    const payment = db
+      .prepare('SELECT * FROM payments WHERE id = ? AND invoice_id = ? AND business_id = ?')
+      .get(paymentId, invoiceId, businessId) as PaymentRow | undefined;
+    if (!payment) {
+      throw notFound('Payment entry not found for this invoice.');
+    }
+    if (payment.is_reversed === 1) {
+      throw conflict('Payment entry has already been reversed.');
+    }
+
+    db.prepare(
+      `UPDATE payments
+       SET is_reversed = 1, reversed_at = datetime('now'), reversed_by = ?, reversal_reason = ?
+       WHERE id = ? AND invoice_id = ? AND business_id = ?`
+    ).run(actorUsername, trimmedReason, paymentId, invoiceId, businessId);
+
+    const sumRow = db
+      .prepare(
+        'SELECT COALESCE(SUM(amount_paise), 0) AS total_paid FROM payments WHERE invoice_id = ? AND business_id = ? AND is_reversed = 0'
+      )
+      .get(invoiceId, businessId) as { total_paid: number };
+
+    const actualCash = Number(sumRow.total_paid || 0);
+    const remaining = Math.max(0, invoice.net_payable_paise - actualCash);
+    const newStatus = remaining <= 0 ? 'PAID' : actualCash > 0 ? 'PARTIALLY_PAID' : 'ISSUED';
+
+    db.prepare(
+      `UPDATE invoices SET actual_cash_received_paise = ?, remaining_balance_paise = ?,
+       status = ?, updated_at = datetime('now')
+       WHERE id = ? AND business_id = ?`
+    ).run(actualCash, remaining, newStatus, invoiceId, businessId);
+
+    logAudit(db, {
+      businessId,
+      entityType: 'payment',
+      entityId: paymentId,
+      action: 'REVERSE_PAYMENT',
+      changedBy: actorUsername,
+      reason: trimmedReason,
+      oldValues: {
+        invoiceId,
+        amountPaise: payment.amount_paise,
+        previousStatus: invoice.status,
+      },
+      newValues: {
+        invoiceId,
+        actualCash,
+        remaining,
+        newStatus,
+      },
+    });
+
+    return {
+      payment: db
+        .prepare('SELECT * FROM payments WHERE id = ?')
+        .get(paymentId) as unknown as PaymentRow,
+      invoice: db
+        .prepare('SELECT * FROM invoices WHERE id = ?')
+        .get(invoiceId) as unknown as InvoiceRow,
+    };
+  });
+}
+
 export function cancelInvoice(
   db: DatabaseSync,
   businessId: number,
@@ -599,10 +727,32 @@ export function cancelInvoice(
   actorUsername: string,
   reason?: string
 ): InvoiceRow {
-  const invoice = findInvoiceById(db, businessId, invoiceId);
-  if (!invoice) throw notFound('Invoice not found');
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+  if (trimmedReason.length < 3 || trimmedReason.length > 500) {
+    throw badRequest('Cancellation reason must be 3 to 500 characters.', 'VALIDATION_ERROR', [
+      { field: 'reason', message: 'Cancellation reason must be 3 to 500 characters.' },
+    ]);
+  }
 
-  withTransaction(db, () => {
+  return withTransaction(db, () => {
+    const invoice = findInvoiceById(db, businessId, invoiceId);
+    if (!invoice) throw notFound('Invoice not found');
+    if (invoice.status === 'CANCELLED') {
+      throw conflict('Invoice is already cancelled.');
+    }
+
+    const activePayRow = db
+      .prepare(
+        'SELECT COALESCE(SUM(amount_paise), 0) AS total_paid FROM payments WHERE invoice_id = ? AND business_id = ? AND is_reversed = 0'
+      )
+      .get(invoiceId, businessId) as { total_paid: number };
+    const activePaid = Number(activePayRow?.total_paid || 0);
+    if (invoice.status === 'PAID' || invoice.status === 'PARTIALLY_PAID' || activePaid > 0) {
+      throw conflict(
+        'Cannot cancel an invoice that has active recorded payments. Reverse all recorded payments first.'
+      );
+    }
+
     db.prepare(
       `UPDATE invoices SET status = 'CANCELLED', updated_at = datetime('now') WHERE id = ? AND business_id = ?`
     ).run(invoiceId, businessId);
@@ -612,11 +762,13 @@ export function cancelInvoice(
       entityId: invoiceId,
       action: 'CANCEL',
       changedBy: actorUsername,
-      reason: reason || 'Cancelled by user',
+      reason: trimmedReason,
     });
-  });
 
-  return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId) as unknown as InvoiceRow;
+    return db
+      .prepare('SELECT * FROM invoices WHERE id = ?')
+      .get(invoiceId) as unknown as InvoiceRow;
+  });
 }
 
 export function signInvoice(

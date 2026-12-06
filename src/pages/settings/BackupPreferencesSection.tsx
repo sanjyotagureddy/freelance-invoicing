@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, FolderOpen } from '@phosphor-icons/react';
 import type { AppSettingsDTO } from '../../../shared/types';
 import { apiRequest } from '../../api';
+import { DirectoryPickerDialog } from '../../components/DirectoryPickerDialog';
 import { Alert } from '../../components/ui/alert';
 import { Button } from '../../components/ui/button';
 import {
@@ -28,6 +29,7 @@ export const BackupPreferencesSection: React.FC<BackupPreferencesSectionProps> =
   const { notify } = useToast();
   const [draft, setDraft] = useState<AppSettingsDTO>(settings);
   const [saving, setSaving] = useState(false);
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
@@ -62,12 +64,7 @@ export const BackupPreferencesSection: React.FC<BackupPreferencesSectionProps> =
           }));
         }
       } else {
-        notify({
-          type: 'info',
-          title: 'Type Folder Path Directly',
-          description:
-            'Paste the full local or OneDrive folder path into the box and click Save Configuration.',
-        });
+        setDirPickerOpen(true);
       }
     } catch (err: any) {
       notify({
@@ -192,6 +189,20 @@ export const BackupPreferencesSection: React.FC<BackupPreferencesSectionProps> =
           )}
         </form>
       </CardContent>
+      <DirectoryPickerDialog
+        open={dirPickerOpen}
+        mode="directory"
+        title="Select Automatic Backup Folder"
+        initialPath={draft.backupDirectory}
+        onOpenChange={setDirPickerOpen}
+        onSelect={(chosen) => {
+          setDraft((prev) => ({
+            ...prev,
+            backupDirectory: chosen,
+            backupFolderConfigured: true,
+          }));
+        }}
+      />
     </Card>
   );
 };

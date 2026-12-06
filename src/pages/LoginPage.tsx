@@ -26,6 +26,7 @@ import {
 } from '../../shared/types';
 import { apiRequest, getFieldErrorMap, setAuthToken } from '../api';
 import { LegalModal } from '../components/LegalModal';
+import { SealVerifierDialog } from '../components/SealVerifierDialog';
 import { useTheme } from '../lib/theme';
 import { Alert } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
@@ -42,6 +43,7 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
+  const [verifySealOpen, setVerifySealOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -331,6 +333,13 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
               >
                 Licenses
               </button>
+              <button
+                type="button"
+                onClick={() => setVerifySealOpen(true)}
+                className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+              >
+                Verify Invoice Seal
+              </button>
             </div>
           </form>
         </div>
@@ -342,6 +351,7 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
           if (!open) setLegalDoc(null);
         }}
       />
+      <SealVerifierDialog open={verifySealOpen} onOpenChange={setVerifySealOpen} />
     </div>
   );
 }

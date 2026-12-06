@@ -9,7 +9,7 @@ import {
   getAccountLast4,
   maskAccountNumber,
 } from '../utils/crypto.js';
-import { sendRouteError } from '../utils/errors.js';
+import { parsePartialSchema, sendRouteError } from '../utils/errors.js';
 import { getBusinessOr404, parseId, toPublicBankAccount } from './routeHelpers.js';
 
 export function registerCatalogRoutes(router: express.Router, ctx: DbContext): void {
@@ -53,8 +53,9 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const data = bankAccountSchema.parse(req.body);
-      const encrypted = encryptSensitiveText(data.account_number.trim());
-      const last4 = getAccountLast4(data.account_number);
+      const rawAccountNumber = data.account_number.trim();
+      const encrypted = encryptSensitiveText(rawAccountNumber);
+      const last4 = getAccountLast4(rawAccountNumber);
 
       const created = withTransaction(db, () => {
         if (data.is_default) {
@@ -87,6 +88,11 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
             data.is_active === false ? 0 : 1
           );
         const id = Number(info.lastInsertRowid);
+        const aadEncrypted = encryptSensitiveText(rawAccountNumber, `bank_accounts:${id}`);
+        db.prepare('UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?').run(
+          aadEncrypted,
+          id
+        );
         logAudit(db, {
           businessId,
           entityType: 'bank_account',
@@ -122,9 +128,9 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       if (!existing)
         return res.status(404).json({ error: 'Bank account not found for this business' });
 
-      const data = bankAccountSchema.partial().parse(req.body);
+      const data = parsePartialSchema(bankAccountSchema, req.body);
       const encrypted = data.account_number
-        ? encryptSensitiveText(data.account_number.trim())
+        ? encryptSensitiveText(data.account_number.trim(), `bank_accounts:${accountId}`)
         : existing.account_number_encrypted;
       const last4 = data.account_number
         ? getAccountLast4(data.account_number)
@@ -199,7 +205,10 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       if (!existing) {
         return res.status(404).json({ error: 'Bank account not found for this business' });
       }
-      const decrypted = decryptSensitiveText(existing.account_number_encrypted);
+      const decrypted = decryptSensitiveText(
+        existing.account_number_encrypted,
+        `bank_accounts:${accountId}`
+      );
       logAudit(db, {
         businessId,
         entityType: 'bank_account',
@@ -395,7 +404,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         .get(clientId, businessId) as Record<string, any> | undefined;
       if (!existing) return res.status(404).json({ error: 'Client not found' });
 
-      const data = clientSchema.partial().parse(req.body);
+      const data = parsePartialSchema(clientSchema, req.body);
       if (data.preferred_bank_account_id) {
         const bank = db
           .prepare('SELECT id FROM bank_accounts WHERE id = ? AND business_id = ?')
@@ -584,7 +593,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         .prepare('SELECT * FROM services WHERE id = ? AND business_id = ?')
         .get(serviceId, businessId) as Record<string, any> | undefined;
       if (!existing) return res.status(404).json({ error: 'Service not found' });
-      const data = serviceSchema.partial().parse(req.body);
+      const data = parsePartialSchema(serviceSchema, req.body);
       db.prepare(
         `UPDATE services SET name = ?, description = ?, item_kind = ?, sac_code = ?, default_unit_price_paise = ?,
          gst_rate_id = ?, gst_taxability = ?, is_active = ?, updated_at = datetime('now')
@@ -700,7 +709,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         .prepare('SELECT * FROM invoice_templates WHERE id = ? AND business_id = ?')
         .get(templateId, businessId) as Record<string, any> | undefined;
       if (!existing) return res.status(404).json({ error: 'Template not found' });
-      const data = templateSchema.partial().parse(req.body);
+      const data = parsePartialSchema(templateSchema, req.body);
       const template = withTransaction(db, () => {
         if (data.is_default) {
           db.prepare('UPDATE invoice_templates SET is_default = 0 WHERE business_id = ?').run(

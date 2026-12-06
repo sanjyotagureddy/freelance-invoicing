@@ -14,6 +14,7 @@ import {
 } from './invoicePdfData.js';
 import { renderPdfTermsAndFooter } from './invoicePdfFooter.js';
 import { drawVectorQr, getPalette } from './invoicePdfStyles.js';
+import { PDF_SEAL_MARKER } from '../utils/sealVerifier.js';
 
 export type { InvoicePdfOptions, PreviewInvoicePdfParams };
 
@@ -43,7 +44,7 @@ function renderInvoicePdfFromRecords(
   data: PdfInvoiceDataPayload,
   options?: InvoicePdfOptions
 ): Promise<{ buffer: Buffer; invoiceNumber: string }> {
-  const { invoice, taxDetails, tdsDetails, items } = data;
+  const { invoice, taxDetails, tdsDetails, items, payments, sealProof } = data;
 
   const requestedTemplateId = options?.templateIdOverride ?? invoice.template_id;
   const template =
@@ -87,11 +88,22 @@ function renderInvoicePdfFromRecords(
   const showQr = template?.show_qr_code !== undefined ? template.show_qr_code === 1 : true;
 
   const decryptedAccountNumber = bankAccount
-    ? decryptSensitiveText(bankAccount.account_number_encrypted)
+    ? decryptSensitiveText(bankAccount.account_number_encrypted, `bank_accounts:${bankAccount.id}`)
     : null;
 
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 36 });
+    const doc = new PDFDocument({
+      size: 'A4',
+      margin: 36,
+      info: {
+        Title: `Invoice ${String(invoice.invoice_number)}`,
+        ...(sealProof
+          ? {
+              Keywords: `${PDF_SEAL_MARKER}${Buffer.from(JSON.stringify(sealProof), 'utf8').toString('base64')}`,
+            }
+          : {}),
+      },
+    });
     const chunks: Buffer[] = [];
     doc.on('data', (c) => chunks.push(c));
     doc.on('end', () => {
@@ -124,13 +136,13 @@ function renderInvoicePdfFromRecords(
     drawPageChrome();
 
     const revisionNum = Number(invoice.revision_number || 0);
-    const revSuffix = revisionNum > 0 ? ` (Rev ${revisionNum})` : '';
+    const revSuffix = revisionNum > 0 ? ` (Internal Rev ${revisionNum})` : '';
     const statusText = String(invoice.status || '').replace(/_/g, ' ');
     const showStatus = statusText !== '' && statusText !== 'ISSUED';
     const metaLines: Array<[string, string]> = [
       ['Invoice No:', String(invoice.invoice_number)],
       ...(revisionNum > 0
-        ? ([['Revision:', `Rev ${revisionNum}`]] as Array<[string, string]>)
+        ? ([['Revision:', `Internal Rev ${revisionNum}`]] as Array<[string, string]>)
         : []),
       ['Invoice Date:', String(invoice.invoice_date)],
       ['Due Date:', String(invoice.due_date || 'On Receipt')],
@@ -1178,18 +1190,25 @@ function renderInvoicePdfFromRecords(
           ? left + leftPaneW - qrBoxSize - 10
           : left + leftPaneW - qrBoxSize - 14;
         const qrY = row1Y + 26;
+        const hasPaidInFull =
+          String(invoice.status || '') === 'PAID' ||
+          (Number(invoice.actual_cash_received_paise || 0) > 0 &&
+            Number(invoice.remaining_balance_paise || 0) <= 0);
         const payPaise =
           invoice.remaining_balance_paise > 0
             ? invoice.remaining_balance_paise
             : invoice.net_payable_paise;
-        const hasUpiQr = Boolean(showUpi && bankAccount?.upi_id && payPaise > 0);
-        const sigSuffix =
-          invoice.digitally_signed === 1 && invoice.signature_digest
-            ? `|SIG:${String(invoice.signature_digest).slice(0, 8)}`
+        const hasUpiQr = Boolean(!hasPaidInFull && showUpi && bankAccount?.upi_id && payPaise > 0);
+        const sigSuffix = sealProof
+          ? `|SEAL:${sealProof.digest.slice(0, 12)}|FP:${sealProof.signerFingerprint.slice(0, 12)}|SIG:${sealProof.signature.slice(0, 24)}`
+          : invoice.digitally_signed === 1 && invoice.signature_digest
+            ? `|SEAL:${String(invoice.signature_digest).slice(0, 12)}`
             : '';
         const qrPayload = hasUpiQr
           ? `upi://pay?pa=${encodeURIComponent(bankAccount!.upi_id)}&pn=${encodeURIComponent(bizDisplay)}&am=${paiseToDecimalString(payPaise)}&cu=INR&tn=${encodeURIComponent(`Inv ${invoice.invoice_number}`)}`
-          : `LEKHYRA|INV:${invoice.invoice_number}|DT:${invoice.invoice_date}|NET:${paiseToDecimalString(invoice.net_payable_paise)}|GSTIN:${taxDetails?.gstin || 'NA'}|PAN:${invoice.biz_pan || 'NA'}${sigSuffix}`;
+          : sealProof
+            ? `LEKHYRA-SEAL|INV:${invoice.invoice_number}|DT:${invoice.invoice_date}|NET:${paiseToDecimalString(invoice.net_payable_paise)}|FP:${sealProof.signerFingerprint}|DIGEST:${sealProof.digest}|SIG:${sealProof.signature}`
+            : `LEKHYRA|INV:${invoice.invoice_number}|DT:${invoice.invoice_date}|NET:${paiseToDecimalString(invoice.net_payable_paise)}|GSTIN:${taxDetails?.gstin || 'NA'}|PAN:${invoice.biz_pan || 'NA'}${sigSuffix}`;
 
         drawVectorQr(doc, qrPayload, qrX, qrY, qrBoxSize);
         doc
@@ -1268,6 +1287,7 @@ function renderInvoicePdfFromRecords(
       showSignature,
       templateFooterNotes: template?.footer_notes,
       invoice,
+      payments,
     });
 
     doc.end();

@@ -31,6 +31,8 @@ export interface Business {
   seq_padding: number;
   is_default: number;
   is_active: number;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   created_at: string;
   updated_at: string;
   stats?: {
@@ -75,6 +77,8 @@ export interface GstRate {
   effective_to: string | null;
   is_default: number;
   is_active: number;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -129,6 +133,8 @@ export interface BankAccountPublic {
   payment_instructions: string | null;
   is_default: number;
   is_active: number;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -319,12 +325,24 @@ export interface DatabaseRecordSummaryDTO {
   users: number;
 }
 
+export interface DecryptionCheckDTO {
+  ok: boolean;
+  checkedBankAccounts: boolean;
+  checkedSigningKeys: boolean;
+  warnings: string[];
+  keyIdsNeeded: string[];
+}
+
 export interface BackupVerificationDTO {
   valid: boolean;
   integrityOk: boolean;
   integrityDetails: string[];
   missingTables: string[];
+  schemaVersion: number;
+  schemaCompatible: boolean;
   hasPairedKey: boolean;
+  pairedKeyFileName: string | null;
+  decryptionCheck: DecryptionCheckDTO;
   fileName: string;
   filePath: string;
   sizeBytes: number;
@@ -333,11 +351,55 @@ export interface BackupVerificationDTO {
   currentSummary: DatabaseRecordSummaryDTO;
 }
 
+export interface RestoreBackupResultDTO {
+  restoredFrom: string;
+  decryptionCheck: DecryptionCheckDTO;
+  warning: string | null;
+  sessionsInvalidated?: boolean;
+}
+
+export interface RecoveryKeyExportDTO {
+  fileName: string;
+  recoveryBundleJson: string;
+  activeKid: string;
+  keyCount: number;
+}
+
 export interface DataPathsDTO {
   dataDir: string;
   databasePath: string;
   backupsDir: string;
   keyPath: string;
+}
+
+export interface AuditChainStatusDTO {
+  valid: boolean;
+  totalEntries: number;
+  checkedEntries: number;
+  brokenAtId: number | null;
+  tailHash: string | null;
+}
+
+export interface FsQuickLocationDTO {
+  label: string;
+  path: string;
+  kind: 'onedrive' | 'backups' | 'home' | 'desktop' | 'documents' | 'downloads' | 'drive';
+}
+
+export interface FsEntryDTO {
+  name: string;
+  path: string;
+  kind: 'directory' | 'file';
+  sizeBytes?: number;
+  modifiedAt?: string;
+}
+
+export interface FsBrowseResponseDTO {
+  currentPath: string;
+  parentPath: string | null;
+  isDrivesRoot: boolean;
+  quickLocations: FsQuickLocationDTO[];
+  entries: FsEntryDTO[];
 }
 
 export interface DashboardStatsDTO {
@@ -371,8 +433,40 @@ export interface InvoiceSignatureVerificationDTO {
   reason?: string;
   signedAt: string | null;
   signedBy: string | null;
+  signedByUser?: string | null;
   signerFingerprint: string | null;
   digest: string | null;
+}
+
+export interface InvoiceSealProofDTO {
+  format: 'lekhyra-seal-v1';
+  algorithm: 'Ed25519';
+  signedAt: string;
+  signedBy: string;
+  signedByUser: string | null;
+  signerFingerprint: string;
+  digest: string;
+  signature: string;
+  publicKeyPem: string;
+  payloadJson: string;
+}
+
+export interface StandaloneSealVerificationResultDTO {
+  valid: boolean;
+  reason?: string;
+  invoiceNumber?: string;
+  invoiceDate?: string;
+  sellerName?: string;
+  buyerName?: string;
+  netPayablePaise?: number;
+  signedAt?: string;
+  signedBy?: string;
+  signedByUser?: string | null;
+  signerFingerprint?: string;
+  computedFingerprint?: string;
+  digest?: string;
+  computedDigest?: string;
+  payload?: Record<string, unknown>;
 }
 
 export const APP_NAME = 'Lekhyra';

@@ -4,6 +4,7 @@ import {
   Buildings,
   CheckCircle,
   CurrencyInr,
+  DownloadSimple,
   PencilSimple,
   Plus,
   ShieldCheck,
@@ -13,7 +14,7 @@ import {
 import { INDIAN_STATES } from '../../shared/indianStates';
 import { extractPanFromGstin } from '../../shared/amountInWords';
 import type { Business, UserBusinessAccessDTO, UserDTO, UserRole } from '../../shared/types';
-import { apiRequest, getFieldErrorMap } from '../api';
+import { apiRequest, downloadAuthenticatedFile, getFieldErrorMap } from '../api';
 import { TenantServicesModal } from '../components/TenantServicesModal';
 import { useToast } from '../lib/toast';
 import { formatInr } from '../utils/format';
@@ -74,9 +75,12 @@ export const BusinessesPage: React.FC<Props> = ({
   const [allUsers, setAllUsers] = useState<UserDTO[]>([]);
   const [accessMap, setAccessMap] = useState<Record<number, UserRole | 'none'>>({});
 
-  // Delete tenant confirmation modal
+  // Archive / soft-delete tenant confirmation modal
   const [deleteBiz, setDeleteBiz] = useState<Business | null>(null);
   const [deleteConfirmName, setDeleteConfirmName] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteExported, setDeleteExported] = useState(false);
+  const [exportingArchive, setExportingArchive] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   // Per-tenant default service/expense rates modal
@@ -239,6 +243,32 @@ export const BusinessesPage: React.FC<Props> = ({
     }
   };
 
+  const handleExportBeforeArchive = async () => {
+    if (!deleteBiz) return;
+    setExportingArchive(true);
+    try {
+      const slug =
+        deleteBiz.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '') || `business-${deleteBiz.id}`;
+      await downloadAuthenticatedFile(
+        `/businesses/${deleteBiz.id}/export`,
+        `lekhyra-archive-${slug}.json`
+      );
+      setDeleteExported(true);
+      notify({
+        type: 'success',
+        title: 'Business Archive Downloaded',
+        description: `Saved statutory archive for ${deleteBiz.name}. You may now confirm archiving.`,
+      });
+    } catch (err: any) {
+      notify({ type: 'error', title: 'Export Failed', description: err.message });
+    } finally {
+      setExportingArchive(false);
+    }
+  };
+
   const handleDeleteTenant = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deleteBiz) return;
@@ -246,18 +276,25 @@ export const BusinessesPage: React.FC<Props> = ({
     try {
       await apiRequest(`/businesses/${deleteBiz.id}`, {
         method: 'DELETE',
-        body: JSON.stringify({ reason: `Deleted business ${deleteBiz.name} via UI` }),
+        body: JSON.stringify({
+          confirmName: deleteConfirmName.trim(),
+          reason:
+            deleteReason.trim() ||
+            `Archived business ${deleteBiz.name} via UI after statutory archive export`,
+        }),
       });
       notify({
         type: 'info',
-        title: 'Business Deleted',
-        description: `${deleteBiz.name} and its scoped records were removed.`,
+        title: 'Business Archived',
+        description: `${deleteBiz.name} was archived and hidden from active workflows. Historical invoices, payments, and audit logs remain preserved locally for statutory retention.`,
       });
       setDeleteBiz(null);
       setDeleteConfirmName('');
+      setDeleteReason('');
+      setDeleteExported(false);
       await onRefresh();
     } catch (err: any) {
-      notify({ type: 'error', title: 'Delete Failed', description: err.message });
+      notify({ type: 'error', title: 'Archive Failed', description: err.message });
     } finally {
       setDeleting(false);
     }
@@ -471,10 +508,12 @@ export const BusinessesPage: React.FC<Props> = ({
                       onClick={() => {
                         setDeleteBiz(biz);
                         setDeleteConfirmName('');
+                        setDeleteReason('');
+                        setDeleteExported(false);
                       }}
                     >
                       <Trash className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Delete</span>
+                      <span>Archive</span>
                     </Button>
                   </>
                 )}
@@ -864,40 +903,77 @@ export const BusinessesPage: React.FC<Props> = ({
         </DialogFooter>
       </Dialog>
 
-      {/* Delete Tenant Confirmation Dialog */}
+      {/* Archive Tenant Confirmation Dialog */}
       <Dialog
         open={Boolean(deleteBiz)}
         onOpenChange={(open) => {
           if (!open) {
             setDeleteBiz(null);
             setDeleteConfirmName('');
+            setDeleteReason('');
+            setDeleteExported(false);
           }
         }}
         labelledBy="delete-biz-title"
-        maxWidthClassName="max-w-md"
+        maxWidthClassName="max-w-lg"
       >
         <DialogHeader
           titleId="delete-biz-title"
-          title="Delete Business Entity"
+          title="Archive Business Entity"
           subtitle={deleteBiz ? `${deleteBiz.name} (${deleteBiz.state_name})` : undefined}
           onClose={() => {
             setDeleteBiz(null);
             setDeleteConfirmName('');
+            setDeleteReason('');
+            setDeleteExported(false);
           }}
         />
         {deleteBiz && (
           <form onSubmit={handleDeleteTenant}>
             <DialogBody className="space-y-4">
-              <Alert variant="danger" title="Permanent Action">
-                This permanently deletes <strong>{deleteBiz.name}</strong> along with its{' '}
+              <Alert variant="warning" title="Statutory Record Retention & Soft-Delete">
+                Archiving hides <strong>{deleteBiz.name}</strong> from active invoicing and tenant
+                selectors, while preserving its{' '}
                 <strong>{deleteBiz.stats?.clientCount ?? 0} client(s)</strong>,{' '}
-                <strong>{deleteBiz.stats?.invoiceCount ?? 0} invoice(s)</strong>, TDS ledger
-                entries, GST config, and encrypted bank accounts.
+                <strong>{deleteBiz.stats?.invoiceCount ?? 0} invoice(s)</strong>, payment ledgers,
+                and append-only audit trail in your local SQLite database. Under Indian GST (CGST
+                Act Section 36: 72 months / 6 years) and Income Tax rules (Rule 6F / Section 149:
+                6–8 financial years), financial records and audit logs should be retained alongside
+                an offline archive export.
               </Alert>
+
+              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-3 space-y-2">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  Step 1 (Required): Export Business Records Archive
+                </div>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Download a portable JSON archive of invoices, items, GST/TDS details, payments,
+                  and audit history before archiving this entity.
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={deleteExported ? 'outline' : 'primary'}
+                    disabled={exportingArchive}
+                    onClick={() => void handleExportBeforeArchive()}
+                  >
+                    <DownloadSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {exportingArchive
+                        ? 'Exporting...'
+                        : deleteExported
+                          ? 'Archive Downloaded (Download Again)'
+                          : 'Download Business Archive (.json)'}
+                    </span>
+                  </Button>
+                  {deleteExported && <Badge variant="success">Exported</Badge>}
+                </div>
+              </div>
 
               <div>
                 <Label htmlFor="delete-biz-confirm">
-                  Type <strong>{deleteBiz.name}</strong> to confirm deletion
+                  Step 2 (Required): Type <strong>{deleteBiz.name}</strong> to confirm archiving
                 </Label>
                 <Input
                   id="delete-biz-confirm"
@@ -908,6 +984,16 @@ export const BusinessesPage: React.FC<Props> = ({
                   required
                 />
               </div>
+
+              <div>
+                <Label htmlFor="delete-biz-reason">Reason for Archiving (Optional)</Label>
+                <Input
+                  id="delete-biz-reason"
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  placeholder="e.g. Entity closed / consolidated into new firm"
+                />
+              </div>
             </DialogBody>
             <DialogFooter>
               <Button
@@ -915,6 +1001,8 @@ export const BusinessesPage: React.FC<Props> = ({
                 onClick={() => {
                   setDeleteBiz(null);
                   setDeleteConfirmName('');
+                  setDeleteReason('');
+                  setDeleteExported(false);
                 }}
               >
                 Cancel
@@ -922,10 +1010,12 @@ export const BusinessesPage: React.FC<Props> = ({
               <Button
                 type="submit"
                 variant="danger"
-                disabled={deleting || deleteConfirmName.trim() !== deleteBiz.name.trim()}
+                disabled={
+                  deleting || !deleteExported || deleteConfirmName.trim() !== deleteBiz.name.trim()
+                }
               >
                 <Trash className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{deleting ? 'Deleting...' : 'Delete Permanently'}</span>
+                <span>{deleting ? 'Archiving...' : 'Archive Business'}</span>
               </Button>
             </DialogFooter>
           </form>

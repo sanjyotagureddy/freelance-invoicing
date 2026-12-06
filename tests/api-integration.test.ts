@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import zlib from 'node:zlib';
 import { getDataPaths, openDatabase } from '../server/db/database.ts';
 import { seedDemoDataIfEmpty } from '../server/db/seedDemo.ts';
@@ -656,6 +657,7 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     assert.equal(signRes.data.signatureVerification.signed, true);
     assert.equal(signRes.data.signatureVerification.valid, true);
     assert.equal(signRes.data.signatureVerification.signedBy, 'Alpha Consulting LLP');
+    assert.equal(signRes.data.signatureVerification.signedByUser, 'admin');
 
     const signedDetail = await jsonReq(
       srv.baseUrl,
@@ -665,6 +667,7 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
       token
     );
     assert.equal(signedDetail.data.signatureVerification.valid, true);
+    assert.equal(signedDetail.data.signatureVerification.signedByUser, 'admin');
 
     const minPdf = await fetch(
       `${srv.baseUrl}/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}/pdf`,
@@ -674,14 +677,59 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     const minPdfBuf = Buffer.from(await minPdf.arrayBuffer());
     assert.equal(minPdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
 
-    // Verify PDF streams do NOT contain non-accreditation notice, and DO reflect digital sign marker
+    // Verify PDF streams do NOT contain non-accreditation notice, and DO reflect honest self-signed seal wording
     const cleanedHexChunks = extractPdfStreamText(minPdfBuf);
     assert.ok(cleanedHexChunks.length > 0);
     assert.equal(cleanedHexChunks.includes('NOT accredited'), false);
     assert.equal(cleanedHexChunks.includes('Chartered Accountant'), false);
-    assert.ok(cleanedHexChunks.includes('DIGITALLY SIGNED'));
+    assert.ok(cleanedHexChunks.includes('SELF-SIGNED INTEGRITY SEAL'));
     assert.ok(cleanedHexChunks.includes('Ed25519'));
-    assert.ok(cleanedHexChunks.includes('no physical signature is required'));
+    assert.ok(cleanedHexChunks.includes('not a CA-issued DSC'));
+    assert.ok(minPdfBuf.toString('latin1').includes('LEKHYRA_SEAL_V1:'));
+
+    // Standalone .lekhyra-seal.json export & DB-independent /verify-seal verifier (JSON + PDF + tamper detection)
+    const proofRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}/seal-proof`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(proofRes.status, 200);
+    assert.equal(proofRes.data.format, 'lekhyra-seal-v1');
+    assert.equal(proofRes.data.signedByUser, 'admin');
+    const parsedSignedPayload = JSON.parse(proofRes.data.payloadJson);
+    assert.ok('bankAccount' in parsedSignedPayload);
+    assert.ok('taxDetails' in parsedSignedPayload);
+    assert.ok('tdsDetails' in parsedSignedPayload);
+    assert.ok('dueDate' in parsedSignedPayload);
+    assert.ok('notes' in parsedSignedPayload);
+
+    const verifyJsonRes = await jsonReq(srv.baseUrl, '/verify-seal', 'POST', {
+      proofJson: JSON.stringify(proofRes.data),
+    });
+    assert.equal(verifyJsonRes.status, 200);
+    assert.equal(verifyJsonRes.data.valid, true);
+    assert.equal(verifyJsonRes.data.signedByUser, 'admin');
+
+    const verifyPdfRes = await jsonReq(srv.baseUrl, '/verify-seal', 'POST', {
+      pdfBase64: minPdfBuf.toString('base64'),
+    });
+    assert.equal(verifyPdfRes.status, 200);
+    assert.equal(verifyPdfRes.data.valid, true);
+
+    const tamperedProof = {
+      ...proofRes.data,
+      payloadJson: proofRes.data.payloadJson.replace(
+        `"netPayablePaise":${parsedSignedPayload.totals.netPayablePaise}`,
+        '"netPayablePaise":1'
+      ),
+    };
+    const tamperedVerifyRes = await jsonReq(srv.baseUrl, '/verify-seal', 'POST', {
+      proofJson: JSON.stringify(tamperedProof),
+    });
+    assert.equal(tamperedVerifyRes.status, 200);
+    assert.equal(tamperedVerifyRes.data.valid, false);
 
     // Change template after invoice creation & verify signature stays valid + printer-friendly PDF renders
     const switchTmplRes = await jsonReq(
@@ -702,6 +750,19 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
       token
     );
     assert.equal(detailAfterTmplSwitch.data.signatureVerification.valid, true);
+
+    // Mutating due_date / notes / bank details on a sealed invoice must invalidate verification
+    srv.ctx.db
+      .prepare("UPDATE invoices SET notes = 'Tampered bank redirect note' WHERE id = ?")
+      .run(minInvRes.data.invoice.id);
+    const detailAfterTamper = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(detailAfterTamper.data.signatureVerification.valid, false);
 
     const pfPdf = await fetch(
       `${srv.baseUrl}/businesses/${biz1Id}/invoices/${minInvRes.data.invoice.id}/pdf?printerFriendly=1`,
@@ -1108,7 +1169,205 @@ test('Hot SQLite backup, integrity verification, and disaster recovery restore',
     assert.equal(badStatus.data.status.directoryAccessible, false);
     assert.ok(badStatus.data.status.directoryError);
 
-    // Restore backup
+    // Disallowed arbitrary paths outside approved backup directories return 403
+    const unapprovedVerify = await jsonReq(
+      srv.baseUrl,
+      '/backups/verify',
+      'POST',
+      { filePath: path.join(os.tmpdir(), 'outside-backup.db') },
+      token
+    );
+    assert.equal(unapprovedVerify.status, 403);
+
+    // Non-admin user cannot inspect backup paths or run integrity checks
+    const nonAdminRes = await jsonReq(
+      srv.baseUrl,
+      '/users',
+      'POST',
+      {
+        username: 'backupviewer',
+        fullName: 'Backup Viewer',
+        password: 'ViewerPassword123!',
+        role: 'viewer',
+      },
+      token
+    );
+    assert.equal(nonAdminRes.status, 201);
+    const viewerToken = await loginAs(srv.baseUrl, 'backupviewer', 'ViewerPassword123!');
+    const viewerBackupsRes = await jsonReq(srv.baseUrl, '/backups', 'GET', undefined, viewerToken);
+    assert.equal(viewerBackupsRes.status, 403);
+    const viewerIntegrityRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/integrity',
+      'GET',
+      undefined,
+      viewerToken
+    );
+    assert.equal(viewerIntegrityRes.status, 403);
+
+    // Interactive filesystem browser + open-path endpoints require admin and enforce safety bounds
+    const viewerBrowseRes = await jsonReq(
+      srv.baseUrl,
+      `/backups/fs/browse?mode=directory&path=${encodeURIComponent(tempRoot)}`,
+      'GET',
+      undefined,
+      viewerToken
+    );
+    assert.equal(viewerBrowseRes.status, 403);
+
+    const mkdirRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/fs/mkdir',
+      'POST',
+      { parentPath: tempRoot, folderName: 'CustomPickerFolder' },
+      token
+    );
+    assert.equal(mkdirRes.status, 201);
+    const pickerFolder = mkdirRes.data.createdPath as string;
+    assert.ok(fs.existsSync(pickerFolder));
+
+    const badMkdirRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/fs/mkdir',
+      'POST',
+      { parentPath: tempRoot, folderName: '../escape' },
+      token
+    );
+    assert.equal(badMkdirRes.status, 400);
+
+    const browseRes = await jsonReq(
+      srv.baseUrl,
+      `/backups/fs/browse?mode=directory&path=${encodeURIComponent(tempRoot)}`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(browseRes.status, 200);
+    assert.ok(
+      (browseRes.data.entries as any[]).some(
+        (e) => e.name === 'CustomPickerFolder' && e.kind === 'directory'
+      )
+    );
+
+    const approveDirRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/fs/approve',
+      'POST',
+      { kind: 'directory', targetPath: pickerFolder },
+      token
+    );
+    assert.equal(approveDirRes.status, 200);
+    const customSnapshotRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/create',
+      'POST',
+      { targetDir: pickerFolder },
+      token
+    );
+    assert.equal(customSnapshotRes.status, 201);
+    const customSnapshotPath = customSnapshotRes.data.backup.filePath as string;
+
+    const browseFilesRes = await jsonReq(
+      srv.baseUrl,
+      `/backups/fs/browse?mode=file&path=${encodeURIComponent(pickerFolder)}`,
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(browseFilesRes.status, 200);
+    assert.ok((browseFilesRes.data.entries as any[]).some((e) => e.kind === 'file'));
+
+    const prevNoSpawn = process.env.LEKHYRA_NO_OS_SPAWN;
+    process.env.LEKHYRA_NO_OS_SPAWN = '1';
+    try {
+      const configuredUncreatedDir = path.join(tempRoot, 'NewlyConfiguredBackups');
+      await jsonReq(
+        srv.baseUrl,
+        '/settings',
+        'PUT',
+        { backupDirectory: configuredUncreatedDir },
+        token
+      );
+      const openDirRes = await jsonReq(
+        srv.baseUrl,
+        '/backups/open-path',
+        'POST',
+        { targetPath: configuredUncreatedDir },
+        token
+      );
+      assert.equal(openDirRes.status, 200);
+      assert.equal(fs.existsSync(configuredUncreatedDir), true);
+
+      const openOutsideRes = await jsonReq(
+        srv.baseUrl,
+        '/backups/open-path',
+        'POST',
+        { targetPath: os.tmpdir() },
+        token
+      );
+      assert.equal(openOutsideRes.status, 403);
+
+      const viewerOpenRes = await jsonReq(
+        srv.baseUrl,
+        '/backups/open-path',
+        'POST',
+        { targetPath: configuredUncreatedDir },
+        viewerToken
+      );
+      assert.equal(viewerOpenRes.status, 403);
+      assert.ok(fs.existsSync(customSnapshotPath));
+    } finally {
+      if (prevNoSpawn !== undefined) process.env.LEKHYRA_NO_OS_SPAWN = prevNoSpawn;
+      else delete process.env.LEKHYRA_NO_OS_SPAWN;
+      await jsonReq(srv.baseUrl, '/settings', 'PUT', { backupDirectory: badPath }, token);
+    }
+
+    // Integrity check caches across repeated calls and refreshes when requested
+    const firstIntegrity = await jsonReq(
+      srv.baseUrl,
+      '/backups/integrity',
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(firstIntegrity.status, 200);
+    assert.equal(firstIntegrity.data.integrity.ok, true);
+    const secondIntegrity = await jsonReq(
+      srv.baseUrl,
+      '/backups/integrity',
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(secondIntegrity.status, 200);
+    assert.equal(secondIntegrity.data.integrity.cached, true);
+    const forcedIntegrity = await jsonReq(
+      srv.baseUrl,
+      '/backups/integrity?refresh=1',
+      'GET',
+      undefined,
+      token
+    );
+    assert.equal(forcedIntegrity.status, 200);
+    assert.equal(forcedIntegrity.data.integrity.cached, false);
+
+    // Newer-schema backup file is rejected safely on restore
+    const futureBackupPath = path.join(path.dirname(backupPath), 'future-backup.db');
+    fs.copyFileSync(backupPath, futureBackupPath);
+    const futureProbe = new DatabaseSync(futureBackupPath);
+    futureProbe.exec('PRAGMA user_version = 999;');
+    futureProbe.close();
+    const futureRestoreRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/restore',
+      'POST',
+      { filePath: futureBackupPath },
+      token
+    );
+    assert.equal(futureRestoreRes.status, 400);
+    assert.equal(futureRestoreRes.data.code, 'SCHEMA_VERSION_TOO_NEW');
+
+    // Restore backup (invalidates existing sessions afterwards)
     const restoreRes = await jsonReq(
       srv.baseUrl,
       '/backups/restore',
@@ -1117,20 +1376,88 @@ test('Hot SQLite backup, integrity verification, and disaster recovery restore',
       token
     );
     assert.equal(restoreRes.status, 200);
+    assert.equal(restoreRes.data.sessionsInvalidated, true);
 
-    // Verify restored state only has Client Before Backup
-    const clientsAfterRestore = await jsonReq(
+    const staleSessionRes = await jsonReq(
       srv.baseUrl,
       `/businesses/${bizId}/clients`,
       'GET',
       undefined,
       token
     );
+    assert.equal(staleSessionRes.status, 401);
+
+    // Sign in again and verify restored state only has Client Before Backup
+    const freshToken = await loginAs(srv.baseUrl, 'admin', 'AdminPassword123!');
+    const clientsAfterRestore = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'GET',
+      undefined,
+      freshToken
+    );
     assert.equal(clientsAfterRestore.data.clients.length, 1);
     assert.equal(clientsAfterRestore.data.clients[0].name, 'Client Before Backup');
 
-    const integrityRes = await jsonReq(srv.baseUrl, '/backups/integrity', 'GET', undefined, token);
+    const integrityRes = await jsonReq(
+      srv.baseUrl,
+      '/backups/integrity?refresh=1',
+      'GET',
+      undefined,
+      freshToken
+    );
     assert.equal(integrityRes.data.integrity.ok, true);
+
+    // C5: Audit entries recorded AFTER the backup snapshot are carried across restore with intact hash chain
+    const auditAfterRestore = await jsonReq(
+      srv.baseUrl,
+      '/audit-logs?pageSize=100',
+      'GET',
+      undefined,
+      freshToken
+    );
+    assert.equal(auditAfterRestore.status, 200);
+    assert.equal(auditAfterRestore.data.chainStatus.valid, true);
+    const auditActions = (auditAfterRestore.data.logs as any[]).map((l) => l.action);
+    assert.ok(auditActions.includes('BACKUP_RESTORED'));
+    // Pre-restore mutation / failure attempts carried forward cleanly across the restore
+    assert.ok(
+      auditActions.includes('BACKUP_VERIFY_FAILED') || auditActions.includes('USER_CREATED')
+    );
+
+    // C5: Append-only SQLite triggers forbid UPDATE and DELETE on audit_logs
+    assert.throws(() => {
+      srv.ctx.db.prepare("UPDATE audit_logs SET action = 'TAMPERED' WHERE id = 1").run();
+    }, /append-only/i);
+    assert.throws(() => {
+      srv.ctx.db.prepare('DELETE FROM audit_logs WHERE id = 1').run();
+    }, /append-only/i);
+
+    // C5: Audit-log LIKE search escapes % and _ so wildcards do not match everything
+    const pctSearch = await jsonReq(
+      srv.baseUrl,
+      '/audit-logs?search=%25',
+      'GET',
+      undefined,
+      freshToken
+    );
+    assert.equal(pctSearch.status, 200);
+    assert.equal(pctSearch.data.total, 0);
+    const underscoreSearch = await jsonReq(
+      srv.baseUrl,
+      '/audit-logs?search=_&pageSize=100',
+      'GET',
+      undefined,
+      freshToken
+    );
+    assert.equal(underscoreSearch.status, 200);
+    assert.ok(
+      (underscoreSearch.data.logs as any[]).every((l) =>
+        [l.changed_by, l.action, l.entity_type, l.reason || '', l.new_values_json || '']
+          .join(' ')
+          .includes('_')
+      )
+    );
   } finally {
     await srv.close();
     if (prevDataDir !== undefined) process.env.DATA_DIR = prevDataDir;
@@ -1268,27 +1595,89 @@ test('Tenant deletion removes scoped records, blocks deleting last tenant, and p
     assert.equal(b2Res.status, 201);
     const b2Id = b2Res.data.business.id as number;
 
-    // Admin deletes the first (default) business
+    // Admin archive requires exact confirmName AND prior export of business records
+    const mismatchDelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}`,
+      'DELETE',
+      { confirmName: 'Wrong Name', reason: 'Mismatch test' },
+      adminToken
+    );
+    assert.equal(mismatchDelRes.status, 400);
+    assert.equal(mismatchDelRes.data.code, 'CONFIRM_NAME_MISMATCH');
+
+    const noExportDelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}`,
+      'DELETE',
+      { confirmName: 'Primary Tenant', reason: 'Missing export check' },
+      adminToken
+    );
+    assert.equal(noExportDelRes.status, 400);
+    assert.equal(noExportDelRes.data.code, 'EXPORT_REQUIRED');
+
+    const archiveExportRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}/export`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(archiveExportRes.status, 200);
+    assert.equal(archiveExportRes.data.format, 'lekhyra-business-archive-v1');
+    assert.equal(archiveExportRes.data.business.id, b1Id);
+    assert.equal(archiveExportRes.data.invoices.length, 1);
+
+    // Admin soft-deletes/archives the first (default) business
     const delRes = await jsonReq(
       srv.baseUrl,
       `/businesses/${b1Id}`,
       'DELETE',
-      { reason: 'Cleanup test tenant' },
+      { confirmName: 'Primary Tenant', reason: 'Cleanup test tenant' },
       adminToken
     );
     assert.equal(delRes.status, 200);
     assert.equal(delRes.data.deletedBusinessId, b1Id);
+    assert.equal(delRes.data.archived, true);
 
-    // Remaining business becomes default and deleted business rows are gone
+    // Remaining business becomes default, archived business is hidden from active APIs
     const listRes = await jsonReq(srv.baseUrl, '/businesses', 'GET', undefined, adminToken);
     assert.equal(listRes.data.businesses.length, 1);
     assert.equal(listRes.data.businesses[0].id, b2Id);
     assert.equal(listRes.data.businesses[0].is_default, 1);
 
-    const orphanInvoices = srv.ctx.db
+    const archivedInvGet = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${b1Id}/invoices`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(archivedInvGet.status, 404);
+
+    // Statutory retention: invoices and audit logs for archived business remain preserved in SQLite
+    const retainedBizRow = srv.ctx.db
+      .prepare('SELECT deleted_at, deleted_by, is_active, is_default FROM businesses WHERE id = ?')
+      .get(b1Id) as {
+      deleted_at: string | null;
+      deleted_by: string | null;
+      is_active: number;
+      is_default: number;
+    };
+    assert.ok(retainedBizRow.deleted_at);
+    assert.equal(retainedBizRow.deleted_by, 'admin');
+    assert.equal(retainedBizRow.is_active, 0);
+    assert.equal(retainedBizRow.is_default, 0);
+
+    const retainedInvoices = srv.ctx.db
       .prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE business_id = ?')
       .get(b1Id) as { cnt: number };
-    assert.equal(orphanInvoices.cnt, 0);
+    assert.equal(retainedInvoices.cnt, 1);
+
+    const retainedAuditRows = srv.ctx.db
+      .prepare('SELECT COUNT(*) AS cnt FROM audit_logs WHERE business_id = ?')
+      .get(b1Id) as { cnt: number };
+    assert.ok(retainedAuditRows.cnt >= 2);
   } finally {
     await srv.close();
   }
@@ -1566,7 +1955,12 @@ test('First-run setup, password policy, forced password change, opt-in demo load
       srv.baseUrl,
       `/businesses/${bizId}/invoices/${targetInvId}/payments`,
       'POST',
-      { paymentDate: '2026-08-19', amountPaise: 300000, paymentMode: 'NEFT' },
+      {
+        paymentDate: '2026-08-19',
+        amountPaise: 300000,
+        paymentMode: 'NEFT',
+        referenceNumber: 'UTR-PART-PDF-01',
+      },
       adminToken
     );
     assert.equal(partPayRes.status, 201);
@@ -1585,7 +1979,145 @@ test('First-run setup, password policy, forced password change, opt-in demo load
     );
     assert.equal(belowPaidRes.status, 400);
 
-    // Cancelled invoice cannot be modified (409 Conflict)
+    // Overpayment guard rejects payment exceeding remaining balance
+    const overPayRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}/payments`,
+      'POST',
+      { paymentDate: '2026-08-20', amountPaise: 99999999, paymentMode: 'NEFT' },
+      adminToken
+    );
+    assert.equal(overPayRes.status, 400);
+    assert.equal(overPayRes.data.code, 'OVERPAYMENT_NOT_ALLOWED');
+
+    // GST Rule 46(b) rejects manual numbers > 16 chars or invalid characters & prefix overflow
+    const badRule46Num = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-20',
+        invoiceNumber: 'INV-2026-27-TOO-LONG-99',
+        items: [{ description: 'Test', quantityMilli: 1000, unitPricePaise: 100000 }],
+      },
+      adminToken
+    );
+    assert.equal(badRule46Num.status, 400);
+    assert.equal(badRule46Num.data.code, 'VALIDATION_ERROR');
+
+    const badPrefixBiz = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}`,
+      'PUT',
+      { invoice_prefix: 'VERYLONGPFX' },
+      adminToken
+    );
+    assert.equal(badPrefixBiz.status, 400);
+
+    // Chronological date warning surfaces when invoiceDate precedes latest issued invoice
+    const earlierDateInv = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId: cRes2.data.client.id,
+        invoiceDate: '2026-08-01',
+        items: [
+          { description: 'Backdated Warning Check', quantityMilli: 1000, unitPricePaise: 100000 },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(earlierDateInv.status, 201);
+    assert.ok(
+      Array.isArray(earlierDateInv.data.warnings) && earlierDateInv.data.warnings.length > 0
+    );
+
+    const partPdfResp = await fetch(
+      `${srv.baseUrl}/businesses/${bizId}/invoices/${targetInvId}/pdf`,
+      {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }
+    );
+    assert.equal(partPdfResp.status, 200);
+    const partPdfText = extractPdfStreamText(Buffer.from(await partPdfResp.arrayBuffer()));
+    assert.ok(partPdfText.includes('PAYMENT RECEIPTS LOG'));
+    assert.ok(partPdfText.includes('UTR-PART-PDF-01'));
+    assert.ok(partPdfText.includes('NEFT'));
+
+    // Fully paid invoice PDF logs receipts and omits "SCAN TO PAY VIA UPI"
+    const paidInvId = earlierDateInv.data.invoice.id as number;
+    const paidPayRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${paidInvId}/payments`,
+      'POST',
+      {
+        paymentDate: '2026-08-21',
+        amountPaise: earlierDateInv.data.invoice.remaining_balance_paise,
+        paymentMode: 'UPI',
+        referenceNumber: 'UPI-FULL-PDF-99',
+        notes: 'Final settlement',
+      },
+      adminToken
+    );
+    assert.equal(paidPayRes.status, 201);
+    assert.equal(paidPayRes.data.invoice.status, 'PAID');
+    const paidPdfResp = await fetch(
+      `${srv.baseUrl}/businesses/${bizId}/invoices/${paidInvId}/pdf`,
+      {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }
+    );
+    assert.equal(paidPdfResp.status, 200);
+    const paidPdfText = extractPdfStreamText(Buffer.from(await paidPdfResp.arrayBuffer()));
+    assert.ok(paidPdfText.includes('PAYMENT RECEIPTS LOG'));
+    assert.ok(paidPdfText.includes('UPI-FULL-PDF-99'));
+    assert.ok(paidPdfText.includes('Paid in Full'));
+    assert.equal(paidPdfText.includes('SCAN TO PAY VIA UPI'), false);
+
+    // Cancel blocked while active partial payment exists, allowed after reversing payment
+    const blockedCancelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}/cancel`,
+      'PUT',
+      { reason: 'Cancel before reversal' },
+      adminToken
+    );
+    assert.equal(blockedCancelRes.status, 409);
+
+    const reversePayRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}/payments/${partPayRes.data.payment.id}/reverse`,
+      'POST',
+      { reason: 'Refunded client before cancellation' },
+      adminToken
+    );
+    assert.equal(reversePayRes.status, 200);
+    assert.equal(reversePayRes.data.payment.is_reversed, 1);
+    assert.equal(reversePayRes.data.invoice.status, 'ISSUED');
+    assert.equal(reversePayRes.data.invoice.actual_cash_received_paise, 0);
+
+    // Reversed payment should no longer show as a received payment on the invoice PDF
+    const postRevPdfResp = await fetch(
+      `${srv.baseUrl}/businesses/${bizId}/invoices/${targetInvId}/pdf`,
+      { headers: { Authorization: `Bearer ${adminToken}` } }
+    );
+    assert.equal(postRevPdfResp.status, 200);
+    const postRevPdfText = extractPdfStreamText(Buffer.from(await postRevPdfResp.arrayBuffer()));
+    assert.equal(postRevPdfText.includes('PAYMENT RECEIPTS LOG'), false);
+
+    // Cancellation reason validation rejects short reason
+    const shortCancelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}/cancel`,
+      'PUT',
+      { reason: 'no' },
+      adminToken
+    );
+    assert.equal(shortCancelRes.status, 400);
+
+    // Cancelled invoice succeeds now, cannot be cancelled twice or modified (409 Conflict)
     const cancelRes = await jsonReq(
       srv.baseUrl,
       `/businesses/${bizId}/invoices/${targetInvId}/cancel`,
@@ -1594,6 +2126,15 @@ test('First-run setup, password policy, forced password change, opt-in demo load
       adminToken
     );
     assert.equal(cancelRes.status, 200);
+
+    const doubleCancelRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${targetInvId}/cancel`,
+      'PUT',
+      { reason: 'Double cancel attempt' },
+      adminToken
+    );
+    assert.equal(doubleCancelRes.status, 409);
 
     const cancelledModifyRes = await jsonReq(
       srv.baseUrl,
@@ -1636,6 +2177,13 @@ test('First-run setup, password policy, forced password change, opt-in demo load
       'platform'
     );
     assert.equal(regOptRes.data.options.authenticatorSelection?.userVerification, 'required');
+    // C7: Server pins rpID to 'localhost' rather than client IP or untrusted Origin
+    assert.equal(regOptRes.data.options.rp?.id, 'localhost');
+    const regChRow = srv.ctx.db
+      .prepare('SELECT rp_id, origin FROM webauthn_challenges WHERE id = ?')
+      .get(regOptRes.data.challengeId) as { rp_id: string; origin: string };
+    assert.equal(regChRow.rp_id, 'localhost');
+    assert.match(regChRow.origin, /^http:\/\/localhost:\d+$/);
 
     // Invalid registration verify fails closed
     const badRegVerify = await jsonReq(
@@ -1687,6 +2235,22 @@ test('First-run setup, password policy, forced password change, opt-in demo load
     );
     assert.equal(credsListRes.data.credentials.length, 1);
 
+    // Uniform status & login/options do not leak whether a specific username has passkeys
+    const webauthnStatusUnknown = await jsonReq(
+      srv.baseUrl,
+      '/auth/webauthn/status?username=no_such_user_xyz'
+    );
+    assert.equal(webauthnStatusUnknown.status, 200);
+    assert.equal(webauthnStatusUnknown.data.enrolledCount, 1);
+    assert.equal(webauthnStatusUnknown.data.hasUserPasskeys, true);
+
+    const unknownLoginOptRes = await jsonReq(srv.baseUrl, '/auth/webauthn/login/options', 'POST', {
+      username: 'no_such_user_xyz',
+    });
+    assert.equal(unknownLoginOptRes.status, 200);
+    assert.equal(unknownLoginOptRes.data.options.allowCredentials.length, 1);
+    assert.notEqual(unknownLoginOptRes.data.options.allowCredentials[0].id, 'cred-test-1');
+
     const delCredRes = await jsonReq(
       srv.baseUrl,
       '/auth/webauthn/credentials/cred-test-1',
@@ -1695,6 +2259,25 @@ test('First-run setup, password policy, forced password change, opt-in demo load
       adminToken
     );
     assert.equal(delCredRes.status, 200);
+
+    // S4: Oversized login inputs rejected with 400 and unauthenticated passkey endpoints rate-limited
+    const giantLoginRes = await jsonReq(srv.baseUrl, '/auth/login', 'POST', {
+      username: 'u'.repeat(120),
+      password: 'Password123!',
+    });
+    assert.equal(giantLoginRes.status, 400);
+    assert.equal(giantLoginRes.data.code, 'VALIDATION_ERROR');
+
+    let hitPasskeyRateLimit = false;
+    for (let i = 0; i < 25; i++) {
+      const r = await jsonReq(srv.baseUrl, '/auth/webauthn/login/options', 'POST', {});
+      if (r.status === 429) {
+        assert.equal(r.data.code, 'WEBAUTHN_RATE_LIMITED');
+        hitPasskeyRateLimit = true;
+        break;
+      }
+    }
+    assert.equal(hitPasskeyRateLimit, true);
 
     // Pre-baked release update check tests (auth required + 404/offline/up_to_date/update_available)
     const unauthUpdateRes = await jsonReq(srv.baseUrl, '/updates/check');

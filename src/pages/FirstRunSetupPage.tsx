@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import {
   CheckCircle,
+  Copy,
   Database,
   Eye,
   EyeSlash,
   FolderOpen,
   HardDrive,
+  Key,
   Moon,
   ShieldCheck,
   Sun,
@@ -21,6 +23,7 @@ import {
   type UserDTO,
 } from '../../shared/types';
 import { apiRequest, getFieldErrorMap, setAuthToken } from '../api';
+import { DirectoryPickerDialog } from '../components/DirectoryPickerDialog';
 import { LegalModal } from '../components/LegalModal';
 import { Alert } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
@@ -39,6 +42,7 @@ export function FirstRunSetupPage({
   const { theme, toggleTheme } = useTheme();
   const [step, setStep] = useState<'account' | 'backup'>('account');
   const [createdUser, setCreatedUser] = useState<UserDTO | null>(null);
+  const [setupDirPickerOpen, setSetupDirPickerOpen] = useState(false);
 
   const [username, setUsername] = useState('admin');
   const [fullName, setFullName] = useState('');
@@ -53,11 +57,41 @@ export function FirstRunSetupPage({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
-  // Step 2: Backup folder state
+  // Step 2: Backup folder & recovery key state
   const [backupDirectory, setBackupDirectory] = useState('');
   const [autoBackupEnabled, setAutoBackupEnabled] = useState(true);
   const [savingBackup, setSavingBackup] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
+  const [recoveryKid, setRecoveryKid] = useState<string | null>(null);
+  const [loadingRecoveryCode, setLoadingRecoveryCode] = useState(false);
+  const [copiedRecovery, setCopiedRecovery] = useState(false);
+
+  const handleRevealRecoveryCode = async () => {
+    setLoadingRecoveryCode(true);
+    try {
+      const res = await apiRequest<{ recoveryCode: string; activeKid: string }>(
+        '/backups/recovery-code'
+      );
+      setRecoveryCode(res.recoveryCode);
+      setRecoveryKid(res.activeKid);
+      setCopiedRecovery(false);
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Unable to generate recovery code.');
+    } finally {
+      setLoadingRecoveryCode(false);
+    }
+  };
+
+  const handleCopyRecoveryCode = async () => {
+    if (!recoveryCode) return;
+    try {
+      await navigator.clipboard.writeText(recoveryCode);
+      setCopiedRecovery(true);
+    } catch {
+      // ignore clipboard errors cleanly
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,7 +142,10 @@ export function FirstRunSetupPage({
   };
 
   const handleBrowseFolder = async () => {
-    if (!window.desktopApp?.chooseDirectory) return;
+    if (!window.desktopApp?.chooseDirectory) {
+      setSetupDirPickerOpen(true);
+      return;
+    }
     const chosen = await window.desktopApp.chooseDirectory(
       'Choose Auto-Backup Folder (e.g. OneDrive or External Drive)'
     );
@@ -473,16 +510,14 @@ export function FirstRunSetupPage({
                       onChange={(e) => setBackupDirectory(e.target.value)}
                       placeholder="e.g. C:\Users\You\OneDrive\Lekhyra-Backups"
                     />
-                    {window.desktopApp?.chooseDirectory && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => void handleBrowseFolder()}
-                      >
-                        <FolderOpen className="h-4 w-4" aria-hidden="true" />
-                        <span>Browse</span>
-                      </Button>
-                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void handleBrowseFolder()}
+                    >
+                      <FolderOpen className="h-4 w-4" aria-hidden="true" />
+                      <span>Browse</span>
+                    </Button>
                   </div>
                 </div>
 
@@ -501,10 +536,56 @@ export function FirstRunSetupPage({
                   </span>
                 </label>
 
-                <Alert variant="info" title="Encryption & Recovery Notice">
-                  Bank account numbers are encrypted locally using AES-256-GCM and protected by your
-                  OS user session. Export backups regularly from <strong>Backup &amp; Data</strong>.
-                </Alert>
+                <div className="rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)]/50 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                      <Key className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+                      <span>Portable Recovery Key (Recommended)</span>
+                    </div>
+                    {recoveryKid && (
+                      <span className="font-mono text-xs text-[var(--text-muted)]">
+                        ID {recoveryKid}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Bank account details are locked to this Windows user account. Save your recovery
+                    code or export a passphrase-wrapped{' '}
+                    <code className="font-mono">.lekhyra-key</code> file in{' '}
+                    <strong>Backup &amp; Data</strong> so you can recover on a new PC.
+                  </p>
+                  {recoveryCode ? (
+                    <div className="space-y-2">
+                      <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 font-mono text-xs break-all text-[var(--text-primary)] select-all">
+                        {recoveryCode}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleCopyRecoveryCode()}
+                      >
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {copiedRecovery ? 'Copied Recovery Code' : 'Copy Recovery Code'}
+                        </span>
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={loadingRecoveryCode}
+                      onClick={() => void handleRevealRecoveryCode()}
+                    >
+                      <Key className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {loadingRecoveryCode ? 'Generating...' : 'Reveal Printable Recovery Code'}
+                      </span>
+                    </Button>
+                  )}
+                </div>
 
                 <div className="flex flex-wrap gap-2.5">
                   <Button
@@ -536,6 +617,17 @@ export function FirstRunSetupPage({
         initialDoc={legalDoc ?? 'disclaimer'}
         onOpenChange={(open) => {
           if (!open) setLegalDoc(null);
+        }}
+      />
+      <DirectoryPickerDialog
+        open={setupDirPickerOpen}
+        mode="directory"
+        title="Choose Auto-Backup Folder (e.g. OneDrive or External Drive)"
+        initialPath={backupDirectory}
+        onOpenChange={setSetupDirPickerOpen}
+        onSelect={(chosen) => {
+          setBackupDirectory(chosen);
+          setBackupError(null);
         }}
       />
     </div>

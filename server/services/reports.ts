@@ -434,7 +434,7 @@ export function generateReportData(
                 MAX(p.payment_date) AS last_payment
          FROM payments p
          LEFT JOIN bank_accounts ba ON ba.id = p.bank_account_id AND ba.business_id = p.business_id
-         WHERE p.business_id = ? ${extra}
+         WHERE p.business_id = ? AND COALESCE(p.is_reversed, 0) = 0 ${extra}
          GROUP BY ba.id, ba.bank_name, ba.account_holder, ba.account_number_last4, ba.ifsc
          ORDER BY total_received_paise DESC`
       )
