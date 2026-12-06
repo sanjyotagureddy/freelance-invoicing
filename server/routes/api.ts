@@ -39,7 +39,14 @@ export function createApiRouter(dbOrCtx: DatabaseSync | DbContext): express.Rout
 
   // Enforce authentication and per-tenant authorization for all business routes
   router.use('/businesses', requireAuth);
-  router.use('/businesses/:businessId', requireBusinessAccess(ctx));
+  router.use('/businesses/:businessId', (req, res, next) => {
+    // Allow GET /businesses/search to reach its dedicated collection search handler
+    if (req.method === 'GET' && req.params.businessId === 'search') {
+      next();
+      return;
+    }
+    requireBusinessAccess(ctx)(req, res, next);
+  });
   router.use('/businesses/:businessId/*splat', (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return requireWriteRole(req, res, next);

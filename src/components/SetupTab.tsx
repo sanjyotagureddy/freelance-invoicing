@@ -1,8 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Check, FileText, GearSix, PencilSimple, PlusCircle, Star, Users } from '@phosphor-icons/react';
+import {
+  Check,
+  FileText,
+  GearSix,
+  PencilSimple,
+  PlusCircle,
+  Power,
+  Star,
+  Trash,
+  Users,
+} from '@phosphor-icons/react';
 import { INDIAN_STATES } from '../../shared/indianStates';
 import type {
   BankAccountPublic,
+  CatalogItemKind,
   Client,
   GstRate,
   GstTaxabilityType,
@@ -18,9 +29,9 @@ import { Alert } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
 import { EmptyState } from './ui/empty-state';
 import { Input, Label, Select, Switch, Textarea } from './ui/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 import { TabsList } from './ui/tabs';
 
 interface Props {
@@ -47,9 +58,12 @@ export const SetupTab: React.FC<Props> = ({
   const [subTab, setSubTab] = useState<'clients' | 'services' | 'templates'>('clients');
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Client form
+  // Client form (add or manage existing client)
+  const [editingClient, setEditingClient] = useState<Client | null>(null);
+  const [deletingClient, setDeletingClient] = useState<Client | null>(null);
   const [cName, setCName] = useState('');
   const [cEmail, setCEmail] = useState('');
+  const [cPhone, setCPhone] = useState('');
   const [cAddress, setCAddress] = useState('');
   const [cState, setCState] = useState('27');
   const [cPan, setCPan] = useState('');
@@ -59,11 +73,13 @@ export const SetupTab: React.FC<Props> = ({
   const [cTdsRuleId, setCTdsRuleId] = useState('');
   const [cTdsMode, setCTdsMode] = useState<string>('');
   const [cBankId, setCBankId] = useState('');
+  const [cIsActive, setCIsActive] = useState(true);
 
   // Service form (add or configure existing preset)
   const [editingService, setEditingService] = useState<ServiceItem | null>(null);
   const [sName, setSName] = useState('');
   const [sDesc, setSDesc] = useState('');
+  const [sItemKind, setSItemKind] = useState<CatalogItemKind>('SERVICE');
   const [sSac, setSSac] = useState('998314');
   const [sPrice, setSPrice] = useState('25000');
   const [sGstRateId, setSGstRateId] = useState('');
@@ -73,6 +89,8 @@ export const SetupTab: React.FC<Props> = ({
   const [footerDrafts, setFooterDrafts] = useState<Record<number, string>>({});
 
   useEffect(() => {
+    setEditingClient(null);
+    setDeletingClient(null);
     setEditingService(null);
   }, [businessId]);
 
@@ -84,34 +102,116 @@ export const SetupTab: React.FC<Props> = ({
     setPriceDrafts(next);
   }, [services]);
 
-  const createClient = async (e: React.FormEvent) => {
+  const startEditClient = (c: Client) => {
+    setEditingClient(c);
+    setCName(c.name);
+    setCEmail(c.email || '');
+    setCPhone(c.phone || '');
+    setCAddress(c.billing_address);
+    setCState(c.state_code);
+    setCPan(c.pan || '');
+    setCGstin(c.gstin || '');
+    setCTreatment(c.gst_treatment);
+    setCGstRateId(c.default_gst_rate_id ? String(c.default_gst_rate_id) : '');
+    setCTdsRuleId(c.default_tds_rule_id ? String(c.default_tds_rule_id) : '');
+    setCTdsMode(c.tds_override_mode || '');
+    setCBankId(c.preferred_bank_account_id ? String(c.preferred_bank_account_id) : '');
+    setCIsActive(c.is_active === 1);
+    setMsg(null);
+  };
+
+  const resetClientForm = () => {
+    setEditingClient(null);
+    setCName('');
+    setCEmail('');
+    setCPhone('');
+    setCAddress('');
+    setCState('27');
+    setCPan('');
+    setCGstin('');
+    setCTreatment('REGISTERED');
+    setCGstRateId('');
+    setCTdsRuleId('');
+    setCTdsMode('');
+    setCBankId('');
+    setCIsActive(true);
+  };
+
+  const saveClient = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
+    const payload = {
+      name: cName.trim(),
+      email: cEmail.trim() || null,
+      phone: cPhone.trim() || null,
+      billing_address: cAddress.trim(),
+      state_code: cState,
+      pan: cPan.trim() || null,
+      gstin: cGstin.trim() || null,
+      gst_treatment: cTreatment,
+      default_gst_rate_id: cGstRateId ? Number(cGstRateId) : null,
+      default_tds_rule_id: cTdsRuleId ? Number(cTdsRuleId) : null,
+      tds_override_mode: (cTdsMode as TdsDeductionMode) || null,
+      preferred_bank_account_id: cBankId ? Number(cBankId) : null,
+      is_active: cIsActive,
+    };
     try {
-      await apiRequest(`/businesses/${businessId}/clients`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name: cName,
-          email: cEmail.trim() || null,
-          billing_address: cAddress,
-          state_code: cState,
-          pan: cPan.trim() || null,
-          gstin: cGstin.trim() || null,
-          gst_treatment: cTreatment,
-          default_gst_rate_id: cGstRateId ? Number(cGstRateId) : null,
-          default_tds_rule_id: cTdsRuleId ? Number(cTdsRuleId) : null,
-          tds_override_mode: (cTdsMode as TdsDeductionMode) || null,
-          preferred_bank_account_id: cBankId ? Number(cBankId) : null,
-        }),
-      });
-      setCName('');
-      setCEmail('');
-      setCAddress('');
-      setCPan('');
-      setCGstin('');
-      setMsg({ type: 'success', text: 'Client created with GST, TDS, and bank preferences.' });
+      if (editingClient) {
+        await apiRequest(`/businesses/${businessId}/clients/${editingClient.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setMsg({ type: 'success', text: `Updated client "${payload.name}".` });
+      } else {
+        await apiRequest(`/businesses/${businessId}/clients`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setMsg({ type: 'success', text: 'Client created with GST, TDS, and bank preferences.' });
+      }
+      resetClientForm();
       onRefresh();
     } catch (err: any) {
+      setMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const toggleClientActive = async (c: Client) => {
+    setMsg(null);
+    try {
+      const nextActive = c.is_active !== 1;
+      await apiRequest(`/businesses/${businessId}/clients/${c.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      if (editingClient?.id === c.id) {
+        setCIsActive(nextActive);
+      }
+      setMsg({
+        type: 'success',
+        text: `Client "${c.name}" ${nextActive ? 'activated' : 'deactivated'}.`,
+      });
+      onRefresh();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const confirmDeleteClient = async () => {
+    if (!deletingClient) return;
+    setMsg(null);
+    try {
+      await apiRequest(`/businesses/${businessId}/clients/${deletingClient.id}`, {
+        method: 'DELETE',
+      });
+      if (editingClient?.id === deletingClient.id) {
+        resetClientForm();
+      }
+      setMsg({ type: 'success', text: `Deleted client "${deletingClient.name}".` });
+      setDeletingClient(null);
+      onRefresh();
+    } catch (err: any) {
+      setDeletingClient(null);
       setMsg({ type: 'error', text: err.message });
     }
   };
@@ -120,6 +220,7 @@ export const SetupTab: React.FC<Props> = ({
     setEditingService(s);
     setSName(s.name);
     setSDesc(s.description || '');
+    setSItemKind(s.item_kind === 'EXPENSE' ? 'EXPENSE' : 'SERVICE');
     setSSac(s.sac_code || '');
     setSPrice(paiseToInput(s.default_unit_price_paise));
     setSGstRateId(s.gst_rate_id ? String(s.gst_rate_id) : '');
@@ -131,6 +232,7 @@ export const SetupTab: React.FC<Props> = ({
     setEditingService(null);
     setSName('');
     setSDesc('');
+    setSItemKind('SERVICE');
     setSSac('998314');
     setSPrice('25000');
     setSGstRateId('');
@@ -148,6 +250,7 @@ export const SetupTab: React.FC<Props> = ({
     const payload = {
       name: sName,
       description: sDesc.trim() || null,
+      item_kind: sItemKind,
       sac_code: sSac.trim() || null,
       default_unit_price_paise: parseRupeesToPaise(cleanedPrice),
       gst_rate_id: sGstRateId ? Number(sGstRateId) : null,
@@ -277,19 +380,27 @@ export const SetupTab: React.FC<Props> = ({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           <Card className="xl:col-span-5">
             <CardHeader>
-              <CardTitle>Add Client (GST, TDS &amp; Bank Defaults)</CardTitle>
+              <CardTitle>
+                {editingClient
+                  ? `Manage Client: ${editingClient.name}`
+                  : 'Add Client (GST, TDS & Bank Defaults)'}
+              </CardTitle>
               <CardDescription>Auto-fills place of supply, tax treatment, and preferred account</CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={createClient} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <form onSubmit={saveClient} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <Label htmlFor="c-name">Client Name</Label>
+                    <Label htmlFor="c-name">Client Name *</Label>
                     <Input id="c-name" value={cName} onChange={(e) => setCName(e.target.value)} required />
                   </div>
                   <div>
                     <Label htmlFor="c-email">Email</Label>
                     <Input id="c-email" value={cEmail} onChange={(e) => setCEmail(e.target.value)} />
+                  </div>
+                  <div>
+                    <Label htmlFor="c-phone">Phone</Label>
+                    <Input id="c-phone" value={cPhone} onChange={(e) => setCPhone(e.target.value)} />
                   </div>
                 </div>
 
@@ -406,10 +517,28 @@ export const SetupTab: React.FC<Props> = ({
                   </div>
                 </div>
 
-                <Button variant="primary" type="submit">
-                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                  <span>Add Client</span>
-                </Button>
+                {editingClient && (
+                  <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                    <Switch checked={cIsActive} onCheckedChange={setCIsActive} />
+                    <span>Client is active for new invoices</span>
+                  </label>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="primary" type="submit">
+                    {editingClient ? (
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>{editingClient ? 'Save Client Changes' : 'Add Client'}</span>
+                  </Button>
+                  {editingClient && (
+                    <Button type="button" variant="outline" onClick={resetClientForm}>
+                      Cancel Edit
+                    </Button>
+                  )}
+                </div>
               </form>
             </CardContent>
           </Card>
@@ -417,7 +546,9 @@ export const SetupTab: React.FC<Props> = ({
           <Card className="xl:col-span-7">
             <CardHeader>
               <CardTitle>Clients ({clients.length})</CardTitle>
-              <CardDescription>Active client entities scoped to the selected business</CardDescription>
+              <CardDescription>
+                Manage client billing details, GST/TDS defaults, or active status
+              </CardDescription>
             </CardHeader>
             <CardContent className="pt-0">
               {clients.length === 0 ? (
@@ -427,37 +558,58 @@ export const SetupTab: React.FC<Props> = ({
                   description="Add your first client on the left to speed up invoicing."
                 />
               ) : (
-                <Table>
-                  <TableHeader>
-                    <tr>
-                      <TableHead>Name</TableHead>
-                      <TableHead>State</TableHead>
-                      <TableHead>PAN / GSTIN</TableHead>
-                      <TableHead>Treatment</TableHead>
-                    </tr>
-                  </TableHeader>
-                  <TableBody>
-                    {clients.map((c) => (
-                      <TableRow key={c.id}>
-                        <TableCell>
-                          <strong className="text-[var(--text-primary)]">{c.name}</strong>
-                          <div className="text-[11px] text-[var(--text-secondary)] truncate max-w-xs">
-                            {c.billing_address}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {c.state_code} - {c.state_name}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs text-[var(--text-secondary)]">
-                          {c.pan || '-'} / {c.gstin || 'Unregistered'}
-                        </TableCell>
-                        <TableCell>
+                <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                  {clients.map((c) => (
+                    <div
+                      key={c.id}
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="text-sm text-[var(--text-primary)]">{c.name}</strong>
+                          <Badge variant={c.is_active === 1 ? 'success' : 'neutral'}>
+                            {c.is_active === 1 ? 'Active' : 'Inactive'}
+                          </Badge>
                           <Badge variant="neutral">{c.gst_treatment}</Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                          {c.billing_address} &bull; {c.state_code} ({c.state_name})
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                          PAN: {c.pan || '-'} &bull; GSTIN: {c.gstin || 'Unregistered'}
+                          {c.email ? ` • ${c.email}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <Button
+                          size="sm"
+                          variant={editingClient?.id === c.id ? 'primary' : 'outline'}
+                          onClick={() => startEditClient(c)}
+                        >
+                          <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Edit</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void toggleClientActive(c)}
+                        >
+                          <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{c.is_active === 1 ? 'Deactivate' : 'Activate'}</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => setDeletingClient(c)}
+                          title={`Delete ${c.name}`}
+                        >
+                          <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Delete</span>
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </CardContent>
           </Card>
@@ -480,9 +632,31 @@ export const SetupTab: React.FC<Props> = ({
             </CardHeader>
             <CardContent>
               <form onSubmit={saveService} className="space-y-4">
-                <div>
-                  <Label htmlFor="s-name">Service Name</Label>
-                  <Input id="s-name" value={sName} onChange={(e) => setSName(e.target.value)} required />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <Label htmlFor="s-name">Item Name *</Label>
+                    <Input id="s-name" value={sName} onChange={(e) => setSName(e.target.value)} required />
+                  </div>
+                  <div>
+                    <Label htmlFor="s-kind">Category Type *</Label>
+                    <Select
+                      id="s-kind"
+                      value={sItemKind}
+                      onChange={(e) => {
+                        const next = e.target.value as CatalogItemKind;
+                        setSItemKind(next);
+                        if (next === 'EXPENSE') {
+                          setSTaxability('NON_GST');
+                          setSGstRateId('');
+                        } else if (sTaxability === 'NON_GST') {
+                          setSTaxability('TAXABLE');
+                        }
+                      }}
+                    >
+                      <option value="SERVICE">Service (Consultancy / Fee)</option>
+                      <option value="EXPENSE">Expense (Reimbursable + Sub-items)</option>
+                    </Select>
+                  </div>
                 </div>
                 <div>
                   <Label htmlFor="s-desc">Description</Label>
@@ -582,6 +756,9 @@ export const SetupTab: React.FC<Props> = ({
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <strong className="text-sm text-[var(--text-primary)]">{s.name}</strong>
+                            <Badge variant={s.item_kind === 'EXPENSE' ? 'amber' : 'info'}>
+                              {s.item_kind === 'EXPENSE' ? 'Expense' : 'Service'}
+                            </Badge>
                             {s.sac_code && (
                               <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
                                 SAC {s.sac_code}
@@ -846,6 +1023,42 @@ export const SetupTab: React.FC<Props> = ({
           ))}
         </div>
       )}
+      {/* Delete Client Confirmation Dialog */}
+      <Dialog
+        open={Boolean(deletingClient)}
+        onOpenChange={(open) => {
+          if (!open) setDeletingClient(null);
+        }}
+        labelledBy="delete-client-title"
+        maxWidthClassName="max-w-md"
+      >
+        <DialogHeader
+          titleId="delete-client-title"
+          title="Delete Client"
+          subtitle={deletingClient ? `${deletingClient.name} (${deletingClient.state_name})` : undefined}
+          onClose={() => setDeletingClient(null)}
+        />
+        {deletingClient && (
+          <>
+            <DialogBody className="text-xs space-y-3">
+              <Alert variant="warning" title="Confirm Client Removal">
+                Deleting <strong>{deletingClient.name}</strong> permanently removes this client
+                record. Clients with existing invoices, payments, or TDS entries cannot be deleted
+                — deactivate them instead.
+              </Alert>
+            </DialogBody>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDeletingClient(null)}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={() => void confirmDeleteClient()}>
+                <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Delete Client</span>
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </Dialog>
     </div>
   );
 };

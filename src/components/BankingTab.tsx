@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
-import { Bank, Eye, EyeSlash, PlusCircle, Star } from '@phosphor-icons/react';
+import React, { useEffect, useState } from 'react';
+import { Bank, Check, Eye, EyeSlash, PencilSimple, PlusCircle, Star, Trash } from '@phosphor-icons/react';
 import type { BankAccountPublic, BankAccountType } from '../../shared/types';
 import { apiRequest } from '../api';
 import { Alert } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
 import { EmptyState } from './ui/empty-state';
 import { Input, Label, Select, Switch, Textarea } from './ui/input';
 
@@ -16,6 +17,8 @@ interface Props {
 }
 
 export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefresh }) => {
+  const [editingAccount, setEditingAccount] = useState<BankAccountPublic | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState<BankAccountPublic | null>(null);
   const [accountHolder, setAccountHolder] = useState('');
   const [bankName, setBankName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
@@ -27,42 +30,114 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
   const [currency, setCurrency] = useState('INR');
   const [instructions, setInstructions] = useState('');
   const [isDefault, setIsDefault] = useState(false);
+  const [isActive, setIsActive] = useState(true);
 
   const [revealed, setRevealed] = useState<Record<number, string>>({});
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const addAccount = async (e: React.FormEvent) => {
+  const resetForm = () => {
+    setEditingAccount(null);
+    setAccountHolder('');
+    setBankName('');
+    setAccountNumber('');
+    setIfsc('');
+    setBranch('');
+    setAccountType('CURRENT');
+    setUpiId('');
+    setSwiftBic('');
+    setCurrency('INR');
+    setInstructions('');
+    setIsDefault(false);
+    setIsActive(true);
+  };
+
+  useEffect(() => {
+    resetForm();
+    setDeletingAccount(null);
+    setRevealed({});
+  }, [businessId]);
+
+  const startEditAccount = (acc: BankAccountPublic) => {
+    setEditingAccount(acc);
+    setAccountHolder(acc.account_holder);
+    setBankName(acc.bank_name);
+    setAccountNumber('');
+    setIfsc(acc.ifsc);
+    setBranch(acc.branch || '');
+    setAccountType(acc.account_type);
+    setUpiId(acc.upi_id || '');
+    setSwiftBic(acc.swift_bic || '');
+    setCurrency(acc.currency || 'INR');
+    setInstructions(acc.payment_instructions || '');
+    setIsDefault(acc.is_default === 1);
+    setIsActive(acc.is_active === 1);
+    setMsg(null);
+  };
+
+  const saveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
     try {
-      await apiRequest(`/businesses/${businessId}/bank-accounts`, {
-        method: 'POST',
-        body: JSON.stringify({
-          account_holder: accountHolder,
-          bank_name: bankName,
-          account_number: accountNumber,
-          ifsc,
-          branch: branch.trim() || null,
-          account_type: accountType,
-          upi_id: upiId.trim() || null,
-          swift_bic: swiftBic.trim() || null,
-          currency,
-          payment_instructions: instructions.trim() || null,
-          is_default: isDefault,
-        }),
-      });
-      setAccountHolder('');
-      setBankName('');
-      setAccountNumber('');
-      setIfsc('');
-      setBranch('');
-      setUpiId('');
-      setSwiftBic('');
-      setInstructions('');
-      setIsDefault(false);
-      setMsg({ type: 'success', text: 'Bank account encrypted locally and added.' });
+      const basePayload = {
+        account_holder: accountHolder.trim(),
+        bank_name: bankName.trim(),
+        ifsc: ifsc.trim(),
+        branch: branch.trim() || null,
+        account_type: accountType,
+        upi_id: upiId.trim() || null,
+        swift_bic: swiftBic.trim() || null,
+        currency: currency.trim() || 'INR',
+        payment_instructions: instructions.trim() || null,
+        is_default: isDefault,
+        is_active: isActive,
+      };
+      if (editingAccount) {
+        const updatePayload = accountNumber.trim()
+          ? { ...basePayload, account_number: accountNumber.trim() }
+          : basePayload;
+        await apiRequest(`/businesses/${businessId}/bank-accounts/${editingAccount.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(updatePayload),
+        });
+        setMsg({
+          type: 'success',
+          text: `Updated bank account "${basePayload.bank_name}".`,
+        });
+      } else {
+        await apiRequest(`/businesses/${businessId}/bank-accounts`, {
+          method: 'POST',
+          body: JSON.stringify({
+            ...basePayload,
+            account_number: accountNumber.trim(),
+          }),
+        });
+        setMsg({ type: 'success', text: 'Bank account encrypted locally and added.' });
+      }
+      resetForm();
       onRefresh();
     } catch (err: any) {
+      setMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const confirmDeleteAccount = async () => {
+    if (!deletingAccount) return;
+    setMsg(null);
+    try {
+      await apiRequest(`/businesses/${businessId}/bank-accounts/${deletingAccount.id}`, {
+        method: 'DELETE',
+      });
+      if (editingAccount?.id === deletingAccount.id) {
+        resetForm();
+      }
+      setMsg({
+        type: 'success',
+        text: `Deleted bank account "${deletingAccount.bank_name} (${deletingAccount.masked_account_number})".`,
+      });
+      setDeletingAccount(null);
+      onRefresh();
+    } catch (err: any) {
+      setDeletingAccount(null);
       setMsg({ type: 'error', text: err.message });
     }
   };
@@ -158,7 +233,15 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
                         {acc.is_active === 1 ? 'Active' : 'Inactive'}
                       </Badge>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant={editingAccount?.id === acc.id ? 'primary' : 'outline'}
+                        onClick={() => startEditAccount(acc)}
+                      >
+                        <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </Button>
                       {acc.is_default !== 1 && acc.is_active === 1 && (
                         <Button size="sm" variant="outline" onClick={() => setDefaultAccount(acc.id)}>
                           Set Default
@@ -166,6 +249,14 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
                       )}
                       <Button size="sm" variant="outline" onClick={() => toggleActive(acc)}>
                         {acc.is_active === 1 ? 'Disable' : 'Enable'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => setDeletingAccount(acc)}
+                        title={`Delete ${acc.bank_name}`}
+                      >
+                        <Trash className="h-3.5 w-3.5" aria-hidden="true" />
                       </Button>
                     </div>
                   </div>
@@ -219,11 +310,15 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
 
         <Card>
           <CardHeader>
-            <CardTitle>Add Encrypted Bank Account</CardTitle>
+            <CardTitle>
+              {editingAccount
+                ? `Edit Bank Account: ${editingAccount.bank_name} (${editingAccount.masked_account_number})`
+                : 'Add Encrypted Bank Account'}
+            </CardTitle>
             <CardDescription>Protected with AES-256-GCM encryption bound to your local key</CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={addAccount} className="space-y-4">
+            <form onSubmit={saveAccount} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <Label htmlFor="bank-holder">Account Holder Name</Label>
@@ -247,12 +342,21 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <Label htmlFor="bank-acc-num">Account Number (Stored Encrypted)</Label>
+                  <Label htmlFor="bank-acc-num">
+                    {editingAccount
+                      ? `New Account Number (Optional — keeps ${editingAccount.masked_account_number} if blank)`
+                      : 'Account Number (Stored Encrypted)'}
+                  </Label>
                   <Input
                     id="bank-acc-num"
                     value={accountNumber}
                     onChange={(e) => setAccountNumber(e.target.value)}
-                    required
+                    placeholder={
+                      editingAccount
+                        ? `Leave blank to keep ${editingAccount.masked_account_number}`
+                        : 'Enter account number'
+                    }
+                    required={!editingAccount}
                   />
                 </div>
                 <div>
@@ -332,14 +436,75 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
                 <Switch id="bank-default" checked={isDefault} onCheckedChange={setIsDefault} />
               </div>
 
-              <Button variant="primary" type="submit" className="w-full sm:w-auto">
-                <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                <span>Save Bank Account</span>
-              </Button>
+              {editingAccount && (
+                <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 px-3 py-2.5">
+                  <label htmlFor="bank-active" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                    Account is active for invoices and payments
+                  </label>
+                  <Switch id="bank-active" checked={isActive} onCheckedChange={setIsActive} />
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <Button variant="primary" type="submit" className="w-full sm:w-auto">
+                  {editingAccount ? (
+                    <Check className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span>{editingAccount ? 'Save Changes' : 'Save Bank Account'}</span>
+                </Button>
+                {editingAccount && (
+                  <Button type="button" variant="outline" onClick={resetForm}>
+                    Cancel Edit
+                  </Button>
+                )}
+              </div>
             </form>
           </CardContent>
         </Card>
       </div>
+
+      {/* Delete Bank Account Confirmation Dialog */}
+      <Dialog
+        open={Boolean(deletingAccount)}
+        onOpenChange={(open) => {
+          if (!open) setDeletingAccount(null);
+        }}
+        labelledBy="delete-bank-title"
+        maxWidthClassName="max-w-md"
+      >
+        <DialogHeader
+          titleId="delete-bank-title"
+          title="Delete Bank Account"
+          subtitle={
+            deletingAccount
+              ? `${deletingAccount.bank_name} (${deletingAccount.masked_account_number})`
+              : undefined
+          }
+          onClose={() => setDeletingAccount(null)}
+        />
+        {deletingAccount && (
+          <>
+            <DialogBody className="text-xs space-y-3">
+              <Alert variant="warning" title="Confirm Bank Account Removal">
+                Deleting <strong>{deletingAccount.bank_name}</strong> removes this saved account
+                permanently. Accounts referenced by existing invoices or payments cannot be deleted —
+                disable them instead.
+              </Alert>
+            </DialogBody>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDeletingAccount(null)}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={() => void confirmDeleteAccount()}>
+                <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Delete Bank Account</span>
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </Dialog>
     </div>
   );
 };

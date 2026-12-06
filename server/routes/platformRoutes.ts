@@ -7,14 +7,20 @@ import {
   changeOwnPassword,
   createFirstAdmin,
   createUser,
+  deleteUserAccount,
+  getUserAccessScope,
   listUsers,
+  listUserTenantAccess,
   logoutSession,
   needsFirstRunSetup,
   PASSWORD_MIN_LENGTH,
+  revokeUserSessions,
+  setUserTenantAccess,
   updateUser,
 } from '../services/authService.js';
 import { seedDemoDataIfEmpty } from '../db/seedDemo.js';
 import {
+  archiveBackupsByMonth,
   checkDatabaseIntegrity,
   createBackup,
   ensureAutoBackupIfDue,
@@ -247,6 +253,7 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     fullName: z.string().min(1).max(100),
     password: z.string().min(PASSWORD_MIN_LENGTH),
     role: z.enum(['admin', 'accountant', 'viewer']),
+    accessScope: z.enum(['ALL', 'SELECTED']).optional(),
     mustChangePassword: z.boolean().optional(),
   });
 
@@ -263,6 +270,7 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
   const updateUserSchema = z.object({
     fullName: z.string().min(1).max(100).optional(),
     role: z.enum(['admin', 'accountant', 'viewer']).optional(),
+    accessScope: z.enum(['ALL', 'SELECTED']).optional(),
     isActive: z.boolean().optional(),
     newPassword: z.string().min(PASSWORD_MIN_LENGTH).optional(),
     mustChangePassword: z.boolean().optional(),
@@ -277,6 +285,78 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
       const data = updateUserSchema.parse(req.body);
       const user = updateUser(ctx.db, { id, ...data }, req.authUser!.username);
       res.json({ user });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/users/:userId', requireAdmin, (req, res) => {
+    try {
+      const id = Number(req.params.userId);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'Invalid user ID' });
+      }
+      const result = deleteUserAccount(ctx.db, id, req.authUser!);
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/users/:userId/revoke-sessions', requireAdmin, (req, res) => {
+    try {
+      const id = Number(req.params.userId);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'Invalid user ID' });
+      }
+      const result = revokeUserSessions(ctx.db, id, req.authUser!.username);
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/users/:userId/access', requireAdmin, (req, res) => {
+    try {
+      const id = Number(req.params.userId);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'Invalid user ID' });
+      }
+      const accessScope = getUserAccessScope(ctx.db, id);
+      const assignments = listUserTenantAccess(ctx.db, id);
+      res.json({ accessScope, assignments });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  const userTenantAccessSchema = z.object({
+    accessScope: z.enum(['ALL', 'SELECTED']).optional(),
+    assignments: z
+      .array(
+        z.object({
+          businessId: z.number().int().positive(),
+          role: z.enum(['admin', 'accountant', 'viewer']),
+        })
+      )
+      .default([]),
+  });
+
+  router.put('/users/:userId/access', requireAdmin, (req, res) => {
+    try {
+      const id = Number(req.params.userId);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'Invalid user ID' });
+      }
+      const data = userTenantAccessSchema.parse(req.body);
+      const result = setUserTenantAccess(
+        ctx.db,
+        id,
+        data.assignments,
+        req.authUser!.username,
+        data.accessScope
+      );
+      res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -442,6 +522,25 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     }
   });
 
+  const archiveBackupsSchema = z.object({
+    mode: z.enum(['move_older_months', 'move_month', 'create_snapshot', 'move_file']).optional(),
+    month: z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be in YYYY-MM format.')
+      .optional(),
+    filePath: z.string().min(1).optional(),
+  });
+
+  router.post('/backups/archive', requireAdmin, (req, res) => {
+    try {
+      const data = archiveBackupsSchema.parse(req.body ?? {});
+      const result = archiveBackupsByMonth(ctx, req.authUser!.username, data);
+      res.status(data.mode === 'create_snapshot' ? 201 : 200).json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   router.post('/backups/restore', requireAdmin, (req, res) => {
     try {
       const filePath = z.string().min(1).parse(req.body?.filePath);
@@ -468,11 +567,40 @@ export function createPlatformRouter(ctx: DbContext): express.Router {
     }
   });
 
-  router.get('/audit-logs', requireAdmin, (_req, res) => {
+  router.get('/audit-logs', requireAdmin, (req, res) => {
+    const rawPage = Number(req.query.page || 1);
+    const rawSize = Number(req.query.pageSize || 25);
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
+    const pageSize = Number.isFinite(rawSize)
+      ? Math.min(100, Math.max(1, Math.trunc(rawSize)))
+      : 25;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+    const whereClauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (search) {
+      const pattern = `%${search}%`;
+      whereClauses.push(
+        '(changed_by LIKE ? OR action LIKE ? OR entity_type LIKE ? OR COALESCE(reason, \'\') LIKE ? OR COALESCE(new_values_json, \'\') LIKE ?)'
+      );
+      params.push(pattern, pattern, pattern, pattern, pattern);
+    }
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const totalRow = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${whereSql}`)
+      .get(...params) as { cnt: number };
+    const total = Number(totalRow?.cnt || 0);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const offset = (safePage - 1) * pageSize;
+
     const logs = ctx.db
-      .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT 200')
-      .all();
-    res.json({ logs });
+      .prepare(
+        `SELECT * FROM audit_logs ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, pageSize, offset);
+
+    res.json({ logs, total, page: safePage, pageSize });
   });
 
   router.get('/updates/check', requireAuth, async (_req, res) => {

@@ -5,7 +5,10 @@ import { STATUTORY_DISCLAIMER } from '../../shared/types.js';
 import { logAudit, withTransaction } from '../db/database.js';
 import { calculateInvoiceFinancials } from '../engine/calculator.js';
 import type { DbContext } from '../services/backupService.js';
-import { generateInvoicePdfBuffer } from '../services/invoicePdf.js';
+import {
+  generateInvoicePdfBuffer,
+  generatePreviewInvoicePdfBuffer,
+} from '../services/invoicePdf.js';
 import { digitallySignInvoice, verifyInvoiceSignature } from '../services/signatureService.js';
 import { requireWriteRole } from './middleware.js';
 import { getBusinessOr404, parseId, toPublicBankAccount } from './routeHelpers.js';
@@ -14,9 +17,26 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
   // =========================================================================
   // INVOICES, CALCULATION PREVIEW, PAYMENTS & PDF
   // =========================================================================
+  const invoiceSubItemSchema = z.object({
+    label: z.string().min(1),
+    date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid sub-item date format (YYYY-MM-DD)')
+      .nullable()
+      .optional(),
+    amountPaise: z.number().int().min(0).nullable().optional(),
+  });
+
   const invoiceLineSchema = z.object({
     serviceId: z.number().int().positive().nullable().optional(),
+    itemKind: z.enum(['SERVICE', 'EXPENSE']).optional(),
     description: z.string().min(1),
+    itemDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid expense/item date format (YYYY-MM-DD)')
+      .nullable()
+      .optional(),
+    subItems: z.array(invoiceSubItemSchema).optional(),
     sacCode: z.string().nullable().optional(),
     quantityMilli: z.number().int().positive(),
     unitPricePaise: z.number().int().min(0),
@@ -168,6 +188,60 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
     return { client, bankAccountId, templateId };
   };
 
+  const allocateInvoiceNumber = (
+    db: DatabaseSync,
+    businessId: number,
+    financialYear: string,
+    isDraft: boolean,
+    manualNumber?: string | null
+  ): string => {
+    const existsStmt = db.prepare(
+      'SELECT 1 FROM invoices WHERE business_id = ? AND invoice_number = ?'
+    );
+    const trimmedManual = manualNumber?.trim();
+    if (trimmedManual) {
+      if (existsStmt.get(businessId, trimmedManual)) {
+        const err: any = new Error(
+          `Invoice number "${trimmedManual}" already exists for this business.`
+        );
+        err.statusCode = 409;
+        throw err;
+      }
+      return trimmedManual;
+    }
+
+    if (isDraft) {
+      let draftSeq = 1;
+      let candidate = `DRAFT-${financialYear}-${String(draftSeq).padStart(4, '0')}`;
+      while (existsStmt.get(businessId, candidate)) {
+        draftSeq += 1;
+        candidate = `DRAFT-${financialYear}-${String(draftSeq).padStart(4, '0')}`;
+      }
+      return candidate;
+    }
+
+    const bizMeta = db
+      .prepare('SELECT invoice_prefix, next_invoice_seq, seq_padding FROM businesses WHERE id = ?')
+      .get(businessId) as {
+      invoice_prefix: string;
+      next_invoice_seq: number;
+      seq_padding: number;
+    };
+    const prefix = bizMeta?.invoice_prefix || 'INV';
+    const pad = bizMeta?.seq_padding || 4;
+    let seqNum = Math.max(1, bizMeta?.next_invoice_seq || 1);
+    let invoiceNumber = `${prefix}-${financialYear}-${String(seqNum).padStart(pad, '0')}`;
+    while (existsStmt.get(businessId, invoiceNumber)) {
+      seqNum += 1;
+      invoiceNumber = `${prefix}-${financialYear}-${String(seqNum).padStart(pad, '0')}`;
+    }
+    db.prepare('UPDATE businesses SET next_invoice_seq = ? WHERE id = ?').run(
+      seqNum + 1,
+      businessId
+    );
+    return invoiceNumber;
+  };
+
   const syncInvoiceDerivedRecords = (
     db: DatabaseSync,
     businessId: number,
@@ -175,7 +249,8 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
     client: Record<string, any>,
     invoiceDate: string,
     calc: ReturnType<typeof calculateInvoiceFinancials>,
-    replaceExisting: boolean
+    replaceExisting: boolean,
+    skipTdsLedger = false
   ) => {
     if (replaceExisting) {
       db.prepare('DELETE FROM invoice_items WHERE invoice_id = ? AND business_id = ?').run(
@@ -194,11 +269,11 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
 
     const insertItem = db.prepare(
       `INSERT INTO invoice_items (
-        business_id, invoice_id, service_id, description, sac_code, quantity_milli,
+        business_id, invoice_id, service_id, item_kind, description, item_date, sub_items_json, sac_code, quantity_milli,
         unit_price_paise, discount_paise, pricing_mode, gst_taxability, gst_rate_id,
         gst_rate_bps, service_value_paise, taxable_value_paise, cgst_paise, sgst_paise,
         igst_paise, total_gst_paise, line_total_paise
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     for (const item of calc.items) {
@@ -206,7 +281,10 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
         businessId,
         invoiceId,
         item.serviceId,
+        item.itemKind,
         item.description,
+        item.itemDate,
+        item.subItems.length > 0 ? JSON.stringify(item.subItems) : null,
         item.sacCode,
         item.quantityMilli,
         item.unitPricePaise,
@@ -294,7 +372,7 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
       | { id: number; deducted_amount_paise: number; certificate_id: number | null; reconciliation_status: string }
       | undefined;
 
-    if (calc.tds.tdsApplicable && calc.tds.tdsAmountPaise > 0) {
+    if (!skipTdsLedger && calc.tds.tdsApplicable && calc.tds.tdsAmountPaise > 0) {
       if (existingTdsTx) {
         const nextReconcileStatus =
           existingTdsTx.deducted_amount_paise !== calc.tds.tdsAmountPaise &&
@@ -482,42 +560,13 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
       });
 
       const created = withTransaction(db, () => {
-        const bizMeta = db
-          .prepare('SELECT invoice_prefix, next_invoice_seq, seq_padding FROM businesses WHERE id = ?')
-          .get(businessId) as {
-          invoice_prefix: string;
-          next_invoice_seq: number;
-          seq_padding: number;
-        };
-        const prefix = bizMeta?.invoice_prefix || 'INV';
-        const pad = bizMeta?.seq_padding || 4;
-        const existsInvoiceStmt = db.prepare(
-          'SELECT 1 FROM invoices WHERE business_id = ? AND invoice_number = ?'
+        const invoiceNumber = allocateInvoiceNumber(
+          db,
+          businessId,
+          calc.financialYear,
+          data.status === 'DRAFT',
+          data.invoiceNumber
         );
-        const manualNumber = data.invoiceNumber?.trim();
-
-        let invoiceNumber: string;
-        if (manualNumber) {
-          invoiceNumber = manualNumber;
-          if (existsInvoiceStmt.get(businessId, invoiceNumber)) {
-            const err: any = new Error(
-              `Invoice number "${invoiceNumber}" already exists for this business.`
-            );
-            err.statusCode = 409;
-            throw err;
-          }
-        } else {
-          let seqNum = Math.max(1, bizMeta?.next_invoice_seq || 1);
-          invoiceNumber = `${prefix}-${calc.financialYear}-${String(seqNum).padStart(pad, '0')}`;
-          while (existsInvoiceStmt.get(businessId, invoiceNumber)) {
-            seqNum += 1;
-            invoiceNumber = `${prefix}-${calc.financialYear}-${String(seqNum).padStart(pad, '0')}`;
-          }
-          db.prepare('UPDATE businesses SET next_invoice_seq = ? WHERE id = ?').run(
-            seqNum + 1,
-            businessId
-          );
-        }
 
         const invInfo = db
           .prepare(
@@ -565,7 +614,16 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
             data.notes ?? null
           );
         const invoiceId = Number(invInfo.lastInsertRowid);
-        syncInvoiceDerivedRecords(db, businessId, invoiceId, client, data.invoiceDate, calc, false);
+        syncInvoiceDerivedRecords(
+          db,
+          businessId,
+          invoiceId,
+          client,
+          data.invoiceDate,
+          calc,
+          false,
+          data.status === 'DRAFT'
+        );
 
         if (calc.isSupplyTypeOverridden) {
           logAudit(db, {
@@ -669,6 +727,101 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
           );
           err.statusCode = 400;
           throw err;
+        }
+
+        const isDraftEdit = existing.status === 'DRAFT';
+
+        if (isDraftEdit) {
+          const promoteToIssued = data.status === 'ISSUED';
+          const nextInvoiceNumber =
+            promoteToIssued && String(existing.invoice_number).startsWith('DRAFT-')
+              ? allocateInvoiceNumber(
+                  db,
+                  businessId,
+                  calc.financialYear,
+                  false,
+                  data.invoiceNumber
+                )
+              : String(existing.invoice_number);
+
+          db.prepare(
+            `UPDATE invoices SET
+              client_id = ?, template_id = ?, bank_account_id = ?, invoice_number = ?, invoice_date = ?, due_date = ?,
+              billing_period_from = ?, billing_period_to = ?, duration_months = ?, billing_period_label = ?,
+              financial_year = ?, place_of_supply_state_code = ?, place_of_supply_state_name = ?,
+              status = ?, pricing_mode = ?, discount_type = ?, discount_value = ?,
+              service_value_paise = ?, discount_paise = ?, taxable_value_paise = ?, gst_amount_paise = ?,
+              rounding_mode = ?, rounding_adjustment_paise = ?, gross_invoice_amount_paise = ?,
+              tds_deduction_paise = ?, net_payable_paise = ?, actual_cash_received_paise = 0,
+              tds_credit_receivable_paise = ?, remaining_balance_paise = ?, notes = ?,
+              updated_at = datetime('now')
+             WHERE id = ? AND business_id = ?`
+          ).run(
+            data.clientId,
+            templateId,
+            bankAccountId,
+            nextInvoiceNumber,
+            data.invoiceDate,
+            data.dueDate ?? null,
+            data.billingPeriodFrom ?? null,
+            data.billingPeriodTo ?? null,
+            data.durationMonths ?? null,
+            data.billingPeriodLabel ?? null,
+            calc.financialYear,
+            calc.placeOfSupplyStateCode,
+            calc.placeOfSupplyStateName,
+            data.status,
+            calc.pricingMode,
+            data.discountType,
+            data.discountValue,
+            calc.serviceValuePaise,
+            calc.discountPaise,
+            calc.taxableValuePaise,
+            calc.gstAmountPaise,
+            calc.roundingMode,
+            calc.roundingAdjustmentPaise,
+            calc.grossInvoiceAmountPaise,
+            calc.tdsDeductionPaise,
+            calc.netPayablePaise,
+            calc.tdsCreditReceivablePaise,
+            calc.netPayablePaise,
+            data.notes ?? null,
+            invoiceId,
+            businessId
+          );
+
+          syncInvoiceDerivedRecords(
+            db,
+            businessId,
+            invoiceId,
+            client,
+            data.invoiceDate,
+            calc,
+            true,
+            data.status === 'DRAFT'
+          );
+
+          if (data.digitallySign && data.status === 'ISSUED') {
+            digitallySignInvoice(db, businessId, invoiceId, req.authUser!.username);
+          }
+
+          logAudit(db, {
+            businessId,
+            entityType: 'invoice',
+            entityId: invoiceId,
+            action: promoteToIssued ? 'ISSUE_DRAFT' : 'UPDATE_DRAFT',
+            changedBy: req.authUser!.username,
+            newValues: {
+              invoiceNumber: nextInvoiceNumber,
+              status: data.status,
+              netPayable: calc.netPayablePaise,
+            },
+          });
+
+          return {
+            invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId),
+            revisions: getInvoiceRevisions(db, businessId, invoiceId),
+          };
         }
 
         const oldRev = Number(existing.revision_number || 0);
@@ -835,6 +988,9 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
       if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
       if (invoice.status === 'CANCELLED') {
         return res.status(400).json({ error: 'Cannot record payment on a cancelled invoice' });
+      }
+      if (invoice.status === 'DRAFT') {
+        return res.status(400).json({ error: 'Draft invoices must be issued before recording payments' });
       }
 
       const bankAccountId = data.bankAccountId ?? invoice.bank_account_id ?? null;
@@ -1015,6 +1171,65 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
       }
     }
   );
+
+  router.post('/businesses/:businessId/invoices/preview-pdf', async (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+      const data = invoiceRequestSchema.parse(req.body);
+      const { client } = resolveInvoiceParties(db, businessId, data);
+
+      const rawTemplateId = req.query.templateId ? Number(req.query.templateId) : undefined;
+      const templateIdOverride =
+        rawTemplateId && Number.isInteger(rawTemplateId) && rawTemplateId > 0
+          ? rawTemplateId
+          : data.templateId ?? undefined;
+      const printerFriendly =
+        req.query.printerFriendly === '1' || req.query.printerFriendly === 'true';
+
+      const { buffer, invoiceNumber } = await generatePreviewInvoicePdfBuffer(
+        db,
+        businessId,
+        {
+          clientId: data.clientId,
+          templateId: data.templateId ?? null,
+          bankAccountId: data.bankAccountId ?? client.preferred_bank_account_id ?? null,
+          invoiceNumber: data.invoiceNumber ?? null,
+          dueDate: data.dueDate ?? null,
+          billingPeriodFrom: data.billingPeriodFrom ?? null,
+          billingPeriodTo: data.billingPeriodTo ?? null,
+          durationMonths: data.durationMonths ?? null,
+          billingPeriodLabel: data.billingPeriodLabel ?? null,
+          notes: data.notes ?? null,
+          calcInput: {
+            businessId,
+            clientId: data.clientId,
+            invoiceDate: data.invoiceDate,
+            placeOfSupplyStateCode: data.placeOfSupplyStateCode,
+            supplyTypeOverride: data.supplyTypeOverride,
+            supplyTypeOverrideReason: data.supplyTypeOverrideReason,
+            supplyTypeAuthorizedBy: data.supplyTypeAuthorizedBy,
+            pricingMode: data.pricingMode,
+            roundingMode: data.roundingMode,
+            discountType: data.discountType,
+            discountValue: data.discountValue,
+            items: data.items,
+            tds: data.tds,
+          },
+        },
+        { templateIdOverride, printerFriendly }
+      );
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename="preview-${invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`
+      );
+      res.send(buffer);
+    } catch (err: any) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    }
+  });
 
   router.get('/businesses/:businessId/invoices/:invoiceId/pdf', async (req, res) => {
     const db = ctx.db;

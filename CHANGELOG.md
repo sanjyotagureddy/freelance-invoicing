@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.1] - 2026-12-06
+### Invoicing & Drafts
+- Added draft invoice creation and editing, with drafts excluded from reports and revenue summaries.
+- Added invoice preview for unsaved drafts and expense sub-items for reimbursable costs.
+- Improved invoice line-item organization with separate service and expense sections.
+- Added clearer invoice status accents, overflow actions, and compact tenant card layouts.
+
+### Backups & Tenant Management
+- Added monthly backup archiving and archived database restore support.
+- Added full tenant client and bank account edit, enable/disable, and delete controls.
+- Improved tenant assignment for all or selected users and added scalable user search and pagination.
+- Added user edit/delete, session revocation, and paginated audit trail support.
+
 ## [1.0.0] - 2026-12-05
 ### Security & Setup
 - Rebranded application to **Lekhyra** with author attribution (`Sanjyot Agureddy` — `@sanjyotagureddy`).

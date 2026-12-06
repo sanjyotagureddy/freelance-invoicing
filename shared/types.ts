@@ -163,11 +163,14 @@ export interface Client {
   updated_at: string;
 }
 
+export type CatalogItemKind = 'SERVICE' | 'EXPENSE';
+
 export interface ServiceItem {
   id: number;
   business_id: number;
   name: string;
   description: string | null;
+  item_kind?: CatalogItemKind;
   sac_code: string | null;
   default_unit_price_paise: number;
   gst_rate_id: number | null;
@@ -245,16 +248,35 @@ export interface TdsCertificate {
 }
 
 export type UserRole = 'admin' | 'accountant' | 'viewer';
+export type UserAccessScope = 'ALL' | 'SELECTED';
 
 export interface UserDTO {
   id: number;
   username: string;
   fullName: string;
   role: UserRole;
+  accessScope: UserAccessScope;
   isActive: boolean;
   mustChangePassword: boolean;
   createdAt: string;
   lastLoginAt: string | null;
+  businessCount?: number;
+  passkeyCount?: number;
+}
+
+export interface BusinessSearchHitDTO {
+  id: number;
+  name: string;
+  legal_name: string;
+  state_name: string;
+  pan: string | null;
+  is_default: number;
+}
+
+export interface UserTenantAssignmentDTO {
+  businessId: number;
+  businessName: string;
+  role: UserRole | 'none';
 }
 
 export interface UserBusinessAccessDTO {
@@ -281,6 +303,14 @@ export interface BackupEntryDTO {
   sizeBytes: number;
   createdAt: string;
   isAutomatic: boolean;
+  monthKey?: string;
+  isArchived?: boolean;
+}
+
+export interface MonthlyArchiveResultDTO {
+  archivedCount: number;
+  monthKeys: string[];
+  createdSnapshot: BackupEntryDTO | null;
 }
 
 export interface BackupStatusDTO {
