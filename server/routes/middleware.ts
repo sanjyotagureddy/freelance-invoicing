@@ -68,6 +68,13 @@ export function requireBusinessAccess(ctx: DbContext) {
       res.status(403).json({ error: 'You do not have access to this business entity.' });
       return;
     }
+    const activeBiz = ctx.db
+      .prepare('SELECT id FROM businesses WHERE id = ? AND deleted_at IS NULL')
+      .get(bizId);
+    if (!activeBiz) {
+      res.status(404).json({ error: `Business ${bizId} not found` });
+      return;
+    }
     req.businessRole = check.effectiveRole;
     next();
   };

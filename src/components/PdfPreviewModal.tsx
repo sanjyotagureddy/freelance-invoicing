@@ -99,7 +99,7 @@ export function PdfPreviewModal({
         onClose={onClose}
       />
 
-      <DialogBody className="p-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
+      <DialogBody className="p-0 overflow-hidden bg-[var(--bg-surface-muted)]">
         {loadingAlt ? (
           <div className="h-[74vh] flex items-center justify-center text-xs text-[var(--text-secondary)]">
             Generating printer-friendly PDF...

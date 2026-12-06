@@ -3,8 +3,14 @@ import { z } from 'zod';
 import { findStateByCode } from '../../shared/indianStates.js';
 import type { DashboardStatsDTO } from '../../shared/types.js';
 import { logAudit, seedBusinessDefaults, withTransaction } from '../db/database.js';
-import { listBusinessAccess, setBusinessAccess, userCanAccessBusiness } from '../services/authService.js';
+import type { BusinessRow } from '../db/rowTypes.js';
+import {
+  listBusinessAccess,
+  setBusinessAccess,
+  userCanAccessBusiness,
+} from '../services/authService.js';
 import type { DbContext } from '../services/backupService.js';
+import { badRequest, parsePartialSchema, sendRouteError } from '../utils/errors.js';
 import { requireAdmin, requireWriteRole } from './middleware.js';
 import { enrichBusinessWithStats, getBusinessOr404, parseId } from './routeHelpers.js';
 
@@ -15,8 +21,8 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
   router.get('/businesses', (req, res) => {
     const db = ctx.db;
     const all = db
-      .prepare('SELECT * FROM businesses ORDER BY is_default DESC, id ASC')
-      .all() as Record<string, any>[];
+      .prepare('SELECT * FROM businesses WHERE deleted_at IS NULL ORDER BY is_default DESC, id ASC')
+      .all() as unknown as BusinessRow[];
     const allowed = all.filter((b) => userCanAccessBusiness(db, req.authUser!, b.id).allowed);
     res.json({ businesses: allowed.map((b) => enrichBusinessWithStats(db, b)) });
   });
@@ -33,7 +39,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     const parsedOffset = Number(req.query.offset);
     const offset = Number.isFinite(parsedOffset) ? Math.max(0, Math.trunc(parsedOffset)) : 0;
 
-    const whereClauses = ['b.is_active = 1'];
+    const whereClauses = ['b.is_active = 1', 'b.deleted_at IS NULL'];
     const params: Array<string | number> = [];
 
     if (user.role !== 'admin' && user.accessScope !== 'ALL') {
@@ -44,9 +50,10 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     }
 
     if (rawQuery) {
-      const like = `%${rawQuery.toLowerCase()}%`;
+      const escapedQuery = rawQuery.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      const like = `%${escapedQuery}%`;
       whereClauses.push(
-        '(lower(b.name) LIKE ? OR lower(b.legal_name) LIKE ? OR lower(COALESCE(b.pan, \'\')) LIKE ? OR lower(b.state_name) LIKE ?)'
+        "(lower(b.name) LIKE ? ESCAPE '\\' OR lower(b.legal_name) LIKE ? ESCAPE '\\' OR lower(COALESCE(b.pan, '')) LIKE ? ESCAPE '\\' OR lower(b.state_name) LIKE ? ESCAPE '\\')"
       );
       params.push(like, like, like, like);
     }
@@ -91,7 +98,13 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     email: z.string().nullable().optional(),
     phone: z.string().nullable().optional(),
     base_currency: z.string().default('INR'),
-    invoice_prefix: z.string().min(1).max(12).default('INV'),
+    invoice_prefix: z
+      .string()
+      .trim()
+      .min(1)
+      .max(7, 'GST Rule 46(b): prefix + "-YYYY-YY-" + padding must stay within 16 characters.')
+      .regex(/^[A-Za-z0-9-/]+$/, 'Only letters, digits, hyphen (-), and slash (/) allowed.')
+      .default('INV'),
     next_invoice_seq: z.number().int().min(1).default(1),
     seq_padding: z.number().int().min(2).max(8).default(4),
     is_default: z.boolean().optional(),
@@ -111,6 +124,19 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const stateCode = data.state_code.padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || 'Unknown';
       const prefix = data.invoice_prefix.trim().toUpperCase();
+      // Sample format `<PREFIX>-2026-27-<PADDING>` has 9 fixed chars (`-YYYY-YY-`)
+      if (prefix.length + 9 + data.seq_padding > 16) {
+        throw badRequest(
+          `Invoice format "${prefix}-2026-27-${'0'.repeat(data.seq_padding)}" exceeds the 16-character GST Rule 46(b) limit.`,
+          'VALIDATION_ERROR',
+          [
+            {
+              field: 'invoice_prefix',
+              message: `Prefix + 9 fixed FY chars + ${data.seq_padding} sequence digits must be <= 16 characters.`,
+            },
+          ]
+        );
+      }
 
       const created = withTransaction(db, () => {
         if (data.is_default) {
@@ -159,16 +185,15 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           changedBy: req.authUser!.username,
           newValues: data,
         });
-        const row = db.prepare('SELECT * FROM businesses WHERE id = ?').get(bizId) as Record<
-          string,
-          any
-        >;
+        const row = db
+          .prepare('SELECT * FROM businesses WHERE id = ?')
+          .get(bizId) as unknown as BusinessRow;
         return enrichBusinessWithStats(db, row);
       });
 
       res.status(201).json({ business: created });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -177,23 +202,42 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
-      const data = businessSchema.partial().parse(req.body);
-      const oldBiz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as Record<
-        string,
-        any
-      >;
+      const data = parsePartialSchema(businessSchema, req.body);
+      const oldBiz = db
+        .prepare('SELECT * FROM businesses WHERE id = ?')
+        .get(businessId) as unknown as BusinessRow;
 
       if (data.is_active === false) {
         const otherActive = db
-          .prepare('SELECT id FROM businesses WHERE is_active = 1 AND id != ?')
+          .prepare(
+            'SELECT id FROM businesses WHERE is_active = 1 AND deleted_at IS NULL AND id != ?'
+          )
           .all(businessId);
         if (otherActive.length === 0) {
-          return res.status(400).json({ error: 'Cannot deactivate the last active business entity.' });
+          return res
+            .status(400)
+            .json({ error: 'Cannot deactivate the last active business entity.' });
         }
       }
 
       const stateCode = (data.state_code || oldBiz.state_code).padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || oldBiz.state_name;
+      const nextPrefix = data.invoice_prefix
+        ? data.invoice_prefix.trim().toUpperCase()
+        : oldBiz.invoice_prefix;
+      const nextPad = data.seq_padding ?? oldBiz.seq_padding;
+      if (nextPrefix.length + 9 + nextPad > 16) {
+        throw badRequest(
+          `Invoice format "${nextPrefix}-2026-27-${'0'.repeat(nextPad)}" exceeds the 16-character GST Rule 46(b) limit.`,
+          'VALIDATION_ERROR',
+          [
+            {
+              field: 'invoice_prefix',
+              message: `Prefix + 9 fixed FY chars + ${nextPad} sequence digits must be <= 16 characters.`,
+            },
+          ]
+        );
+      }
 
       withTransaction(db, () => {
         if (data.is_default) {
@@ -219,9 +263,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           data.email !== undefined ? data.email : oldBiz.email,
           data.phone !== undefined ? data.phone : oldBiz.phone,
           data.base_currency ?? oldBiz.base_currency,
-          data.invoice_prefix
-            ? data.invoice_prefix.trim().toUpperCase()
-            : oldBiz.invoice_prefix,
+          data.invoice_prefix ? data.invoice_prefix.trim().toUpperCase() : oldBiz.invoice_prefix,
           data.next_invoice_seq ?? oldBiz.next_invoice_seq,
           data.seq_padding ?? oldBiz.seq_padding,
           data.is_default !== undefined ? (data.is_default ? 1 : 0) : oldBiz.is_default,
@@ -239,13 +281,12 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         });
       });
 
-      const updated = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as Record<
-        string,
-        any
-      >;
+      const updated = db
+        .prepare('SELECT * FROM businesses WHERE id = ?')
+        .get(businessId) as unknown as BusinessRow;
       res.json({ business: enrichBusinessWithStats(db, updated) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -253,18 +294,18 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
-      const biz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as
-        | Record<string, any>
-        | undefined;
+      const biz = db
+        .prepare('SELECT * FROM businesses WHERE id = ? AND deleted_at IS NULL')
+        .get(businessId) as unknown as BusinessRow | undefined;
       if (!biz) return res.status(404).json({ error: 'Business not found' });
       if (biz.is_active !== 1) {
         return res.status(400).json({ error: 'Cannot switch to an inactive business.' });
       }
       withTransaction(db, () => {
         db.prepare('UPDATE businesses SET is_default = 0').run();
-        db.prepare("UPDATE businesses SET is_default = 1, updated_at = datetime('now') WHERE id = ?").run(
-          businessId
-        );
+        db.prepare(
+          "UPDATE businesses SET is_default = 1, updated_at = datetime('now') WHERE id = ?"
+        ).run(businessId);
         logAudit(db, {
           businessId,
           entityType: 'business',
@@ -274,13 +315,117 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           newValues: { name: biz.name },
         });
       });
-      const updated = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as Record<
-        string,
-        any
-      >;
+      const updated = db
+        .prepare('SELECT * FROM businesses WHERE id = ?')
+        .get(businessId) as unknown as BusinessRow;
       res.json({ business: enrichBusinessWithStats(db, updated) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
+    }
+  });
+
+  router.get('/businesses/:businessId/export', requireAdmin, (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const biz = db
+        .prepare('SELECT * FROM businesses WHERE id = ? AND deleted_at IS NULL')
+        .get(businessId) as unknown as BusinessRow | undefined;
+      if (!biz) {
+        return res.status(404).json({ error: `Business ${businessId} not found` });
+      }
+
+      const safeBiz = {
+        ...biz,
+        signing_private_key_encrypted: undefined,
+      };
+      const bankAccounts = (
+        db
+          .prepare('SELECT * FROM bank_accounts WHERE business_id = ? ORDER BY id ASC')
+          .all(businessId) as Array<Record<string, unknown>>
+      ).map(({ account_number_encrypted: _enc, ...rest }) => rest);
+
+      const clients = db
+        .prepare('SELECT * FROM clients WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const services = db
+        .prepare('SELECT * FROM services WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const invoices = db
+        .prepare('SELECT * FROM invoices WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const invoiceItems = db
+        .prepare('SELECT * FROM invoice_items WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const invoiceTaxDetails = db
+        .prepare('SELECT * FROM invoice_tax_details WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const invoiceTdsDetails = db
+        .prepare('SELECT * FROM invoice_tds_details WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const invoiceRevisions = db
+        .prepare('SELECT * FROM invoice_revisions WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const payments = db
+        .prepare('SELECT * FROM payments WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const tdsTransactions = db
+        .prepare('SELECT * FROM tds_transactions WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const tdsCertificates = db
+        .prepare('SELECT * FROM tds_certificates WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+      const auditLogs = db
+        .prepare('SELECT * FROM audit_logs WHERE business_id = ? ORDER BY id ASC')
+        .all(businessId);
+
+      logAudit(db, {
+        businessId,
+        entityType: 'business',
+        entityId: businessId,
+        action: 'EXPORT_ARCHIVE',
+        changedBy: req.authUser!.username,
+        newValues: {
+          name: biz.name,
+          clientCount: clients.length,
+          invoiceCount: invoices.length,
+          paymentCount: payments.length,
+        },
+      });
+
+      const slug =
+        biz.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '') || `business-${businessId}`;
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="lekhyra-archive-${slug}-${stamp}.json"`
+      );
+      res.json({
+        format: 'lekhyra-business-archive-v1',
+        exportedAt: new Date().toISOString(),
+        exportedBy: req.authUser!.username,
+        statutoryRetentionNote:
+          'Retain GST records for 72 months from annual return due date (CGST Act Section 36) and Income Tax / TDS books for 6-8 financial years (Rule 6F / Section 149).',
+        business: safeBiz,
+        bankAccounts,
+        clients,
+        services,
+        invoices,
+        invoiceItems,
+        invoiceTaxDetails,
+        invoiceTdsDetails,
+        invoiceRevisions,
+        payments,
+        tdsTransactions,
+        tdsCertificates,
+        auditLogs,
+      });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -288,56 +433,62 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
     const db = ctx.db;
     try {
       const businessId = parseId(req.params.businessId);
-      const oldBiz = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId) as
-        | Record<string, any>
-        | undefined;
+      const oldBiz = db
+        .prepare('SELECT * FROM businesses WHERE id = ? AND deleted_at IS NULL')
+        .get(businessId) as unknown as BusinessRow | undefined;
       if (!oldBiz) {
         return res.status(404).json({ error: `Business ${businessId} not found` });
       }
 
       const total = (
-        db.prepare('SELECT COUNT(*) AS cnt FROM businesses').get() as { cnt: number }
+        db.prepare('SELECT COUNT(*) AS cnt FROM businesses WHERE deleted_at IS NULL').get() as {
+          cnt: number;
+        }
       ).cnt;
       if (total <= 1) {
-        return res
-          .status(400)
-          .json({ error: 'Cannot delete the last remaining business entity.' });
+        return res.status(400).json({ error: 'Cannot delete the last remaining business entity.' });
+      }
+
+      const confirmName =
+        typeof req.body?.confirmName === 'string' ? req.body.confirmName.trim() : '';
+      if (confirmName !== oldBiz.name.trim()) {
+        return res.status(400).json({
+          error: `Type the exact business name "${oldBiz.name}" to confirm archiving.`,
+          code: 'CONFIRM_NAME_MISMATCH',
+        });
+      }
+
+      const hasExported = db
+        .prepare(
+          `SELECT 1 FROM audit_logs
+           WHERE entity_type = 'business' AND entity_id = ? AND action = 'EXPORT_ARCHIVE'
+           LIMIT 1`
+        )
+        .get(businessId);
+      if (!hasExported) {
+        return res.status(400).json({
+          error: 'Download the business records archive export before archiving this entity.',
+          code: 'EXPORT_REQUIRED',
+        });
       }
 
       const reason =
         typeof req.body?.reason === 'string' && req.body.reason.trim()
           ? req.body.reason.trim()
-          : 'Tenant deleted via administrator console';
+          : 'Business archived by administrator (records retained for statutory compliance)';
 
       withTransaction(db, () => {
-        const childTables = [
-          'payments',
-          'tds_transactions',
-          'tds_certificates',
-          'invoice_tds_details',
-          'invoice_tax_details',
-          'invoice_items',
-          'invoices',
-          'clients',
-          'services',
-          'invoice_templates',
-          'bank_accounts',
-          'gst_configurations',
-          'gst_rates',
-          'tds_configurations',
-          'tds_rules',
-          'user_business_access',
-          'audit_logs',
-        ];
-        for (const table of childTables) {
-          db.prepare(`DELETE FROM ${table} WHERE business_id = ?`).run(businessId);
-        }
-        db.prepare('DELETE FROM businesses WHERE id = ?').run(businessId);
+        db.prepare(
+          `UPDATE businesses
+           SET deleted_at = datetime('now'), deleted_by = ?, is_active = 0, is_default = 0,
+               updated_at = datetime('now')
+           WHERE id = ?`
+        ).run(req.authUser!.username, businessId);
 
         if (oldBiz.is_default === 1) {
           const fallback = db
             .prepare(
-              'SELECT id FROM businesses ORDER BY is_active DESC, id ASC LIMIT 1'
+              'SELECT id FROM businesses WHERE deleted_at IS NULL ORDER BY is_active DESC, id ASC LIMIT 1'
             )
             .get() as { id: number } | undefined;
           if (fallback) {
@@ -348,23 +499,28 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         }
 
         logAudit(db, {
-          businessId: null,
+          businessId,
           entityType: 'business',
           entityId: businessId,
-          action: 'DELETE',
+          action: 'ARCHIVE',
           changedBy: req.authUser!.username,
           reason,
           oldValues: {
             name: oldBiz.name,
             legal_name: oldBiz.legal_name,
             state_code: oldBiz.state_code,
+            is_active: oldBiz.is_active,
+          },
+          newValues: {
+            archived: true,
+            recordsRetained: true,
           },
         });
       });
 
-      res.json({ deletedBusinessId: businessId });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+      res.json({ deletedBusinessId: businessId, archived: true });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -373,8 +529,8 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(ctx.db, businessId, res)) return;
       res.json({ access: listBusinessAccess(ctx.db, businessId) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -390,15 +546,10 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           })
         )
         .parse(req.body?.assignments || []);
-      const access = setBusinessAccess(
-        ctx.db,
-        businessId,
-        assignments,
-        req.authUser!.username
-      );
+      const access = setBusinessAccess(ctx.db, businessId, assignments, req.authUser!.username);
       res.json({ access });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -414,13 +565,17 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         }
       ).cnt;
       const serviceCount = (
-        db.prepare('SELECT COUNT(*) AS cnt FROM services WHERE business_id = ?').get(businessId) as {
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM services WHERE business_id = ?')
+          .get(businessId) as {
           cnt: number;
         }
       ).cnt;
       const bankAccountCount = (
         db
-          .prepare('SELECT COUNT(*) AS cnt FROM bank_accounts WHERE business_id = ? AND is_active = 1')
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM bank_accounts WHERE business_id = ? AND is_active = 1'
+          )
           .get(businessId) as { cnt: number }
       ).cnt;
       const agg = db
@@ -473,9 +628,8 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         recentInvoices,
       };
       res.json({ stats });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
-
 }

@@ -38,7 +38,11 @@ export function LegalModal({
         titleId="legal-modal-title"
         title={
           <span className="inline-flex items-center gap-2">
-            <Scales className="h-5 w-5 text-[var(--accent-primary)]" weight="duotone" aria-hidden="true" />
+            <Scales
+              className="h-5 w-5 text-[var(--accent-primary)]"
+              weight="duotone"
+              aria-hidden="true"
+            />
             <span>{APP_NAME} · Legal, Terms &amp; Statutory Notices</span>
           </span>
         }
@@ -97,7 +101,9 @@ export function LegalModal({
                 key={section.heading}
                 className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-3.5 space-y-1.5"
               >
-                <div className="text-xs font-bold text-[var(--text-primary)]">{section.heading}</div>
+                <div className="text-xs font-bold text-[var(--text-primary)]">
+                  {section.heading}
+                </div>
                 {section.paragraphs.map((p, idx) => (
                   <p key={idx} className="text-xs text-[var(--text-secondary)] leading-relaxed">
                     {p}

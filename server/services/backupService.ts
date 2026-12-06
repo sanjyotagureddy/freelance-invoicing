@@ -7,15 +7,36 @@ import type {
   BackupVerificationDTO,
   DatabaseRecordSummaryDTO,
   DataPathsDTO,
+  DecryptionCheckDTO,
   MonthlyArchiveResultDTO,
+  RecoveryKeyExportDTO,
+  RestoreBackupResultDTO,
 } from '../../shared/types.js';
-import { logAudit, openDatabase, withTransaction } from '../db/database.js';
 import {
+  CURRENT_SCHEMA_VERSION,
+  getSchemaUserVersion,
+  logAudit,
+  openDatabase,
+  withTransaction,
+} from '../db/database.js';
+import {
+  atomicWriteFileSync,
   decryptWithKey,
   encryptWithKey,
+  exportKeyringForBackup,
+  exportPortableRecoveryBundle,
+  exportPrintableRecoveryCode,
+  extractCiphertextKeyId,
+  getKnownKeyring,
+  importPortableRecoveryBundle,
+  importPrintableRecoveryCode,
+  mergeExternalKeysIntoKeyring,
+  parseKeyPayload,
   prepareKeyRotation,
   resetMasterKeyCache,
+  tryDecryptWithCandidateKeys,
 } from '../utils/crypto.js';
+import { AppError, badRequest, forbidden, getErrorMessage, notFound } from '../utils/errors.js';
 import { getAppSettings } from './settingsService.js';
 
 export interface DbContext {
@@ -24,9 +45,118 @@ export interface DbContext {
 }
 
 const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const INTEGRITY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const approvedNativeDirectories = new Set<string>();
+const approvedNativeFiles = new Set<string>();
+const integrityCache = new Map<
+  string,
+  { ok: boolean; details: string[]; checkedAt: string; expiresAtMs: number }
+>();
+
+function normalizeForPathCompare(p: string): string {
+  const resolved = path.resolve(p);
+  let real = resolved;
+  if (fs.existsSync(resolved)) {
+    try {
+      real = fs.realpathSync(resolved);
+    } catch {
+      real = resolved;
+    }
+  }
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+function isInsideRoot(targetPath: string, rootPath: string): boolean {
+  const target = normalizeForPathCompare(targetPath);
+  const root = normalizeForPathCompare(rootPath);
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export function registerApprovedBackupDirectory(dirPath: string): void {
+  if (typeof dirPath === 'string' && dirPath.trim()) {
+    approvedNativeDirectories.add(path.resolve(dirPath.trim()));
+  }
+}
+
+export function registerApprovedBackupFile(filePath: string): void {
+  if (typeof filePath === 'string' && filePath.trim()) {
+    approvedNativeFiles.add(path.resolve(filePath.trim()));
+  }
+}
+
+export function getApprovedBackupRoots(ctx: DbContext): string[] {
+  const roots = new Set<string>([path.resolve(ctx.paths.backupsDir), ...approvedNativeDirectories]);
+  try {
+    const configured = getConfiguredBackupPath(ctx);
+    if (configured) roots.add(path.resolve(configured));
+  } catch {
+    // ignore if settings table unavailable
+  }
+  return Array.from(roots);
+}
+
+export function assertAllowedBackupDir(ctx: DbContext, dirPath: string): string {
+  if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) {
+    throw badRequest('Invalid backup directory path.');
+  }
+  const resolved = path.resolve(dirPath.trim());
+  const roots = getApprovedBackupRoots(ctx);
+  if (roots.some((root) => isInsideRoot(resolved, root))) {
+    return resolved;
+  }
+  throw forbidden(
+    'Target backup directory must be inside your configured backup folder or chosen via the native folder dialog.'
+  );
+}
+
+export function assertAllowedBackupFile(ctx: DbContext, filePath: string): string {
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
+    throw badRequest('Invalid backup file path.');
+  }
+  const resolved = path.resolve(filePath.trim());
+  const ext = path.extname(resolved).toLowerCase();
+  if (ext !== '.db' && ext !== '.sqlite') {
+    throw badRequest('Backup file must be a .db or .sqlite SQLite database.');
+  }
+  const normalizedTarget = normalizeForPathCompare(resolved);
+  for (const approvedFile of approvedNativeFiles) {
+    if (normalizeForPathCompare(approvedFile) === normalizedTarget) {
+      return resolved;
+    }
+  }
+  const roots = getApprovedBackupRoots(ctx);
+  if (roots.some((root) => isInsideRoot(resolved, root))) {
+    return resolved;
+  }
+  throw forbidden(
+    'Backup file must reside inside an approved backup directory or be selected through the native file dialog.'
+  );
+}
+
+export function invalidateIntegrityCache(dbPath?: string): void {
+  if (dbPath) {
+    integrityCache.delete(dbPath);
+    return;
+  }
+  integrityCache.clear();
+}
 
 function formatStamp(d = new Date()): string {
   return d.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+}
+
+function buildUniqueDbPath(dir: string, stem: string): { fileName: string; destPath: string } {
+  let fileName = `${stem}.db`;
+  let destPath = path.join(dir, fileName);
+  let seq = 1;
+  while (fs.existsSync(destPath)) {
+    seq += 1;
+    fileName = `${stem}-${seq}.db`;
+    destPath = path.join(dir, fileName);
+  }
+  return { fileName, destPath };
 }
 
 function toMonthKey(d = new Date()): string {
@@ -36,16 +166,48 @@ function toMonthKey(d = new Date()): string {
 function assertValidMonthKey(month: string): string {
   const trimmed = month.trim();
   if (!MONTH_KEY_RE.test(trimmed)) {
-    throw new Error('Invalid archive month format. Expected YYYY-MM.');
+    throw badRequest('Invalid archive month format. Expected YYYY-MM.');
   }
   return trimmed;
 }
 
+interface PairedBackupKeyFile {
+  v: 1;
+  backupFileName: string;
+  createdAt: string;
+  activeKid: string;
+  keys: Record<string, string>;
+}
+
+function getBackupBaseName(backupFilePath: string): string {
+  return path.basename(backupFilePath, path.extname(backupFilePath));
+}
+
+export function getPairedKeyFilePath(backupFilePath: string): string {
+  const backupDir = path.dirname(backupFilePath);
+  return path.join(backupDir, 'Lekhyra-Keys', `${getBackupBaseName(backupFilePath)}.key.json`);
+}
+
 function resolvePairedBackupKey(backupFilePath: string): string | null {
   const backupDir = path.dirname(backupFilePath);
+  const baseName = getBackupBaseName(backupFilePath);
   const searchDirs = Array.from(
     new Set([backupDir, path.resolve(backupDir, '..'), path.resolve(backupDir, '..', '..')])
   );
+
+  // 1. Prefer exact per-backup key file (so key rotations never overwrite earlier backups' keys)
+  for (const dir of searchDirs) {
+    for (const folder of ['Lekhyra-Keys', 'BharatLedger-Keys']) {
+      for (const candidateName of [`${baseName}.key.json`, `${baseName}.key.bak`]) {
+        const candidate = path.join(dir, folder, candidateName);
+        if (fs.existsSync(candidate)) {
+          return candidate;
+        }
+      }
+    }
+  }
+
+  // 2. Fallback to legacy folder-wide master.key.bak
   for (const dir of searchDirs) {
     for (const folder of ['Lekhyra-Keys', 'BharatLedger-Keys']) {
       const candidate = path.join(dir, folder, 'master.key.bak');
@@ -57,13 +219,120 @@ function resolvePairedBackupKey(backupFilePath: string): string | null {
   return null;
 }
 
-function mirrorMasterKeyIfEnabled(ctx: DbContext, targetDir: string): void {
-  const settings = getAppSettings(ctx.db, ctx.paths);
-  if (settings.includeKeyInBackup && fs.existsSync(ctx.paths.keyPath)) {
-    const keysDir = path.join(targetDir, 'Lekhyra-Keys');
-    fs.mkdirSync(keysDir, { recursive: true });
-    fs.copyFileSync(ctx.paths.keyPath, path.join(keysDir, 'master.key.bak'));
+function extractKeysFromPairedFile(pairedPath: string): {
+  activeKey: Buffer | null;
+  allKeys: Buffer[];
+} {
+  if (!fs.existsSync(pairedPath)) {
+    return { activeKey: null, allKeys: [] };
   }
+  const raw = fs.readFileSync(pairedPath, 'utf8').trim();
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<PairedBackupKeyFile>;
+      const allKeys: Buffer[] = [];
+      let activeKey: Buffer | null = null;
+      for (const [kid, payload] of Object.entries(parsed.keys || {})) {
+        if (typeof payload !== 'string') continue;
+        const decoded = parseKeyPayload(payload, { allowUnsealFailure: true });
+        if (decoded) {
+          allKeys.push(decoded.key);
+          if (kid === parsed.activeKid) {
+            activeKey = decoded.key;
+          }
+        }
+      }
+      if (!activeKey && allKeys.length > 0) {
+        activeKey = allKeys[allKeys.length - 1];
+      }
+      return { activeKey, allKeys };
+    } catch {
+      return { activeKey: null, allKeys: [] };
+    }
+  }
+
+  const single = parseKeyPayload(raw, { allowUnsealFailure: true });
+  return single
+    ? { activeKey: single.key, allKeys: [single.key] }
+    : { activeKey: null, allKeys: [] };
+}
+
+function mirrorMasterKeyIfEnabled(ctx: DbContext, backupFilePath: string): void {
+  const settings = getAppSettings(ctx.db, ctx.paths);
+  if (
+    settings.includeKeyInBackup &&
+    (fs.existsSync(ctx.paths.keyPath) || process.env.BANK_ENCRYPTION_KEY)
+  ) {
+    const destKeyPath = getPairedKeyFilePath(backupFilePath);
+    const snapshot = exportKeyringForBackup(ctx.paths.keyPath);
+    const payload: PairedBackupKeyFile = {
+      v: 1,
+      backupFileName: path.basename(backupFilePath),
+      createdAt: new Date().toISOString(),
+      activeKid: snapshot.activeKid,
+      keys: snapshot.keys,
+    };
+    atomicWriteFileSync(destKeyPath, JSON.stringify(payload, null, 2), 0o600);
+  }
+}
+
+export function checkEncryptedColumnsReadable(
+  db: DatabaseSync,
+  keyPath = undefined as string | undefined,
+  extraKeys: Buffer[] = []
+): DecryptionCheckDTO {
+  const ringKeys = Array.from(getKnownKeyring(keyPath).values());
+  const candidates = [...extraKeys, ...ringKeys];
+  const warnings: string[] = [];
+  const keyIdsNeeded = new Set<string>();
+
+  const bankRow = db
+    .prepare('SELECT id, account_number_encrypted FROM bank_accounts LIMIT 1')
+    .get() as { id: number; account_number_encrypted: string } | undefined;
+  const checkedBankAccounts = Boolean(bankRow?.account_number_encrypted);
+  if (bankRow?.account_number_encrypted) {
+    const kid = extractCiphertextKeyId(bankRow.account_number_encrypted);
+    if (kid) keyIdsNeeded.add(kid);
+    const decrypted = tryDecryptWithCandidateKeys(
+      bankRow.account_number_encrypted,
+      candidates,
+      `bank_accounts:${bankRow.id}`
+    );
+    if (decrypted === null) {
+      warnings.push(
+        `Bank account #${bankRow.id} could not be decrypted with the available keys${kid ? ` (requires key ${kid})` : ''}.`
+      );
+    }
+  }
+
+  const bizRow = db
+    .prepare(
+      'SELECT id, signing_private_key_encrypted FROM businesses WHERE signing_private_key_encrypted IS NOT NULL LIMIT 1'
+    )
+    .get() as { id: number; signing_private_key_encrypted: string } | undefined;
+  const checkedSigningKeys = Boolean(bizRow?.signing_private_key_encrypted);
+  if (bizRow?.signing_private_key_encrypted) {
+    const kid = extractCiphertextKeyId(bizRow.signing_private_key_encrypted);
+    if (kid) keyIdsNeeded.add(kid);
+    const decrypted = tryDecryptWithCandidateKeys(
+      bizRow.signing_private_key_encrypted,
+      candidates,
+      `businesses:${bizRow.id}:signing`
+    );
+    if (decrypted === null) {
+      warnings.push(
+        `Signing key for business #${bizRow.id} could not be decrypted with the available keys${kid ? ` (requires key ${kid})` : ''}.`
+      );
+    }
+  }
+
+  return {
+    ok: warnings.length === 0,
+    checkedBankAccounts,
+    checkedSigningKeys,
+    warnings,
+    keyIdsNeeded: Array.from(keyIdsNeeded),
+  };
 }
 
 function moveFileSafe(srcPath: string, destDir: string): string {
@@ -76,8 +345,13 @@ function moveFileSafe(srcPath: string, destDir: string): string {
   }
   try {
     fs.renameSync(srcPath, destPath);
-  } catch (err: any) {
-    if (err?.code === 'EXDEV') {
+  } catch (err: unknown) {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: string }).code === 'EXDEV'
+    ) {
       fs.copyFileSync(srcPath, destPath);
       fs.unlinkSync(srcPath);
     } else {
@@ -148,10 +422,10 @@ function probeDirectoryWritable(dir: string): { accessible: boolean; error: stri
     fs.writeFileSync(probeFile, 'ok');
     fs.unlinkSync(probeFile);
     return { accessible: true, error: null };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       accessible: false,
-      error: err?.message || 'Backup directory is unavailable or not writable.',
+      error: getErrorMessage(err, 'Backup directory is unavailable or not writable.'),
     };
   }
 }
@@ -169,6 +443,37 @@ export function checkDatabaseIntegrity(db: DatabaseSync): { ok: boolean; details
   const details = rows.map((r) => r.integrity_check);
   const ok = details.length === 1 && details[0].toLowerCase() === 'ok';
   return { ok, details };
+}
+
+export function getCachedDatabaseIntegrity(
+  ctx: DbContext,
+  options: { forceRefresh?: boolean } = {}
+): { ok: boolean; details: string[]; checkedAt: string; cached: boolean } {
+  const cacheKey = ctx.paths.databasePath;
+  const nowMs = Date.now();
+  if (!options.forceRefresh && cacheKey !== ':memory:') {
+    const cached = integrityCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return {
+        ok: cached.ok,
+        details: cached.details,
+        checkedAt: cached.checkedAt,
+        cached: true,
+      };
+    }
+  }
+
+  const fresh = checkDatabaseIntegrity(ctx.db);
+  const checkedAt = new Date(nowMs).toISOString();
+  if (cacheKey !== ':memory:') {
+    integrityCache.set(cacheKey, {
+      ok: fresh.ok,
+      details: fresh.details,
+      checkedAt,
+      expiresAtMs: nowMs + INTEGRITY_CACHE_TTL_MS,
+    });
+  }
+  return { ...fresh, checkedAt, cached: false };
 }
 
 export function listBackups(ctx: DbContext): BackupEntryDTO[] {
@@ -247,33 +552,57 @@ const REQUIRED_BACKUP_TABLES = [
 
 export function verifyBackupFile(ctx: DbContext, backupFilePath: string): BackupVerificationDTO {
   if (!fs.existsSync(backupFilePath)) {
-    throw new Error('Selected backup file does not exist.');
+    throw notFound('Selected backup file does not exist.');
   }
   const stat = fs.statSync(backupFilePath);
   if (!stat.isFile()) {
-    throw new Error('Selected backup path is not a file.');
+    throw badRequest('Selected backup path is not a file.');
   }
 
   const currentSummary = readRecordSummary(ctx.db);
-  const hasPairedKey = resolvePairedBackupKey(backupFilePath) !== null;
+  const pairedKeyPath = resolvePairedBackupKey(backupFilePath);
+  const hasPairedKey = pairedKeyPath !== null;
+  const pairedKeys = pairedKeyPath ? extractKeysFromPairedFile(pairedKeyPath).allKeys : [];
 
   const probe = new DatabaseSync(backupFilePath, { readOnly: true });
   try {
+    const schemaVersion = getSchemaUserVersion(probe);
+    const schemaCompatible = schemaVersion <= CURRENT_SCHEMA_VERSION;
     const integrity = checkDatabaseIntegrity(probe);
     const tables = probe
       .prepare("SELECT name FROM sqlite_master WHERE type='table'")
       .all() as Array<{ name: string }>;
     const tableSet = new Set(tables.map((t) => t.name));
     const missingTables = REQUIRED_BACKUP_TABLES.filter((t) => !tableSet.has(t));
-    const valid = integrity.ok && missingTables.length === 0;
+    const valid = integrity.ok && missingTables.length === 0 && schemaCompatible;
+    const integrityDetails = schemaCompatible
+      ? integrity.details
+      : [
+          ...integrity.details,
+          `Backup schema version v${schemaVersion} is newer than this app (supports up to v${CURRENT_SCHEMA_VERSION}).`,
+        ];
     const backupSummary = missingTables.length === 0 ? readRecordSummary(probe) : null;
+    const decryptionCheck: DecryptionCheckDTO =
+      missingTables.length === 0
+        ? checkEncryptedColumnsReadable(probe, ctx.paths.keyPath, pairedKeys)
+        : {
+            ok: false,
+            checkedBankAccounts: false,
+            checkedSigningKeys: false,
+            warnings: ['Backup schema is incomplete; encrypted columns were not tested.'],
+            keyIdsNeeded: [],
+          };
 
     return {
       valid,
       integrityOk: integrity.ok,
-      integrityDetails: integrity.details,
+      integrityDetails,
       missingTables,
+      schemaVersion,
+      schemaCompatible,
       hasPairedKey,
+      pairedKeyFileName: pairedKeyPath ? path.basename(pairedKeyPath) : null,
+      decryptionCheck,
       fileName: path.basename(backupFilePath),
       filePath: backupFilePath,
       sizeBytes: stat.size,
@@ -303,6 +632,14 @@ function pruneAutomaticBackups(dir: string, maxKeep: number): void {
     } catch {
       // ignore cleanup failure
     }
+    const staleKey = getPairedKeyFilePath(stale.path);
+    if (fs.existsSync(staleKey)) {
+      try {
+        fs.unlinkSync(staleKey);
+      } catch {
+        // ignore key cleanup failure
+      }
+    }
   }
 }
 
@@ -313,7 +650,7 @@ export function createBackup(
   targetDirOverride?: string
 ): BackupEntryDTO {
   if (ctx.paths.databasePath === ':memory:') {
-    throw new Error('Cannot create file backup of an in-memory database.');
+    throw badRequest('Cannot create file backup of an in-memory database.');
   }
 
   const settings = getAppSettings(ctx.db, ctx.paths);
@@ -323,15 +660,14 @@ export function createBackup(
   }
 
   const prefix = isAutomatic ? 'auto' : 'manual';
-  const fileName = `${prefix}-lekhyra-${formatStamp()}.db`;
-  const destPath = path.join(dir, fileName);
+  const { fileName, destPath } = buildUniqueDbPath(dir, `${prefix}-lekhyra-${formatStamp()}`);
 
   // Hot consistent snapshot using SQLite VACUUM INTO
   ctx.db.exec(`VACUUM INTO '${escapeSqlLiteral(destPath)}'`);
   const stat = fs.statSync(destPath);
 
-  // Mirror local bank encryption key alongside external backup when enabled
-  mirrorMasterKeyIfEnabled(ctx, dir);
+  // Mirror per-backup encryption key alongside external backup when enabled
+  mirrorMasterKeyIfEnabled(ctx, destPath);
 
   if (isAutomatic && !targetDirOverride) {
     pruneAutomaticBackups(dir, settings.maxBackupsToKeep);
@@ -376,17 +712,19 @@ export function archiveBackupsByMonth(
 
   if (mode === 'create_snapshot') {
     if (ctx.paths.databasePath === ':memory:') {
-      throw new Error('Cannot create file backup of an in-memory database.');
+      throw badRequest('Cannot create file backup of an in-memory database.');
     }
     const targetMonth = options.month ? assertValidMonthKey(options.month) : currentMonth;
     const monthDir = path.join(archiveRoot, targetMonth);
     fs.mkdirSync(monthDir, { recursive: true });
-    const fileName = `archive-lekhyra-${targetMonth}-${formatStamp()}.db`;
-    const destPath = path.join(monthDir, fileName);
+    const { fileName, destPath } = buildUniqueDbPath(
+      monthDir,
+      `archive-lekhyra-${targetMonth}-${formatStamp()}`
+    );
 
     ctx.db.exec(`VACUUM INTO '${escapeSqlLiteral(destPath)}'`);
     const stat = fs.statSync(destPath);
-    mirrorMasterKeyIfEnabled(ctx, monthDir);
+    mirrorMasterKeyIfEnabled(ctx, destPath);
 
     const createdAt = stat.mtime.toISOString();
     const createdSnapshot: BackupEntryDTO = {
@@ -417,12 +755,14 @@ export function archiveBackupsByMonth(
 
   if (mode === 'move_file') {
     if (!options.filePath?.trim()) {
-      throw new Error('filePath is required when mode is move_file.');
+      throw badRequest('filePath is required when mode is move_file.');
     }
     const resolvedTarget = path.resolve(options.filePath);
     const match = unarchived.find((b) => path.resolve(b.filePath) === resolvedTarget);
     if (!match) {
-      throw new Error('Selected backup is either missing, already archived, or outside backup storage.');
+      throw badRequest(
+        'Selected backup is either missing, already archived, or outside backup storage.'
+      );
     }
     if (options.month) {
       overrideMonth = assertValidMonthKey(options.month);
@@ -431,11 +771,15 @@ export function archiveBackupsByMonth(
   } else if (mode === 'move_month') {
     const targetMonth = assertValidMonthKey(options.month || '');
     targets = unarchived.filter(
-      (b) => !b.fileName.startsWith('pre-restore-') && (b.monthKey || b.createdAt.slice(0, 7)) === targetMonth
+      (b) =>
+        !b.fileName.startsWith('pre-restore-') &&
+        (b.monthKey || b.createdAt.slice(0, 7)) === targetMonth
     );
   } else {
     targets = unarchived.filter(
-      (b) => !b.fileName.startsWith('pre-restore-') && (b.monthKey || b.createdAt.slice(0, 7)) < currentMonth
+      (b) =>
+        !b.fileName.startsWith('pre-restore-') &&
+        (b.monthKey || b.createdAt.slice(0, 7)) < currentMonth
     );
   }
 
@@ -445,13 +789,22 @@ export function archiveBackupsByMonth(
   for (const entry of targets) {
     const monthKey = overrideMonth ?? entry.monthKey ?? entry.createdAt.slice(0, 7);
     const monthDir = path.join(archiveRoot, monthKey);
-    moveFileSafe(entry.filePath, monthDir);
+    const movedDbPath = moveFileSafe(entry.filePath, monthDir);
+    const srcKeyPath = getPairedKeyFilePath(entry.filePath);
+    if (fs.existsSync(srcKeyPath)) {
+      const destKeyPath = getPairedKeyFilePath(movedDbPath);
+      fs.mkdirSync(path.dirname(destKeyPath), { recursive: true });
+      fs.copyFileSync(srcKeyPath, destKeyPath);
+      try {
+        fs.unlinkSync(srcKeyPath);
+      } catch {
+        // ignore source key cleanup failure
+      }
+    } else {
+      mirrorMasterKeyIfEnabled(ctx, movedDbPath);
+    }
     touchedMonths.add(monthKey);
     archivedCount++;
-  }
-
-  for (const monthKey of touchedMonths) {
-    mirrorMasterKeyIfEnabled(ctx, path.join(archiveRoot, monthKey));
   }
 
   const monthKeys = Array.from(touchedMonths).sort().reverse();
@@ -501,63 +854,243 @@ export function ensureAutoBackupIfDue(
   return createBackup(ctx, true, actorUsername);
 }
 
+const scheduledBackupHandles = new Map<string, NodeJS.Timeout>();
+
+export function scheduleAutoBackupCheck(ctx: DbContext, actorUsername: string): void {
+  if (ctx.paths.databasePath === ':memory:') return;
+  const key = ctx.paths.databasePath;
+  if (scheduledBackupHandles.has(key)) return;
+
+  const timer = setTimeout(() => {
+    scheduledBackupHandles.delete(key);
+    try {
+      ensureAutoBackupIfDue(ctx, actorUsername, 'login');
+    } catch {
+      // Do not fail or crash if configured backup folder is temporarily unavailable
+    }
+  }, 1500);
+  timer.unref();
+  scheduledBackupHandles.set(key, timer);
+}
+
 export function restoreBackup(
   ctx: DbContext,
   backupFilePath: string,
   actorUsername: string
-): { restoredFrom: string } {
+): RestoreBackupResultDTO {
   if (ctx.paths.databasePath === ':memory:') {
-    throw new Error('Cannot restore file backup into an in-memory database.');
+    throw badRequest('Cannot restore file backup into an in-memory database.');
   }
   if (!fs.existsSync(backupFilePath)) {
-    throw new Error('Selected backup file does not exist.');
+    throw notFound('Selected backup file does not exist.');
   }
 
-  // 1. Verify integrity & required schema before touching live DB
+  // 1. Verify schema compatibility, integrity & required tables before touching live DB
   const verification = verifyBackupFile(ctx, backupFilePath);
+  if (!verification.schemaCompatible) {
+    throw new AppError(
+      `Backup database schema v${verification.schemaVersion} is newer than this version of Lekhyra (supports up to v${CURRENT_SCHEMA_VERSION}). Update the app before restoring this backup.`,
+      400,
+      'SCHEMA_VERSION_TOO_NEW'
+    );
+  }
   if (!verification.integrityOk) {
-    throw new Error(`Backup failed integrity check: ${verification.integrityDetails.join(', ')}`);
+    throw badRequest(`Backup failed integrity check: ${verification.integrityDetails.join(', ')}`);
   }
   if (verification.missingTables.length > 0) {
-    throw new Error(
+    throw badRequest(
       `Invalid Lekhyra backup: missing required table(s): ${verification.missingTables.join(', ')}.`
     );
   }
 
-  // 2. Save pre-restore safety snapshot
+  // 2. Save pre-restore safety snapshot & capture live audit trail to carry forward across restore
   if (!fs.existsSync(ctx.paths.backupsDir)) {
     fs.mkdirSync(ctx.paths.backupsDir, { recursive: true });
   }
   const safetyPath = path.join(ctx.paths.backupsDir, `pre-restore-${formatStamp()}.db`);
   ctx.db.exec(`VACUUM INTO '${escapeSqlLiteral(safetyPath)}'`);
 
-  // 3. Close live DB, clean sidecars, copy backup file, restore key if present, reopen
+  const preRestoreAuditRows = ctx.db
+    .prepare(
+      `SELECT business_id, entity_type, entity_id, action, changed_by, reason,
+              old_values_json, new_values_json, entry_hash, created_at
+       FROM audit_logs
+       ORDER BY id ASC`
+    )
+    .all() as Array<{
+    business_id: number | null;
+    entity_type: string;
+    entity_id: number;
+    action: string;
+    changed_by: string;
+    reason: string | null;
+    old_values_json: string | null;
+    new_values_json: string | null;
+    entry_hash: string | null;
+    created_at: string;
+  }>;
+
+  // 3. Stage restore copy safely, swap with rollback protection, run migrations, and invalidate sessions
   const dbPath = ctx.paths.databasePath;
+  const stagedPath = `${dbPath}.restore.${process.pid}.tmp`;
+  const rollbackPath = `${dbPath}.rollback.${process.pid}.tmp`;
+  fs.copyFileSync(backupFilePath, stagedPath);
+
   ctx.db.close();
-
-  for (const suffix of ['-wal', '-shm']) {
-    const sidecar = `${dbPath}${suffix}`;
-    if (fs.existsSync(sidecar)) {
-      fs.unlinkSync(sidecar);
+  try {
+    if (fs.existsSync(dbPath)) {
+      if (fs.existsSync(rollbackPath)) fs.unlinkSync(rollbackPath);
+      fs.renameSync(dbPath, rollbackPath);
     }
+
+    for (const suffix of ['-wal', '-shm']) {
+      const sidecar = `${dbPath}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        fs.unlinkSync(sidecar);
+      }
+    }
+
+    fs.renameSync(stagedPath, dbPath);
+
+    const pairedKey = resolvePairedBackupKey(backupFilePath);
+    if (pairedKey) {
+      if (fs.existsSync(ctx.paths.keyPath)) {
+        fs.copyFileSync(
+          ctx.paths.keyPath,
+          path.join(ctx.paths.backupsDir, `pre-restore-master-${formatStamp()}.key.bak`)
+        );
+      }
+      const extracted = extractKeysFromPairedFile(pairedKey);
+      if (extracted.allKeys.length > 0) {
+        mergeExternalKeysIntoKeyring(
+          extracted.allKeys.map((k) => ({ key: k })),
+          extracted.activeKey ?? undefined,
+          ctx.paths.keyPath
+        );
+      } else {
+        fs.mkdirSync(path.dirname(ctx.paths.keyPath), { recursive: true });
+        fs.copyFileSync(pairedKey, ctx.paths.keyPath);
+        resetMasterKeyCache();
+      }
+    }
+
+    // Runs versioned migrations on the restored DB & rejects any newer schema
+    ctx.db = openDatabase(dbPath);
+    ctx.db.prepare('DELETE FROM sessions').run();
+
+    if (fs.existsSync(rollbackPath)) {
+      fs.unlinkSync(rollbackPath);
+    }
+  } catch (err) {
+    if (fs.existsSync(stagedPath)) {
+      try {
+        fs.unlinkSync(stagedPath);
+      } catch {
+        // ignore staged file cleanup
+      }
+    }
+    if (fs.existsSync(rollbackPath)) {
+      try {
+        if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+        fs.renameSync(rollbackPath, dbPath);
+      } catch {
+        // ignore rollback restore failure
+      }
+    }
+    try {
+      ctx.db = openDatabase(dbPath);
+    } catch {
+      // ignore reopen fallback failure
+    }
+    throw err;
   }
 
-  fs.copyFileSync(backupFilePath, dbPath);
+  invalidateIntegrityCache(dbPath);
 
-  const pairedKey = resolvePairedBackupKey(backupFilePath);
-  if (pairedKey) {
-    if (fs.existsSync(ctx.paths.keyPath)) {
-      fs.copyFileSync(
-        ctx.paths.keyPath,
-        path.join(ctx.paths.backupsDir, `pre-restore-master-${formatStamp()}.key.bak`)
-      );
+  // Carry forward audit entries recorded after the backup snapshot into the restored DB's chain
+  const restoredAuditRows = ctx.db
+    .prepare(
+      `SELECT entity_type, entity_id, action, changed_by, reason, old_values_json, new_values_json, entry_hash, created_at
+       FROM audit_logs
+       ORDER BY id ASC`
+    )
+    .all() as Array<{
+    entity_type: string;
+    entity_id: number;
+    action: string;
+    changed_by: string;
+    reason: string | null;
+    old_values_json: string | null;
+    new_values_json: string | null;
+    entry_hash: string | null;
+    created_at: string;
+  }>;
+  const restoredHashes = new Set(
+    restoredAuditRows.map((r) => r.entry_hash).filter((h): h is string => Boolean(h))
+  );
+  const sigKey = (r: {
+    entity_type: string;
+    entity_id: number;
+    action: string;
+    changed_by: string;
+    reason: string | null;
+    old_values_json: string | null;
+    new_values_json: string | null;
+    created_at: string;
+  }) =>
+    JSON.stringify([
+      r.entity_type,
+      r.entity_id,
+      r.action,
+      r.changed_by,
+      r.reason,
+      r.old_values_json,
+      r.new_values_json,
+      r.created_at,
+    ]);
+  const restoredSigCounts = new Map<string, number>();
+  for (const r of restoredAuditRows) {
+    const k = sigKey(r);
+    restoredSigCounts.set(k, (restoredSigCounts.get(k) || 0) + 1);
+  }
+  const restoredBizIds = new Set(
+    (ctx.db.prepare('SELECT id FROM businesses').all() as Array<{ id: number }>).map((b) => b.id)
+  );
+  for (const preRow of preRestoreAuditRows) {
+    if (preRow.entry_hash && restoredHashes.has(preRow.entry_hash)) {
+      continue;
     }
-    fs.mkdirSync(path.dirname(ctx.paths.keyPath), { recursive: true });
-    fs.copyFileSync(pairedKey, ctx.paths.keyPath);
-    resetMasterKeyCache();
+    const k = sigKey(preRow);
+    const remainingMatchCount = restoredSigCounts.get(k) || 0;
+    if (remainingMatchCount > 0) {
+      restoredSigCounts.set(k, remainingMatchCount - 1);
+      continue;
+    }
+    logAudit(
+      ctx.db,
+      {
+        businessId:
+          preRow.business_id !== null && restoredBizIds.has(preRow.business_id)
+            ? preRow.business_id
+            : null,
+        entityType: preRow.entity_type,
+        entityId: preRow.entity_id,
+        action: preRow.action,
+        changedBy: preRow.changed_by,
+        reason: preRow.reason,
+      },
+      {
+        createdAtOverride: preRow.created_at,
+        rawOldValuesJson: preRow.old_values_json,
+        rawNewValuesJson: preRow.new_values_json,
+      }
+    );
   }
 
-  ctx.db = openDatabase(dbPath);
+  const decryptionCheck = checkEncryptedColumnsReadable(ctx.db, ctx.paths.keyPath);
+  const warning = decryptionCheck.ok
+    ? null
+    : `${decryptionCheck.warnings.join(' ')} Bank details remain preserved; import the matching Recovery Key to unlock them.`;
 
   logAudit(ctx.db, {
     businessId: null,
@@ -565,10 +1098,15 @@ export function restoreBackup(
     entityId: 0,
     action: 'BACKUP_RESTORED',
     changedBy: actorUsername,
-    newValues: { backupFilePath, safetyPath },
+    newValues: {
+      backupFilePath,
+      safetyPath,
+      decryptionOk: decryptionCheck.ok,
+      sessionsInvalidated: true,
+    },
   });
 
-  return { restoredFrom: backupFilePath };
+  return { restoredFrom: backupFilePath, decryptionCheck, warning, sessionsInvalidated: true };
 }
 
 export function exportDatabaseSnapshot(
@@ -577,7 +1115,7 @@ export function exportDatabaseSnapshot(
   actorUsername: string
 ): string {
   if (ctx.paths.databasePath === ':memory:') {
-    throw new Error('Cannot export an in-memory database.');
+    throw badRequest('Cannot export an in-memory database.');
   }
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   if (fs.existsSync(destPath)) {
@@ -598,57 +1136,187 @@ export function exportDatabaseSnapshot(
 export function rotateMasterKey(
   ctx: DbContext,
   actorUsername: string
-): { rotatedAccounts: number } {
-  const { currentKey, nextKey, commitNextKey } = prepareKeyRotation();
-  const rows = ctx.db
-    .prepare('SELECT id, account_number_encrypted FROM bank_accounts')
-    .all() as Array<{ id: number; account_number_encrypted: string }>;
+): { rotatedAccounts: number; rotatedSigningKeys: number; activeKid: string } {
+  // Phase A: Generate & fsync master.key.next BEFORE mutating DB
+  const { currentKey, nextKey, nextKid, commitNextKey, rollbackStage } = prepareKeyRotation();
 
-  const reencrypted = rows.map((row) => ({
-    id: row.id,
-    ciphertext: encryptWithKey(decryptWithKey(row.account_number_encrypted, currentKey), nextKey),
-  }));
+  try {
+    const rows = ctx.db
+      .prepare('SELECT id, account_number_encrypted FROM bank_accounts')
+      .all() as Array<{ id: number; account_number_encrypted: string }>;
 
-  const signingRows = ctx.db
-    .prepare(
-      'SELECT id, signing_private_key_encrypted FROM businesses WHERE signing_private_key_encrypted IS NOT NULL'
-    )
-    .all() as Array<{ id: number; signing_private_key_encrypted: string }>;
+    const ring = getKnownKeyring(ctx.paths.keyPath);
+    const candidates = [currentKey, ...Array.from(ring.values())];
 
-  const reencryptedSigningKeys = signingRows.map((row) => ({
-    id: row.id,
-    ciphertext: encryptWithKey(
-      decryptWithKey(row.signing_private_key_encrypted, currentKey),
-      nextKey
-    ),
-  }));
+    const reencrypted = rows.map((row) => {
+      const aad = `bank_accounts:${row.id}`;
+      const plaintext = tryDecryptWithCandidateKeys(row.account_number_encrypted, candidates, aad);
+      if (plaintext === null) {
+        return {
+          id: row.id,
+          ciphertext: encryptWithKey(
+            decryptWithKey(row.account_number_encrypted, currentKey, aad),
+            nextKey,
+            aad
+          ),
+        };
+      }
+      return {
+        id: row.id,
+        ciphertext: encryptWithKey(plaintext, nextKey, aad),
+      };
+    });
 
-  withTransaction(ctx.db, () => {
-    const stmt = ctx.db.prepare('UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?');
-    for (const item of reencrypted) {
-      stmt.run(item.ciphertext, item.id);
-    }
-    const sigStmt = ctx.db.prepare(
-      'UPDATE businesses SET signing_private_key_encrypted = ? WHERE id = ?'
-    );
-    for (const item of reencryptedSigningKeys) {
-      sigStmt.run(item.ciphertext, item.id);
-    }
-  });
+    const signingRows = ctx.db
+      .prepare(
+        'SELECT id, signing_private_key_encrypted FROM businesses WHERE signing_private_key_encrypted IS NOT NULL'
+      )
+      .all() as Array<{ id: number; signing_private_key_encrypted: string }>;
 
-  commitNextKey();
+    const reencryptedSigningKeys = signingRows.map((row) => {
+      const aad = `businesses:${row.id}:signing`;
+      const plaintext = tryDecryptWithCandidateKeys(
+        row.signing_private_key_encrypted,
+        candidates,
+        aad
+      );
+      if (plaintext === null) {
+        return {
+          id: row.id,
+          ciphertext: encryptWithKey(
+            decryptWithKey(row.signing_private_key_encrypted, currentKey, aad),
+            nextKey,
+            aad
+          ),
+        };
+      }
+      return {
+        id: row.id,
+        ciphertext: encryptWithKey(plaintext, nextKey, aad),
+      };
+    });
+
+    // Phase B: Atomically commit DB rows inside SQLite transaction
+    withTransaction(ctx.db, () => {
+      const stmt = ctx.db.prepare(
+        'UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?'
+      );
+      for (const item of reencrypted) {
+        stmt.run(item.ciphertext, item.id);
+      }
+      const sigStmt = ctx.db.prepare(
+        'UPDATE businesses SET signing_private_key_encrypted = ? WHERE id = ?'
+      );
+      for (const item of reencryptedSigningKeys) {
+        sigStmt.run(item.ciphertext, item.id);
+      }
+    });
+
+    // Phase C: Promote staged master.key.next -> master.key (and backup .prev)
+    commitNextKey();
+
+    logAudit(ctx.db, {
+      businessId: null,
+      entityType: 'security',
+      entityId: 0,
+      action: 'BANK_KEY_ROTATED',
+      changedBy: actorUsername,
+      newValues: {
+        activeKid: nextKid,
+        rotatedAccounts: reencrypted.length,
+        rotatedSigningKeys: reencryptedSigningKeys.length,
+      },
+    });
+
+    return {
+      rotatedAccounts: reencrypted.length,
+      rotatedSigningKeys: reencryptedSigningKeys.length,
+      activeKid: nextKid,
+    };
+  } catch (err) {
+    rollbackStage();
+    throw err;
+  }
+}
+
+export function exportRecoveryKeyForAdmin(
+  ctx: DbContext,
+  passphrase: string,
+  actorUsername: string
+): RecoveryKeyExportDTO {
+  const result = exportPortableRecoveryBundle(passphrase, ctx.paths.keyPath);
+  const stamp = formatStamp().slice(0, 10);
+  const fileName = `lekhyra-recovery-${result.activeKid}-${stamp}.lekhyra-key`;
 
   logAudit(ctx.db, {
     businessId: null,
     entityType: 'security',
     entityId: 0,
-    action: 'BANK_KEY_ROTATED',
+    action: 'RECOVERY_KEY_EXPORTED',
     changedBy: actorUsername,
-    newValues: {
-      rotatedAccounts: reencrypted.length,
-      rotatedSigningKeys: reencryptedSigningKeys.length,
-    },
+    newValues: { activeKid: result.activeKid, keyCount: result.keyCount },
   });
 
-  return { rotatedAccounts: reencrypted.length };
+  return {
+    fileName,
+    recoveryBundleJson: result.bundleJson,
+    activeKid: result.activeKid,
+    keyCount: result.keyCount,
+  };
+}
+
+export function getPrintableRecoveryCodeForAdmin(
+  ctx: DbContext,
+  actorUsername: string
+): { recoveryCode: string; activeKid: string } {
+  const result = exportPrintableRecoveryCode();
+  logAudit(ctx.db, {
+    businessId: null,
+    entityType: 'security',
+    entityId: 0,
+    action: 'RECOVERY_CODE_VIEWED',
+    changedBy: actorUsername,
+    newValues: { activeKid: result.activeKid },
+  });
+  return result;
+}
+
+export function importRecoveryKeyForAdmin(
+  ctx: DbContext,
+  input: { bundleJson?: string; passphrase?: string; recoveryCode?: string },
+  actorUsername: string
+): { activeKid: string; importedCount: number; decryptionCheck: DecryptionCheckDTO } {
+  let activeKid: string;
+  let importedCount: number;
+
+  if (input.bundleJson?.trim()) {
+    const imported = importPortableRecoveryBundle(
+      input.bundleJson,
+      input.passphrase || '',
+      ctx.paths.keyPath
+    );
+    activeKid = imported.activeKid;
+    importedCount = imported.importedCount;
+  } else if (input.recoveryCode?.trim()) {
+    const imported = importPrintableRecoveryCode(input.recoveryCode, ctx.paths.keyPath);
+    activeKid = imported.activeKid;
+    importedCount = 1;
+  } else {
+    throw badRequest(
+      'Provide either a recovery key file + passphrase or a printable recovery code.'
+    );
+  }
+
+  const decryptionCheck = checkEncryptedColumnsReadable(ctx.db, ctx.paths.keyPath);
+
+  logAudit(ctx.db, {
+    businessId: null,
+    entityType: 'security',
+    entityId: 0,
+    action: 'RECOVERY_KEY_IMPORTED',
+    changedBy: actorUsername,
+    newValues: { activeKid, importedCount, decryptionOk: decryptionCheck.ok },
+  });
+
+  return { activeKid, importedCount, decryptionCheck };
 }

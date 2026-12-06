@@ -24,8 +24,9 @@ import {
   APP_TAGLINE,
   type UserDTO,
 } from '../../shared/types';
-import { apiRequest, setAuthToken } from '../api';
+import { apiRequest, getFieldErrorMap, setAuthToken } from '../api';
 import { LegalModal } from '../components/LegalModal';
+import { SealVerifierDialog } from '../components/SealVerifierDialog';
 import { useTheme } from '../lib/theme';
 import { Alert } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
@@ -37,10 +38,12 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
+  const [verifySealOpen, setVerifySealOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -98,6 +101,7 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setFieldErrors({});
     setBusy(true);
     try {
       const res = await apiRequest<{ user: UserDTO; token: string }>('/auth/login', {
@@ -108,32 +112,36 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
       onLogin(res.user);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Login failed.');
+      setFieldErrors(getFieldErrorMap(err));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="relative min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 flex items-center justify-center p-6">
+    <div
+      style={{ background: 'var(--hero-gradient)' }}
+      className="relative min-h-screen flex items-center justify-center p-6"
+    >
       <button
         type="button"
         onClick={toggleTheme}
         aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-        className="absolute right-5 top-5 inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+        className="absolute right-5 top-5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--sidebar-card-border)] bg-[var(--sidebar-card)] px-3 py-1.5 text-xs font-medium text-[var(--sidebar-text)] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
         {theme === 'dark' ? (
           <Sun className="h-4 w-4 text-amber-300" aria-hidden="true" />
         ) : (
-          <Moon className="h-4 w-4 text-indigo-300" aria-hidden="true" />
+          <Moon className="h-4 w-4 text-[var(--sidebar-text)]" aria-hidden="true" />
         )}
         <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
       </button>
 
       <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
         <div className="text-white space-y-5 p-2">
-          <div className="inline-flex items-center gap-2 rounded-full bg-indigo-500/15 border border-indigo-400/30 px-3 py-1 text-xs font-medium text-indigo-200">
+          <div className="inline-flex items-center gap-2 rounded-full bg-white/10 border border-white/20 px-3 py-1 text-xs font-medium text-white">
             <HardDrive className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
-            <span>Offline-First Local Windows Desktop</span>
+            <span>Works offline · Local Windows Desktop</span>
           </div>
 
           <div className="flex items-center gap-4">
@@ -142,38 +150,50 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
             </div>
             <div>
               <h1 className="text-3xl font-bold tracking-tight text-white">{APP_NAME}</h1>
-              <p className="text-slate-300 text-sm">{APP_TAGLINE}</p>
+              <p className="text-[var(--sidebar-text)] text-sm">{APP_TAGLINE}</p>
             </div>
           </div>
 
-          <p className="text-slate-300 text-sm leading-relaxed">
-            Multi-business Indian tax invoicing with exact paise arithmetic, configurable GST
-            rates &amp; place-of-supply rules, TDS Section presets &amp; Form 16A reconciliation,
+          <p className="text-[var(--sidebar-text)] text-sm leading-relaxed">
+            Multi-business Indian tax invoicing with exact paise arithmetic, configurable GST rates
+            &amp; place-of-supply rules, TDS Section presets &amp; Form 16A reconciliation,
             encrypted bank storage, PDFs, and automated local backups.
           </p>
 
-          <div className="space-y-3 text-xs text-slate-300 pt-1">
+          <div className="space-y-3 text-xs text-[var(--sidebar-text)] pt-1">
             <div className="flex items-center gap-2.5">
-              <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" weight="duotone" aria-hidden="true" />
+              <ShieldCheck
+                className="h-4 w-4 text-emerald-400 shrink-0"
+                weight="duotone"
+                aria-hidden="true"
+              />
               <span>Local SQLite database &amp; AES-256-GCM bank encryption on your PC</span>
             </div>
             <div className="flex items-center gap-2.5">
-              <Lock className="h-4 w-4 text-indigo-300 shrink-0" weight="duotone" aria-hidden="true" />
+              <Lock
+                className="h-4 w-4 text-[var(--focus-ring)] shrink-0"
+                weight="duotone"
+                aria-hidden="true"
+              />
               <span>Role-based local user accounts &amp; immutable audit trail</span>
             </div>
             <div className="flex items-center gap-2.5">
-              <CurrencyInr className="h-4 w-4 text-amber-300 shrink-0" weight="duotone" aria-hidden="true" />
+              <CurrencyInr
+                className="h-4 w-4 text-amber-300 shrink-0"
+                weight="duotone"
+                aria-hidden="true"
+              />
               <span>Integer-paise GST, TDS 194J/194C &amp; Net Payable calculations</span>
             </div>
           </div>
 
-          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300">
-            <span className="text-slate-400">Created by</span>
+          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--sidebar-text)]">
+            <span className="text-[var(--sidebar-text-muted)]">Created by</span>
             <a
               href={APP_AUTHOR_GITHUB_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="font-semibold text-white hover:text-indigo-200 tracking-tight underline underline-offset-2"
+              className="font-semibold text-white hover:opacity-85 tracking-tight underline underline-offset-2"
             >
               {APP_AUTHOR} (@{APP_AUTHOR_GITHUB_HANDLE})
             </a>
@@ -197,11 +217,22 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
                 id="login-user"
                 autoFocus
                 autoComplete="username"
+                aria-invalid={Boolean(fieldErrors.username)}
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (fieldErrors.username) {
+                    setFieldErrors((prev) => ({ ...prev, username: '' }));
+                  }
+                }}
                 placeholder="Enter username"
                 required
               />
+              {fieldErrors.username && (
+                <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                  {fieldErrors.username}
+                </p>
+              )}
             </div>
 
             <div>
@@ -211,8 +242,14 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
                   id="login-pass"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  aria-invalid={Boolean(fieldErrors.password)}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (fieldErrors.password) {
+                      setFieldErrors((prev) => ({ ...prev, password: '' }));
+                    }
+                  }}
                   placeholder="Enter password"
                   className="pr-10"
                   required
@@ -230,6 +267,11 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
                   )}
                 </button>
               </div>
+              {fieldErrors.password && (
+                <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                  {fieldErrors.password}
+                </p>
+              )}
             </div>
 
             <Button
@@ -258,11 +300,11 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
               </Button>
             )}
 
-            <p className="text-[11px] text-center text-[var(--text-muted)] pt-1">
+            <p className="text-xs text-center text-[var(--text-muted)] pt-1">
               Local accounts are stored solely on this workstation. Not an accredited tax platform —
               always consult a CA or tax authority before filing.
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-[var(--text-secondary)]">
               <button
                 type="button"
                 onClick={() => setLegalDoc('disclaimer')}
@@ -291,6 +333,13 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
               >
                 Licenses
               </button>
+              <button
+                type="button"
+                onClick={() => setVerifySealOpen(true)}
+                className="hover:text-[var(--accent-primary)] underline underline-offset-2"
+              >
+                Verify Invoice Seal
+              </button>
             </div>
           </form>
         </div>
@@ -302,6 +351,7 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
           if (!open) setLegalDoc(null);
         }}
       />
+      <SealVerifierDialog open={verifySealOpen} onOpenChange={setVerifySealOpen} />
     </div>
   );
 }

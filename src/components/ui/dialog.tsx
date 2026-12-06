@@ -1,6 +1,37 @@
-import React, { useEffect } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { X } from '@phosphor-icons/react';
 import { cn } from '../../lib/utils';
+import { Button } from './button';
+
+const DialogContext = createContext<{ requestClose: () => void } | null>(null);
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'area[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) =>
+      (el.getAttribute('aria-hidden') !== 'true' && el.offsetParent !== null) ||
+      el === document.activeElement ||
+      getComputedStyle(el).position === 'fixed'
+  );
+}
 
 export interface DialogProps {
   open: boolean;
@@ -8,6 +39,9 @@ export interface DialogProps {
   children: React.ReactNode;
   maxWidthClassName?: string;
   labelledBy?: string;
+  dirty?: boolean;
+  discardPrompt?: string;
+  closeOnBackdrop?: boolean;
 }
 
 export function Dialog({
@@ -16,39 +50,209 @@ export function Dialog({
   children,
   maxWidthClassName = 'max-w-3xl',
   labelledBy,
+  dirty = false,
+  discardPrompt = 'You have unsaved changes. Are you sure you want to close and discard them?',
+  closeOnBackdrop = false,
 }: DialogProps) {
+  const portalRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const keepEditingRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const discardTitleId = useId();
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmingDiscard(false);
+    }
+  }, [open]);
+
+  const requestClose = useCallback(() => {
+    if (dirty) {
+      setConfirmingDiscard(true);
+      return;
+    }
+    onOpenChange(false);
+  }, [dirty, onOpenChange]);
+
+  // Move focus into dialog when opened and restore previously focused element on close
+  useEffect(() => {
+    if (!open) return;
+
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const raf = window.requestAnimationFrame(() => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      const autoFocusTarget = panel.querySelector<HTMLElement>('[data-autofocus="true"]');
+      if (autoFocusTarget) {
+        autoFocusTarget.focus();
+        return;
+      }
+      const focusables = getFocusableElements(panel);
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        panel.focus();
+      }
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && document.contains(prev)) {
+        prev.focus();
+      }
+    };
+  }, [open]);
+
+  // Focus Keep Editing button when unsaved changes confirmation appears
+  useEffect(() => {
+    if (confirmingDiscard) {
+      keepEditingRef.current?.focus();
+    }
+  }, [confirmingDiscard]);
+
+  // Make background siblings inert and hidden from assistive technology while dialog is open
+  useEffect(() => {
+    if (!open) return;
+    const portalNode = portalRef.current;
+    const restored: Array<{
+      el: HTMLElement;
+      prevAriaHidden: string | null;
+      prevInert: boolean;
+    }> = [];
+
+    for (const child of Array.from(document.body.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === portalNode) continue;
+      if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE') continue;
+      const prevAriaHidden = child.getAttribute('aria-hidden');
+      const prevInert = Boolean((child as HTMLElement & { inert?: boolean }).inert);
+      child.setAttribute('aria-hidden', 'true');
+      if ('inert' in child) {
+        (child as HTMLElement & { inert: boolean }).inert = true;
+      }
+      restored.push({ el: child, prevAriaHidden, prevInert });
+    }
+
+    return () => {
+      for (const item of restored) {
+        if (item.prevAriaHidden === null) {
+          item.el.removeAttribute('aria-hidden');
+        } else {
+          item.el.setAttribute('aria-hidden', item.prevAriaHidden);
+        }
+        if ('inert' in item.el) {
+          (item.el as HTMLElement & { inert: boolean }).inert = item.prevInert;
+        }
+      }
+    };
+  }, [open]);
+
+  // Handle Escape and Tab focus trap
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onOpenChange(false);
+        e.preventDefault();
+        if (confirmingDiscard) {
+          setConfirmingDiscard(false);
+        } else {
+          requestClose();
+        }
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const panel = panelRef.current;
+        if (!panel) return;
+        const focusables = getFocusableElements(panel);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          panel.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !panel.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !panel.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onOpenChange]);
+  }, [open, confirmingDiscard, requestClose]);
 
   if (!open) return null;
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onOpenChange(false);
-      }}
-    >
+  return createPortal(
+    <DialogContext.Provider value={{ requestClose }}>
       <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={labelledBy}
-        className={cn(
-          'w-full max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl',
-          maxWidthClassName
-        )}
+        ref={portalRef}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+        onMouseDown={(e) => {
+          if (closeOnBackdrop && e.target === e.currentTarget) {
+            requestClose();
+          }
+        }}
       >
-        {children}
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={labelledBy}
+          tabIndex={-1}
+          className={cn(
+            'w-full max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl focus:outline-none',
+            maxWidthClassName
+          )}
+        >
+          {confirmingDiscard && (
+            <div
+              role="alertdialog"
+              aria-labelledby={discardTitleId}
+              className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-6 py-3 text-xs text-[var(--status-warning)]"
+            >
+              <span id={discardTitleId} className="font-semibold">
+                {discardPrompt}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  ref={keepEditingRef}
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setConfirmingDiscard(false)}
+                >
+                  Keep Editing
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    setConfirmingDiscard(false);
+                    onOpenChange(false);
+                  }}
+                >
+                  Discard Changes
+                </Button>
+              </div>
+            </div>
+          )}
+          {children}
+        </div>
       </div>
-    </div>
+    </DialogContext.Provider>,
+    document.body
   );
 }
 
@@ -65,6 +269,15 @@ export function DialogHeader({
   onClose?: () => void;
   badge?: React.ReactNode;
 }) {
+  const ctx = useContext(DialogContext);
+  const handleClose = () => {
+    if (ctx) {
+      ctx.requestClose();
+    } else {
+      onClose?.();
+    }
+  };
+
   return (
     <div className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] px-6 py-4">
       <div className="min-w-0">
@@ -76,10 +289,10 @@ export function DialogHeader({
         </div>
         {subtitle && <p className="mt-1 text-xs text-[var(--text-secondary)]">{subtitle}</p>}
       </div>
-      {onClose && (
+      {(onClose || ctx) && (
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleClose}
           aria-label="Close dialog"
           className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         >

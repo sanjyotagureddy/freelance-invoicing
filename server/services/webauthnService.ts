@@ -12,6 +12,8 @@ import {
 } from '@simplewebauthn/server';
 import type { UserDTO } from '../../shared/types.js';
 import { logAudit } from '../db/database.js';
+import { badRequest, conflict, unauthorized } from '../utils/errors.js';
+import type { UserRow } from '../db/rowTypes.js';
 import { issueUserSession } from './authService.js';
 
 export interface PasskeySummaryDTO {
@@ -21,16 +23,64 @@ export interface PasskeySummaryDTO {
   lastUsedAt: string | null;
 }
 
-export function resolveWebAuthnOrigin(req: Request): { rpID: string; origin: string } {
-  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-  const fallback = `${req.protocol || 'http'}://${req.get('host') || 'localhost:3001'}`;
-  const target = originHeader || fallback;
-  try {
-    const parsed = new URL(target);
-    return { rpID: parsed.hostname, origin: parsed.origin };
-  } catch {
-    return { rpID: 'localhost', origin: 'http://localhost:3001' };
+export interface WebAuthnServerConfig {
+  pinnedOrigins?: string[];
+  rpId?: string;
+}
+
+function isIpLiteralHostname(hostname: string): boolean {
+  const cleaned = hostname.replace(/^\[|\]$/g, '');
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(cleaned) || cleaned.includes(':');
+}
+
+export function resolveWebAuthnOrigin(
+  req: Request,
+  config?: WebAuthnServerConfig
+): { rpID: string; origin: string } {
+  // Never trust arbitrary client Origin/Host headers; select only from server-configured origins.
+  const envOrigin = process.env.WEBAUTHN_ORIGIN?.trim();
+  if (envOrigin) {
+    try {
+      const parsedEnv = new URL(envOrigin);
+      if (!isIpLiteralHostname(parsedEnv.hostname)) {
+        return {
+          rpID: config?.rpId || parsedEnv.hostname,
+          origin: parsedEnv.origin,
+        };
+      }
+    } catch {
+      // ignore invalid WEBAUTHN_ORIGIN
+    }
   }
+
+  const boundPort =
+    typeof req.socket?.localPort === 'number' && req.socket.localPort > 0
+      ? req.socket.localPort
+      : Number(process.env.PORT || 3001);
+  const canonicalOrigin = `http://localhost:${boundPort}`;
+  const allowedOriginSet = new Set<string>([canonicalOrigin]);
+
+  for (const candidate of config?.pinnedOrigins ?? []) {
+    try {
+      const parsed = new URL(candidate);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        !isIpLiteralHostname(parsed.hostname)
+      ) {
+        allowedOriginSet.add(parsed.origin);
+      }
+    } catch {
+      // ignore malformed entry
+    }
+  }
+
+  const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const selectedOrigin = allowedOriginSet.has(requestOrigin) ? requestOrigin : canonicalOrigin;
+  const parsedSelected = new URL(selectedOrigin);
+  return {
+    rpID: config?.rpId || parsedSelected.hostname,
+    origin: parsedSelected.origin,
+  };
 }
 
 function pruneExpiredChallenges(db: DatabaseSync): void {
@@ -64,11 +114,7 @@ export function listUserPasskeys(db: DatabaseSync, userId: number): PasskeySumma
   }));
 }
 
-export function removeUserPasskey(
-  db: DatabaseSync,
-  user: UserDTO,
-  credentialId: string
-): boolean {
+export function removeUserPasskey(db: DatabaseSync, user: UserDTO, credentialId: string): boolean {
   const res = db
     .prepare('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?')
     .run(credentialId, user.id);
@@ -88,7 +134,7 @@ export function removeUserPasskey(
 
 export function getPasskeyStatus(
   db: DatabaseSync,
-  username?: string
+  _username?: string
 ): { enrolledCount: number; hasUserPasskeys: boolean } {
   const totalRow = db
     .prepare(
@@ -99,28 +145,19 @@ export function getPasskeyStatus(
     )
     .get() as { cnt: number };
 
-  let hasUserPasskeys = totalRow.cnt > 0;
-  if (username && username.trim()) {
-    const uRow = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM webauthn_credentials wc
-         JOIN users u ON u.id = wc.user_id
-         WHERE u.is_active = 1 AND u.username = ?`
-      )
-      .get(username.trim().toLowerCase()) as { cnt: number };
-    hasUserPasskeys = uRow.cnt > 0;
-  }
-  return { enrolledCount: Number(totalRow.cnt || 0), hasUserPasskeys };
+  const enrolledCount = Number(totalRow.cnt || 0);
+  // Uniform workspace-level response prevents probing whether arbitrary usernames exist or have passkeys
+  return { enrolledCount, hasUserPasskeys: enrolledCount > 0 };
 }
 
 export async function beginPasskeyRegistration(
   db: DatabaseSync,
   user: UserDTO,
-  req: Request
+  req: Request,
+  config?: WebAuthnServerConfig
 ) {
   pruneExpiredChallenges(db);
-  const { rpID, origin } = resolveWebAuthnOrigin(req);
+  const { rpID, origin } = resolveWebAuthnOrigin(req, config);
   const existing = db
     .prepare('SELECT id, transports_json FROM webauthn_credentials WHERE user_id = ?')
     .all(user.id) as Array<{ id: string; transports_json: string | null }>;
@@ -169,38 +206,58 @@ export async function finishPasskeyRegistration(
     .get(challengeId, user.id) as Record<string, any> | undefined;
 
   if (!chRow || chRow.expires_at <= new Date().toISOString()) {
-    throw new Error('Biometric registration challenge expired or invalid.');
+    throw badRequest('Biometric registration challenge expired or invalid.');
   }
   db.prepare('DELETE FROM webauthn_challenges WHERE id = ?').run(challengeId);
 
-  const verification = await verifyRegistrationResponse({
-    response,
-    expectedChallenge: chRow.challenge,
-    expectedOrigin: chRow.origin,
-    expectedRPID: chRow.rp_id,
-    requireUserVerification: true,
-  });
+  let verification;
+  try {
+    verification = await verifyRegistrationResponse({
+      response,
+      expectedChallenge: chRow.challenge,
+      expectedOrigin: chRow.origin,
+      expectedRPID: chRow.rp_id,
+      requireUserVerification: true,
+    });
+  } catch {
+    throw badRequest('Invalid biometric registration response.');
+  }
 
   if (!verification.verified || !verification.registrationInfo) {
-    throw new Error('Unable to verify biometric credential.');
+    throw badRequest('Unable to verify biometric credential.');
   }
 
   const { credential } = verification.registrationInfo;
   const publicKeyB64 = Buffer.from(credential.publicKey).toString('base64');
   const label = (deviceName || 'Biometric Device').trim().slice(0, 60) || 'Biometric Device';
 
-  db.prepare(
-    `INSERT OR REPLACE INTO webauthn_credentials (
-      id, user_id, public_key_b64, counter, transports_json, device_name
-    ) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(
-    credential.id,
-    user.id,
-    publicKeyB64,
-    credential.counter,
-    JSON.stringify(credential.transports || ['internal']),
-    label
-  );
+  const existingCred = db
+    .prepare('SELECT id FROM webauthn_credentials WHERE id = ?')
+    .get(credential.id);
+  if (existingCred) {
+    throw conflict('This biometric credential is already registered.');
+  }
+
+  try {
+    db.prepare(
+      `INSERT INTO webauthn_credentials (
+        id, user_id, public_key_b64, counter, transports_json, device_name
+      ) VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      credential.id,
+      user.id,
+      publicKeyB64,
+      credential.counter,
+      JSON.stringify(credential.transports || ['internal']),
+      label
+    );
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT')) {
+      throw conflict('This biometric credential is already registered.');
+    }
+    throw err;
+  }
 
   logAudit(db, {
     businessId: null,
@@ -212,7 +269,9 @@ export async function finishPasskeyRegistration(
   });
 
   const saved = db
-    .prepare('SELECT id, device_name, created_at, last_used_at FROM webauthn_credentials WHERE id = ?')
+    .prepare(
+      'SELECT id, device_name, created_at, last_used_at FROM webauthn_credentials WHERE id = ?'
+    )
     .get(credential.id) as Record<string, any>;
 
   return {
@@ -226,37 +285,53 @@ export async function finishPasskeyRegistration(
 export async function beginPasskeyAuthentication(
   db: DatabaseSync,
   req: Request,
-  username?: string
+  username?: string,
+  config?: WebAuthnServerConfig
 ) {
   pruneExpiredChallenges(db);
-  const { rpID, origin } = resolveWebAuthnOrigin(req);
+  const { rpID, origin } = resolveWebAuthnOrigin(req, config);
+
+  const allActiveCreds = db
+    .prepare(
+      `SELECT wc.id, wc.transports_json
+       FROM webauthn_credentials wc
+       JOIN users u ON u.id = wc.user_id
+       WHERE u.is_active = 1`
+    )
+    .all() as Array<{ id: string; transports_json: string | null }>;
+
+  if (allActiveCreds.length === 0) {
+    throw badRequest(
+      'No biometric passkey is enrolled yet. Sign in with password and enroll in Settings.'
+    );
+  }
 
   let credRows: Array<{ id: string; transports_json: string | null }>;
   let targetUserId: number | null = null;
   if (username && username.trim()) {
+    const cleanUsername = username.trim().toLowerCase().slice(0, 50);
     const userRow = db
       .prepare('SELECT id FROM users WHERE username = ? AND is_active = 1')
-      .get(username.trim().toLowerCase()) as { id: number } | undefined;
-    if (!userRow) {
-      throw new Error('No active biometric passkey found for this username.');
-    }
-    targetUserId = userRow.id;
-    credRows = db
-      .prepare('SELECT id, transports_json FROM webauthn_credentials WHERE user_id = ?')
-      .all(userRow.id) as Array<{ id: string; transports_json: string | null }>;
-  } else {
-    credRows = db
-      .prepare(
-        `SELECT wc.id, wc.transports_json
-         FROM webauthn_credentials wc
-         JOIN users u ON u.id = wc.user_id
-         WHERE u.is_active = 1`
-      )
-      .all() as Array<{ id: string; transports_json: string | null }>;
-  }
+      .get(cleanUsername) as { id: number } | undefined;
+    const matchedCreds = userRow
+      ? (db
+          .prepare('SELECT id, transports_json FROM webauthn_credentials WHERE user_id = ?')
+          .all(userRow.id) as Array<{ id: string; transports_json: string | null }>)
+      : [];
 
-  if (credRows.length === 0) {
-    throw new Error('No biometric passkey is enrolled yet. Sign in with password and enroll in Settings.');
+    if (userRow && matchedCreds.length > 0) {
+      targetUserId = userRow.id;
+      credRows = matchedCreds;
+    } else {
+      // Uniform non-enumerating dummy credential ID (never matches any stored credential row)
+      const pseudoId = crypto
+        .createHmac('sha256', 'lekhyra-webauthn-non-enumerable-v1')
+        .update(cleanUsername)
+        .digest('base64url');
+      credRows = [{ id: pseudoId, transports_json: '["internal"]' }];
+    }
+  } else {
+    credRows = allActiveCreds;
   }
 
   const options = await generateAuthenticationOptions({
@@ -289,48 +364,54 @@ export async function finishPasskeyAuthentication(
     .get(challengeId) as Record<string, any> | undefined;
 
   if (!chRow || chRow.expires_at <= new Date().toISOString()) {
-    throw new Error('Biometric sign-in challenge expired or invalid.');
+    throw unauthorized('Biometric sign-in challenge expired or invalid.');
   }
   db.prepare('DELETE FROM webauthn_challenges WHERE id = ?').run(challengeId);
 
-  const credRow = db
-    .prepare('SELECT * FROM webauthn_credentials WHERE id = ?')
-    .get(response.id) as Record<string, any> | undefined;
+  const credRow = db.prepare('SELECT * FROM webauthn_credentials WHERE id = ?').get(response.id) as
+    Record<string, any> | undefined;
   if (!credRow) {
-    throw new Error('Recognized biometric passkey not found.');
+    throw unauthorized('Recognized biometric passkey not found.');
   }
   if (chRow.user_id !== null && chRow.user_id !== credRow.user_id) {
-    throw new Error('Biometric credential does not belong to the requested user.');
+    throw unauthorized('Biometric credential does not belong to the requested user.');
   }
 
   const userRow = db
     .prepare('SELECT * FROM users WHERE id = ? AND is_active = 1')
-    .get(credRow.user_id) as Record<string, any> | undefined;
+    .get(credRow.user_id) as unknown as UserRow | undefined;
   if (!userRow) {
-    throw new Error('Associated user account is inactive or missing.');
+    throw unauthorized('Associated user account is inactive or missing.');
   }
 
-  const verification = await verifyAuthenticationResponse({
-    response,
-    expectedChallenge: chRow.challenge,
-    expectedOrigin: chRow.origin,
-    expectedRPID: chRow.rp_id,
-    requireUserVerification: true,
-    credential: {
-      id: credRow.id,
-      publicKey: new Uint8Array(Buffer.from(credRow.public_key_b64, 'base64')),
-      counter: Number(credRow.counter || 0),
-      transports: parseTransports(credRow.transports_json),
-    },
-  });
+  let verification;
+  try {
+    verification = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: chRow.challenge,
+      expectedOrigin: chRow.origin,
+      expectedRPID: chRow.rp_id,
+      requireUserVerification: true,
+      credential: {
+        id: credRow.id,
+        publicKey: new Uint8Array(Buffer.from(credRow.public_key_b64, 'base64')),
+        counter: Number(credRow.counter || 0),
+        transports: parseTransports(credRow.transports_json),
+      },
+    });
+  } catch {
+    throw unauthorized('Biometric verification failed.');
+  }
 
   if (!verification.verified) {
-    throw new Error('Biometric verification failed.');
+    throw unauthorized('Biometric verification failed.');
   }
 
-  db.prepare(
-    'UPDATE webauthn_credentials SET counter = ?, last_used_at = ? WHERE id = ?'
-  ).run(verification.authenticationInfo.newCounter, new Date().toISOString(), credRow.id);
+  db.prepare('UPDATE webauthn_credentials SET counter = ?, last_used_at = ? WHERE id = ?').run(
+    verification.authenticationInfo.newCounter,
+    new Date().toISOString(),
+    credRow.id
+  );
 
   return issueUserSession(db, userRow, 'AUTH_LOGIN_WEBAUTHN');
 }

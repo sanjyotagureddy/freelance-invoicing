@@ -6,14 +6,14 @@ import { Alert } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
-import { Input, Label } from './ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
+import { DirectoryPickerDialog } from './DirectoryPickerDialog';
 
-export interface ManualPathPromptState {
-  mode: 'persistent' | 'persistent_and_backup' | 'custom_snapshot' | 'restore_file';
+export interface FsPickerPromptState {
+  action: 'persistent' | 'persistent_and_backup' | 'custom_snapshot' | 'restore_file';
+  mode: 'directory' | 'file';
   title: string;
-  label: string;
-  value: string;
+  initialPath?: string;
 }
 
 interface Props {
@@ -26,9 +26,9 @@ interface Props {
   onAskFolderChange: (open: boolean) => void;
   onKeepDefaultAndBackup: () => Promise<void>;
   onChoosePersistentDir: () => Promise<void>;
-  manualPathPrompt: ManualPathPromptState | null;
-  onManualPathPromptChange: React.Dispatch<React.SetStateAction<ManualPathPromptState | null>>;
-  onSubmitManualPath: (mode: ManualPathPromptState['mode'], val: string) => Promise<void>;
+  fsPickerPrompt: FsPickerPromptState | null;
+  onFsPickerPromptChange: React.Dispatch<React.SetStateAction<FsPickerPromptState | null>>;
+  onSubmitFsPicker: (action: FsPickerPromptState['action'], chosenPath: string) => Promise<void>;
 }
 
 export const BackupDialogs: React.FC<Props> = ({
@@ -41,9 +41,9 @@ export const BackupDialogs: React.FC<Props> = ({
   onAskFolderChange,
   onKeepDefaultAndBackup,
   onChoosePersistentDir,
-  manualPathPrompt,
-  onManualPathPromptChange,
-  onSubmitManualPath,
+  fsPickerPrompt,
+  onFsPickerPromptChange,
+  onSubmitFsPicker,
 }) => (
   <>
     {/* Restore Verification Dialog */}
@@ -92,7 +92,9 @@ export const BackupDialogs: React.FC<Props> = ({
                 </div>
                 <div className="mt-1.5">
                   <Badge variant={restoreCandidate.hasPairedKey ? 'success' : 'amber'}>
-                    {restoreCandidate.hasPairedKey ? 'Found (master.key.bak)' : 'Not Paired'}
+                    {restoreCandidate.hasPairedKey
+                      ? `Found (${restoreCandidate.pairedKeyFileName || 'paired key'})`
+                      : 'Not Paired'}
                   </Badge>
                 </div>
               </div>
@@ -105,6 +107,19 @@ export const BackupDialogs: React.FC<Props> = ({
                   : restoreCandidate.integrityDetails.join(', ')}
               </Alert>
             )}
+
+            {restoreCandidate.valid &&
+              restoreCandidate.decryptionCheck &&
+              !restoreCandidate.decryptionCheck.ok && (
+                <Alert variant="warning" title="Encrypted Records Need Recovery Key After Restore">
+                  <div>{restoreCandidate.decryptionCheck.warnings.join(' ')}</div>
+                  <div className="mt-1">
+                    You can still restore this SQLite database safely. Afterward, click{' '}
+                    <strong>Import Recovery Key...</strong> to unlock bank account details and
+                    business signing keys.
+                  </div>
+                </Alert>
+              )}
 
             {restoreCandidate.backupSummary && (
               <div className="space-y-2">
@@ -122,7 +137,7 @@ export const BackupDialogs: React.FC<Props> = ({
                   <TableBody>
                     {(
                       [
-                        ['Businesses (Tenants)', 'businesses'],
+                        ['My Businesses', 'businesses'],
                         ['Clients', 'clients'],
                         ['Invoices', 'invoices'],
                         ['Payments', 'payments'],
@@ -132,7 +147,9 @@ export const BackupDialogs: React.FC<Props> = ({
                       ] as const
                     ).map(([label, key]) => (
                       <TableRow key={key}>
-                        <TableCell>{label}</TableCell>
+                        <TableHead scope="row" className="font-medium normal-case tracking-normal">
+                          {label}
+                        </TableHead>
                         <TableCell className="text-right tabular-nums">
                           {restoreCandidate.currentSummary[key]}
                         </TableCell>
@@ -148,7 +165,8 @@ export const BackupDialogs: React.FC<Props> = ({
 
             <Alert variant="warning" title="Explicit Restore Steps">
               <div>
-                1. Save an automatic <code className="font-mono">pre-restore</code> safety copy of your current live database.
+                1. Save an automatic <code className="font-mono">pre-restore</code> safety copy of
+                your current live database.
               </div>
               <div>
                 2. Close the live SQLite connection and replace it with the verified backup file.
@@ -156,8 +174,8 @@ export const BackupDialogs: React.FC<Props> = ({
               <div>
                 3.{' '}
                 {restoreCandidate.hasPairedKey
-                  ? 'Restore the paired AES bank master key and reopen the workspace.'
-                  : 'Keep your existing local AES bank master key and reopen the workspace.'}
+                  ? 'Import keys from the paired backup key file, preserve local keyring history, and run a decryption check.'
+                  : 'Keep your existing local AES bank keyring and verify decryption after reopening.'}
               </div>
             </Alert>
           </DialogBody>
@@ -212,58 +230,22 @@ export const BackupDialogs: React.FC<Props> = ({
       </DialogFooter>
     </Dialog>
 
-    {/* Manual Folder / File Path Dialog (browser mode fallback) */}
-    <Dialog
-      open={Boolean(manualPathPrompt)}
+    {/* Interactive Directory / Backup File Selector Dialog (browser mode) */}
+    <DirectoryPickerDialog
+      open={Boolean(fsPickerPrompt)}
+      mode={fsPickerPrompt?.mode ?? 'directory'}
+      title={fsPickerPrompt?.title || 'Select Backup Folder'}
+      initialPath={fsPickerPrompt?.initialPath}
       onOpenChange={(open) => {
-        if (!open) onManualPathPromptChange(null);
+        if (!open) onFsPickerPromptChange(null);
       }}
-      labelledBy="manual-path-title"
-      maxWidthClassName="max-w-lg"
-    >
-      <DialogHeader
-        titleId="manual-path-title"
-        title={manualPathPrompt?.title || 'Enter Path'}
-        onClose={() => onManualPathPromptChange(null)}
-      />
-      {manualPathPrompt && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const val = manualPathPrompt.value.trim();
-            if (!val) return;
-            const mode = manualPathPrompt.mode;
-            onManualPathPromptChange(null);
-            await onSubmitManualPath(mode, val);
-          }}
-        >
-          <DialogBody>
-            <div>
-              <Label htmlFor="manual-path-input">{manualPathPrompt.label}</Label>
-              <Input
-                id="manual-path-input"
-                autoFocus
-                className="font-mono text-xs"
-                value={manualPathPrompt.value}
-                onChange={(e) =>
-                  onManualPathPromptChange((prev) =>
-                    prev ? { ...prev, value: e.target.value } : null
-                  )
-                }
-                required
-              />
-            </div>
-          </DialogBody>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => onManualPathPromptChange(null)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary">
-              Continue
-            </Button>
-          </DialogFooter>
-        </form>
-      )}
-    </Dialog>
+      onSelect={async (chosenPath) => {
+        const action = fsPickerPrompt?.action;
+        onFsPickerPromptChange(null);
+        if (action) {
+          await onSubmitFsPicker(action, chosenPath);
+        }
+      }}
+    />
   </>
 );

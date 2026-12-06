@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ArrowsClockwise,
@@ -22,7 +22,16 @@ import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { EmptyState } from '../components/ui/empty-state';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import {
+  SortableTableHead,
+  sortTableRows,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../components/ui/table';
 
 interface Props {
   business: Business;
@@ -47,6 +56,33 @@ export const DashboardPage: React.FC<Props> = ({
   const { notify } = useToast();
   const [stats, setStats] = useState<DashboardStatsDTO | null>(null);
   const [loading, setLoading] = useState(false);
+  const [recentSortBy, setRecentSortBy] = useState<
+    'invoice_number' | 'invoice_date' | 'gross_invoice_amount_paise' | 'remaining_balance_paise'
+  >('invoice_date');
+  const [recentSortDir, setRecentSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const toggleRecentSort = (
+    key:
+      'invoice_number' | 'invoice_date' | 'gross_invoice_amount_paise' | 'remaining_balance_paise'
+  ) => {
+    if (recentSortBy === key) {
+      setRecentSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setRecentSortBy(key);
+      setRecentSortDir('desc');
+    }
+  };
+
+  const sortedRecentInvoices = useMemo(
+    () =>
+      sortTableRows(
+        stats?.recentInvoices ?? [],
+        recentSortBy,
+        recentSortDir,
+        (inv, key) => inv[key]
+      ),
+    [stats?.recentInvoices, recentSortBy, recentSortDir]
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = async () => {
@@ -82,14 +118,18 @@ export const DashboardPage: React.FC<Props> = ({
     netReceivableTotal > 0 ? Math.round((cashReceived / netReceivableTotal) * 100) : 0;
 
   const cashSharePct = grossInvoiced > 0 ? Math.min(100, (cashReceived / grossInvoiced) * 100) : 0;
-  const dueSharePct = grossInvoiced > 0 ? Math.min(100 - cashSharePct, (remainingDue / grossInvoiced) * 100) : 0;
+  const dueSharePct =
+    grossInvoiced > 0 ? Math.min(100 - cashSharePct, (remainingDue / grossInvoiced) * 100) : 0;
   const tdsSharePct = grossInvoiced > 0 ? Math.max(0, 100 - cashSharePct - dueSharePct) : 0;
 
   const totalInvoices = stats?.invoiceCount ?? 0;
   const pendingForm16A = stats?.tdsPendingReconciliationCount ?? 0;
   const reconciledRatio =
     totalInvoices > 0
-      ? Math.max(0, Math.min(100, Math.round(((totalInvoices - pendingForm16A) / totalInvoices) * 100)))
+      ? Math.max(
+          0,
+          Math.min(100, Math.round(((totalInvoices - pendingForm16A) / totalInvoices) * 100))
+        )
       : 100;
   const ringRadius = 36;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -135,7 +175,12 @@ export const DashboardPage: React.FC<Props> = ({
       </div>
 
       {loadError && (
-        <Alert variant="danger" title="Dashboard Failed to Load" onRetry={() => void load()} retrying={loading}>
+        <Alert
+          variant="danger"
+          title="Dashboard Failed to Load"
+          onRetry={() => void load()}
+          retrying={loading}
+        >
           {loadError}
         </Alert>
       )}
@@ -148,7 +193,7 @@ export const DashboardPage: React.FC<Props> = ({
             <div className="stat-value text-[var(--text-primary)] tabular-nums">
               {stats?.clientCount ?? 0}
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1">
+            <div className="text-xs text-[var(--text-secondary)] mt-1">
               {stats?.bankAccountCount ?? 0} bank account(s)
             </div>
           </div>
@@ -163,7 +208,7 @@ export const DashboardPage: React.FC<Props> = ({
             <div className="stat-value text-[var(--text-primary)] tabular-nums">
               {formatInr(grossInvoiced)}
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1">
+            <div className="text-xs text-[var(--text-secondary)] mt-1">
               {totalInvoices} invoice(s)
             </div>
           </div>
@@ -178,7 +223,7 @@ export const DashboardPage: React.FC<Props> = ({
             <div className="stat-value text-[var(--text-primary)] tabular-nums">
               {formatInr(gstCollected)}
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1">CGST + SGST + IGST</div>
+            <div className="text-xs text-[var(--text-secondary)] mt-1">CGST + SGST + IGST</div>
           </div>
           <div className="h-11 w-11 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
             <Percent className="h-5 w-5" weight="duotone" aria-hidden="true" />
@@ -191,7 +236,7 @@ export const DashboardPage: React.FC<Props> = ({
             <div className="stat-value text-[var(--status-warning)] tabular-nums">
               {formatInr(tdsCredit)}
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1">
+            <div className="text-xs text-[var(--text-secondary)] mt-1">
               {pendingForm16A} pending Form 16A
             </div>
           </div>
@@ -206,7 +251,7 @@ export const DashboardPage: React.FC<Props> = ({
             <div className="stat-value text-[var(--status-success)] tabular-nums">
               {formatInr(cashReceived)}
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
+            <div className="text-xs text-[var(--text-secondary)] mt-1 tabular-nums">
               Due: {formatInr(remainingDue)}
             </div>
           </div>
@@ -223,7 +268,8 @@ export const DashboardPage: React.FC<Props> = ({
             <div>
               <CardTitle>Receivables &amp; Tax Realization</CardTitle>
               <CardDescription>
-                Proportional breakdown of Gross Billed into Cash Received, Balance Due, and TDS Receivable
+                Proportional breakdown of Gross Billed into Cash Received, Balance Due, and TDS
+                Receivable
               </CardDescription>
             </div>
             <Badge variant={collectionPct >= 80 ? 'success' : 'amber'}>
@@ -272,7 +318,7 @@ export const DashboardPage: React.FC<Props> = ({
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 p-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                   <span className="h-2.5 w-2.5 rounded-full bg-[var(--status-success)]" />
                   Cash Realized
                 </div>
@@ -281,7 +327,7 @@ export const DashboardPage: React.FC<Props> = ({
                 </div>
               </div>
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 p-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                   <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent-primary)]" />
                   Receivable Due
                 </div>
@@ -290,7 +336,7 @@ export const DashboardPage: React.FC<Props> = ({
                 </div>
               </div>
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 p-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                   <span className="h-2.5 w-2.5 rounded-full bg-[var(--status-warning)]" />
                   TDS Deducted
                 </div>
@@ -299,7 +345,7 @@ export const DashboardPage: React.FC<Props> = ({
                 </div>
               </div>
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 p-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                   <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
                   GST Tax Component
                 </div>
@@ -428,7 +474,7 @@ export const DashboardPage: React.FC<Props> = ({
               className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-primary)] hover:underline"
               onClick={() => onNavigate('businesses')}
             >
-              <span>Configure Tenant Settings</span>
+              <span>Configure Business Settings</span>
               <ArrowRight className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
@@ -440,7 +486,9 @@ export const DashboardPage: React.FC<Props> = ({
         <CardHeader className="flex-row items-center justify-between gap-2 pb-3">
           <div>
             <CardTitle>Recent Invoices</CardTitle>
-            <CardDescription>Click any invoice row to inspect tax breakdown, payments, or download PDF</CardDescription>
+            <CardDescription>
+              Click any invoice row to inspect tax breakdown, payments, or download PDF
+            </CardDescription>
           </div>
           <Button size="sm" variant="outline" onClick={() => onNavigate('invoices')}>
             View All Invoices
@@ -451,7 +499,7 @@ export const DashboardPage: React.FC<Props> = ({
             <EmptyState
               icon={<Buildings className="h-6 w-6" weight="duotone" aria-hidden="true" />}
               title={`No invoices issued for ${business.name} yet`}
-              description="Head to Invoices & Engine to generate your first GST & TDS compliant tax invoice."
+              description="Head to Invoices to generate your first GST & TDS compliant tax invoice."
               action={
                 <Button size="sm" variant="primary" onClick={() => onNavigate('invoices')}>
                   <PlusCircle className="h-4 w-4" aria-hidden="true" />
@@ -463,18 +511,40 @@ export const DashboardPage: React.FC<Props> = ({
             <Table>
               <TableHeader>
                 <tr>
-                  <TableHead>Invoice #</TableHead>
-                  <TableHead>Date</TableHead>
+                  <SortableTableHead
+                    label="Invoice #"
+                    active={recentSortBy === 'invoice_number'}
+                    direction={recentSortDir}
+                    onClick={() => toggleRecentSort('invoice_number')}
+                  />
+                  <SortableTableHead
+                    label="Date"
+                    active={recentSortBy === 'invoice_date'}
+                    direction={recentSortDir}
+                    onClick={() => toggleRecentSort('invoice_date')}
+                  />
                   <TableHead>Client</TableHead>
-                  <TableHead className="text-right">Gross</TableHead>
+                  <SortableTableHead
+                    label="Gross"
+                    align="right"
+                    active={recentSortBy === 'gross_invoice_amount_paise'}
+                    direction={recentSortDir}
+                    onClick={() => toggleRecentSort('gross_invoice_amount_paise')}
+                  />
                   <TableHead className="text-right">TDS</TableHead>
                   <TableHead className="text-right">Net Payable</TableHead>
-                  <TableHead className="text-right">Balance</TableHead>
+                  <SortableTableHead
+                    label="Balance"
+                    align="right"
+                    active={recentSortBy === 'remaining_balance_paise'}
+                    direction={recentSortDir}
+                    onClick={() => toggleRecentSort('remaining_balance_paise')}
+                  />
                   <TableHead>Status</TableHead>
                 </tr>
               </TableHeader>
               <TableBody>
-                {stats.recentInvoices.map((inv) => (
+                {sortedRecentInvoices.map((inv) => (
                   <TableRow
                     key={inv.id}
                     tabIndex={0}

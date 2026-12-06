@@ -16,7 +16,7 @@ const variantClasses: Record<ButtonVariant, string> = {
   secondary:
     'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] hover:bg-[var(--border-default)] border border-[var(--border-default)]',
   outline:
-    'bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] hover:border-slate-400 dark:hover:border-slate-500 border border-[var(--border-strong)] shadow-xs',
+    'bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] hover:border-[var(--text-muted)] border border-[var(--border-strong)] shadow-xs',
   ghost:
     'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)] border border-transparent',
   danger:
@@ -31,7 +31,19 @@ const sizeClasses: Record<ButtonSize, string> = {
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant = 'outline', size = 'md', loading = false, disabled, type = 'button', children, ...props }, ref) => {
+  (
+    {
+      className,
+      variant = 'outline',
+      size = 'md',
+      loading = false,
+      disabled,
+      type = 'button',
+      children,
+      ...props
+    },
+    ref
+  ) => {
     return (
       <button
         ref={ref}

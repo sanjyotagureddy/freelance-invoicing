@@ -1,20 +1,11 @@
-export type GstRegistrationType =
-  | 'REGULAR'
-  | 'COMPOSITION'
-  | 'UNREGISTERED'
-  | 'SEZ'
-  | 'EXPORT';
+export type GstRegistrationType = 'REGULAR' | 'COMPOSITION' | 'UNREGISTERED' | 'SEZ' | 'EXPORT';
 
 export type GstTaxabilityType = 'TAXABLE' | 'EXEMPT' | 'ZERO_RATED' | 'NON_GST';
 export type PricingMode = 'EXCLUSIVE' | 'INCLUSIVE';
 export type SupplyType = 'INTRA_STATE' | 'INTER_STATE' | 'EXEMPT' | 'ZERO_RATED' | 'NON_GST';
 export type RoundingMode = 'NONE' | 'NEAREST_RUPEE' | 'UP_RUPEE' | 'DOWN_RUPEE';
 
-export type TdsDeductionMode =
-  | 'EXCLUSIVE_OF_GST'
-  | 'INCLUSIVE_OF_GST'
-  | 'CUSTOM_BASE'
-  | 'NO_TDS';
+export type TdsDeductionMode = 'EXCLUSIVE_OF_GST' | 'INCLUSIVE_OF_GST' | 'CUSTOM_BASE' | 'NO_TDS';
 
 export type TdsReconciliationStatus = 'PENDING' | 'PARTIAL' | 'RECONCILED' | 'DISPUTED';
 export type BankAccountType = 'CURRENT' | 'SAVINGS' | 'OD' | 'CC' | 'OTHER';
@@ -40,6 +31,8 @@ export interface Business {
   seq_padding: number;
   is_default: number;
   is_active: number;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   created_at: string;
   updated_at: string;
   stats?: {
@@ -84,6 +77,8 @@ export interface GstRate {
   effective_to: string | null;
   is_default: number;
   is_active: number;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -138,6 +133,8 @@ export interface BankAccountPublic {
   payment_instructions: string | null;
   is_default: number;
   is_active: number;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -181,10 +178,7 @@ export interface ServiceItem {
 }
 
 export type InvoiceTemplateLayoutStyle =
-  | 'EXECUTIVE_BAND'
-  | 'CLASSIC_LEDGER'
-  | 'MINIMAL_SLATE'
-  | 'PRINTER_FRIENDLY';
+  'EXECUTIVE_BAND' | 'CLASSIC_LEDGER' | 'MINIMAL_SLATE' | 'PRINTER_FRIENDLY';
 
 export interface InvoiceTemplate {
   id: number;
@@ -331,12 +325,24 @@ export interface DatabaseRecordSummaryDTO {
   users: number;
 }
 
+export interface DecryptionCheckDTO {
+  ok: boolean;
+  checkedBankAccounts: boolean;
+  checkedSigningKeys: boolean;
+  warnings: string[];
+  keyIdsNeeded: string[];
+}
+
 export interface BackupVerificationDTO {
   valid: boolean;
   integrityOk: boolean;
   integrityDetails: string[];
   missingTables: string[];
+  schemaVersion: number;
+  schemaCompatible: boolean;
   hasPairedKey: boolean;
+  pairedKeyFileName: string | null;
+  decryptionCheck: DecryptionCheckDTO;
   fileName: string;
   filePath: string;
   sizeBytes: number;
@@ -345,11 +351,55 @@ export interface BackupVerificationDTO {
   currentSummary: DatabaseRecordSummaryDTO;
 }
 
+export interface RestoreBackupResultDTO {
+  restoredFrom: string;
+  decryptionCheck: DecryptionCheckDTO;
+  warning: string | null;
+  sessionsInvalidated?: boolean;
+}
+
+export interface RecoveryKeyExportDTO {
+  fileName: string;
+  recoveryBundleJson: string;
+  activeKid: string;
+  keyCount: number;
+}
+
 export interface DataPathsDTO {
   dataDir: string;
   databasePath: string;
   backupsDir: string;
   keyPath: string;
+}
+
+export interface AuditChainStatusDTO {
+  valid: boolean;
+  totalEntries: number;
+  checkedEntries: number;
+  brokenAtId: number | null;
+  tailHash: string | null;
+}
+
+export interface FsQuickLocationDTO {
+  label: string;
+  path: string;
+  kind: 'onedrive' | 'backups' | 'home' | 'desktop' | 'documents' | 'downloads' | 'drive';
+}
+
+export interface FsEntryDTO {
+  name: string;
+  path: string;
+  kind: 'directory' | 'file';
+  sizeBytes?: number;
+  modifiedAt?: string;
+}
+
+export interface FsBrowseResponseDTO {
+  currentPath: string;
+  parentPath: string | null;
+  isDrivesRoot: boolean;
+  quickLocations: FsQuickLocationDTO[];
+  entries: FsEntryDTO[];
 }
 
 export interface DashboardStatsDTO {
@@ -383,8 +433,40 @@ export interface InvoiceSignatureVerificationDTO {
   reason?: string;
   signedAt: string | null;
   signedBy: string | null;
+  signedByUser?: string | null;
   signerFingerprint: string | null;
   digest: string | null;
+}
+
+export interface InvoiceSealProofDTO {
+  format: 'lekhyra-seal-v1';
+  algorithm: 'Ed25519';
+  signedAt: string;
+  signedBy: string;
+  signedByUser: string | null;
+  signerFingerprint: string;
+  digest: string;
+  signature: string;
+  publicKeyPem: string;
+  payloadJson: string;
+}
+
+export interface StandaloneSealVerificationResultDTO {
+  valid: boolean;
+  reason?: string;
+  invoiceNumber?: string;
+  invoiceDate?: string;
+  sellerName?: string;
+  buyerName?: string;
+  netPayablePaise?: number;
+  signedAt?: string;
+  signedBy?: string;
+  signedByUser?: string | null;
+  signerFingerprint?: string;
+  computedFingerprint?: string;
+  digest?: string;
+  computedDigest?: string;
+  payload?: Record<string, unknown>;
 }
 
 export const APP_NAME = 'Lekhyra';
@@ -396,11 +478,7 @@ export const APP_REPO_SLUG = 'sanjyotagureddy/freelance-invoicing';
 export const APP_RELEASES_URL = 'https://github.com/sanjyotagureddy/freelance-invoicing/releases';
 
 export type UpdateCheckStatus =
-  | 'up_to_date'
-  | 'update_available'
-  | 'no_releases_yet'
-  | 'offline'
-  | 'error';
+  'up_to_date' | 'update_available' | 'no_releases_yet' | 'offline' | 'error';
 
 export interface UpdateCheckResultDTO {
   currentVersion: string;
@@ -413,6 +491,33 @@ export interface UpdateCheckResultDTO {
   releaseNotes: string | null;
   publishedAt: string | null;
   checkedAt: string;
+}
+
+export type NativeUpdaterPhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up_to_date'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+  | 'unsupported';
+
+export interface NativeUpdaterStateDTO {
+  supported: boolean;
+  isPortable: boolean;
+  phase: NativeUpdaterPhase;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  progressPercent: number | null;
+  bytesPerSecond: number | null;
+  transferredBytes: number | null;
+  totalBytes: number | null;
+  message: string;
+  releaseUrl: string;
+  checkedAt: string | null;
 }
 
 export const STATUTORY_DISCLAIMER =

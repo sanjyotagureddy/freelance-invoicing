@@ -32,7 +32,10 @@ export function updateAppSettings(
     autoBackupEnabled:
       patch.autoBackupEnabled !== undefined ? patch.autoBackupEnabled : current.autoBackupEnabled,
     autoBackupFrequency: patch.autoBackupFrequency ?? current.autoBackupFrequency,
-    maxBackupsToKeep: Math.min(100, Math.max(1, patch.maxBackupsToKeep ?? current.maxBackupsToKeep)),
+    maxBackupsToKeep: Math.min(
+      100,
+      Math.max(1, patch.maxBackupsToKeep ?? current.maxBackupsToKeep)
+    ),
     includeKeyInBackup:
       patch.includeKeyInBackup !== undefined
         ? patch.includeKeyInBackup

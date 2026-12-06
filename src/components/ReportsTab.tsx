@@ -134,7 +134,9 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
               />
               <span>Tax, TDS &amp; Banking Reports</span>
             </CardTitle>
-            <CardDescription>Filter by Financial Year, Date Range, or Client and export offline</CardDescription>
+            <CardDescription>
+              Filter by Financial Year, Date Range, or Client and export offline
+            </CardDescription>
           </div>
           <div className="flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => void handleExport('csv')}>
@@ -269,7 +271,9 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
       <Card>
         <CardHeader>
           <CardTitle>Recent Audit History</CardTitle>
-          <CardDescription>Overrides, tax configuration edits &amp; audited bank reveal events</CardDescription>
+          <CardDescription>
+            Overrides, tax configuration edits &amp; audited bank reveal events
+          </CardDescription>
         </CardHeader>
         <CardContent className="pt-0">
           <Table>

@@ -8,19 +8,19 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
   if (existing.cnt > 0) return;
 
   withTransaction(db, () => {
-    // Primary Business: Sandeep Pralhad Agureddy
+    // Primary Business (synthetic placeholder data)
     const sandeepBizId = Number(
       db
         .prepare(
           `INSERT INTO businesses (name, legal_name, state_code, state_name, address, invoice_prefix, is_default, is_active)
-           VALUES (?, ?, ?, ?, ?, 'SPA', 1, 1)`
+           VALUES (?, ?, ?, ?, ?, 'SFS', 1, 1)`
         )
         .run(
-          'Sandeep Pralhad Agureddy',
-          'Sandeep Pralhad Agureddy',
+          'Sample Freelancer Studio',
+          'Sample Freelancer Studio',
           '27',
           'Maharashtra',
-          'Thane, Maharashtra'
+          '123 Sample Business Park, Mumbai, Maharashtra'
         ).lastInsertRowid
     );
 
@@ -36,7 +36,9 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       .prepare('SELECT id FROM gst_rates WHERE business_id = ? AND rate_bps = 1800 LIMIT 1')
       .get(sandeepBizId) as { id: number };
     const sandeepRule194J = db
-      .prepare("SELECT id FROM tds_rules WHERE business_id = ? AND section = '194J' AND rate_bps = 1000 LIMIT 1")
+      .prepare(
+        "SELECT id FROM tds_rules WHERE business_id = ? AND section = '194J' AND rate_bps = 1000 LIMIT 1"
+      )
       .get(sandeepBizId) as { id: number };
 
     db.prepare(
@@ -46,10 +48,10 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       ) VALUES (?, ?, ?, '27', 'Maharashtra', ?, ?, 'REGISTERED', ?, ?)`
     ).run(
       sandeepBizId,
-      'OM MHE TECH PVT LTD',
-      '402, Centram Business Square, Wagle Industrial Estate, Thane - 400604',
-      'AADCO0620J',
-      '27AADCO0620J1ZO',
+      'Example Client Pvt Ltd',
+      '100 Example Plaza, Sample Industrial Estate, Thane - 400000',
+      'AAAAA0000A',
+      '27AAAAA0000A1Z5',
       sandeepRate18.id,
       sandeepRule194J.id
     );
@@ -59,45 +61,45 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       db
         .prepare(
           `INSERT INTO businesses (name, legal_name, state_code, state_name, address, pan, email, phone, invoice_prefix, next_invoice_seq, is_default, is_active)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ATC', 3, 0, 1)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DTC', 3, 0, 1)`
         )
         .run(
-          'Aarav Tech Consulting',
-          'Aarav Tech Consulting LLP',
+          'Demo Tech Consulting',
+          'Demo Tech Consulting LLP',
           '27',
           'Maharashtra',
-          '402 Cyber Hub, Lower Parel, Mumbai, Maharashtra 400013',
-          'AAFFA1234K',
-          'billing@aaravtech.in',
-          '+91 98200 11223'
+          '100 Example Avenue, Mumbai, Maharashtra 400001',
+          'AAAAD0001D',
+          'billing@example.invalid',
+          '+91 00000 00001'
         ).lastInsertRowid
     );
 
     seedBusinessDefaults(db, biz1Id, {
       gstEnabled: true,
-      gstin: '27AAFFA1234K1Z5',
+      gstin: '27AAAAD0001D1Z5',
       registrationType: 'REGULAR',
-      tanNumber: 'MUMA12345B',
+      tanNumber: 'EXMP00001A',
       effectiveFrom: '2025-04-01',
       financialYear: '2026-27',
     });
 
-    // Business 2: Non-GST / Unregistered Design Studio in Karnataka (29)
+    // Business 3: Non-GST / Unregistered Design Studio in Karnataka (29)
     const biz2Id = Number(
       db
         .prepare(
           `INSERT INTO businesses (name, legal_name, state_code, state_name, address, pan, email, phone, invoice_prefix, is_default, is_active)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'MCS', 0, 1)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EDS', 0, 1)`
         )
         .run(
-          'Meera Creative Studio',
-          'Meera Nair Design Studio',
+          'Example Design Studio',
+          'Example Design Studio',
           '29',
           'Karnataka',
-          '18 Indiranagar 100ft Rd, Bengaluru, Karnataka 560038',
-          'ABCPN5678M',
-          'hello@meerastudio.in',
-          '+91 99001 44556'
+          '200 Placeholder Lane, Bengaluru, Karnataka 560001',
+          'AAAAE0002E',
+          'hello@example.invalid',
+          '+91 00000 00002'
         ).lastInsertRowid
     );
 
@@ -109,7 +111,7 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       financialYear: '2026-27',
     });
 
-    // Bank accounts for Business 1
+    // Bank accounts for Business 2 (obviously synthetic account numbers)
     const biz1Bank1 = Number(
       db
         .prepare(
@@ -121,14 +123,14 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
         )
         .run(
           biz1Id,
-          'Aarav Tech Consulting LLP',
-          'HDFC Bank',
-          encryptSensitiveText('50200048912345'),
-          getAccountLast4('50200048912345'),
-          'HDFC0000240',
-          'Lower Parel, Mumbai',
-          'aaravtech@hdfcbank',
-          'HDFCINBB',
+          'Demo Tech Consulting LLP',
+          'Example National Bank',
+          encryptSensitiveText('0000000000012345'),
+          getAccountLast4('0000000000012345'),
+          'EXMP0000001',
+          'Example Main Branch, Mumbai',
+          'demo@examplebank',
+          'EXMPINBB',
           'Please quote invoice number in NEFT/IMPS remarks.'
         ).lastInsertRowid
     );
@@ -144,18 +146,18 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
         )
         .run(
           biz1Id,
-          'Aarav Tech Consulting LLP',
-          'ICICI Bank',
-          encryptSensitiveText('000405118877'),
-          getAccountLast4('000405118877'),
-          'ICIC0000004',
-          'Nariman Point, Mumbai',
-          'aarav.retainer@icici',
+          'Demo Tech Consulting LLP',
+          'Sample Commercial Bank',
+          encryptSensitiveText('0000000000067890'),
+          getAccountLast4('0000000000067890'),
+          'EXMP0000002',
+          'Placeholder Branch, Mumbai',
+          'demo.retainer@examplebank',
           'Preferred for enterprise retainer invoices.'
         ).lastInsertRowid
     );
 
-    // Bank account for Business 2 (isolated)
+    // Bank account for Business 3 (isolated)
     db.prepare(
       `INSERT INTO bank_accounts (
         business_id, account_holder, bank_name, account_number_encrypted, account_number_last4,
@@ -163,13 +165,13 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SAVINGS', ?, 'INR', ?, 1, 1)`
     ).run(
       biz2Id,
-      'Meera Nair',
-      'Kotak Mahindra Bank',
-      encryptSensitiveText('771299004321'),
-      getAccountLast4('771299004321'),
-      'KKBK0000422',
-      'Indiranagar, Bengaluru',
-      'meerastudio@kotak',
+      'Example Design Studio',
+      'Sample Metro Bank',
+      encryptSensitiveText('0000000000099999'),
+      getAccountLast4('0000000000099999'),
+      'EXMP0000003',
+      'Example Branch, Bengaluru',
+      'design@examplebank',
       'UPI or IMPS within 15 days.'
     );
 
@@ -177,13 +179,17 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       .prepare('SELECT id FROM gst_rates WHERE business_id = ? AND rate_bps = 1800 LIMIT 1')
       .get(biz1Id) as { id: number };
     const biz1Rule194J = db
-      .prepare("SELECT id FROM tds_rules WHERE business_id = ? AND section = '194J' AND rate_bps = 1000 LIMIT 1")
+      .prepare(
+        "SELECT id FROM tds_rules WHERE business_id = ? AND section = '194J' AND rate_bps = 1000 LIMIT 1"
+      )
       .get(biz1Id) as { id: number };
     const biz1Rule194C = db
-      .prepare("SELECT id FROM tds_rules WHERE business_id = ? AND section = '194C' AND rate_bps = 200 LIMIT 1")
+      .prepare(
+        "SELECT id FROM tds_rules WHERE business_id = ? AND section = '194C' AND rate_bps = 200 LIMIT 1"
+      )
       .get(biz1Id) as { id: number };
 
-    // Clients for Business 1 (1 Intra-state MH, 1 Inter-state KA)
+    // Clients for Business 2 (1 Intra-state MH, 1 Inter-state KA)
     const clientMhId = Number(
       db
         .prepare(
@@ -195,11 +201,11 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
         )
         .run(
           biz1Id,
-          'Sahyadri FinTech Pvt Ltd',
-          'ap@sahyadrifintech.in',
-          'Bandra Kurla Complex, Mumbai, Maharashtra 400051',
-          'AABCS9988D',
-          '27AABCS9988D1Z2',
+          'Sample FinTech Pvt Ltd',
+          'ap@example.invalid',
+          '10 Example Complex, Mumbai, Maharashtra 400002',
+          'AAAAS0003S',
+          '27AAAAS0003S1Z5',
           biz1Rate18.id,
           biz1Rule194J.id,
           biz1Bank2
@@ -217,18 +223,18 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
         )
         .run(
           biz1Id,
-          'Deccan Cloud Systems Pvt Ltd',
-          'finance@deccancloud.in',
-          'Outer Ring Road, Bellandur, Bengaluru, Karnataka 560103',
-          'AAACD4421R',
-          '29AAACD4421R1Z9',
+          'Placeholder Cloud Systems Pvt Ltd',
+          'finance@example.invalid',
+          '20 Sample Tech Corridor, Bengaluru, Karnataka 560002',
+          'AAAAP0004P',
+          '29AAAAP0004P1Z5',
           biz1Rate18.id,
           biz1Rule194C.id,
           biz1Bank1
         ).lastInsertRowid
     );
 
-    // Client for Business 2
+    // Client for Business 3
     db.prepare(
       `INSERT INTO clients (
         business_id, name, email, billing_address, state_code, state_name,
@@ -236,10 +242,10 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       ) VALUES (?, ?, ?, ?, '29', 'Karnataka', ?, 'UNREGISTERED')`
     ).run(
       biz2Id,
-      'Kaveri Artisans Collective',
-      'accounts@kaveriartisans.in',
-      'Jayanagar 4th Block, Bengaluru, Karnataka 560011',
-      'AAACK1122P'
+      'Sample Artisans Collective',
+      'accounts@example.invalid',
+      '30 Example Block, Bengaluru, Karnataka 560003',
+      'AAAAA0005A'
     );
 
     // Services for Business 1
@@ -350,7 +356,7 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
         supply_type, auto_determined_supply_type, pricing_mode, taxable_amount_paise,
         cgst_paise, sgst_paise, igst_paise, total_gst_paise, rounding_adjustment_paise,
         gross_invoice_amount_paise, tax_breakdown_json
-      ) VALUES (?, ?, 1, '27AAFFA1234K1Z5', 'REGULAR', '27', 'Maharashtra', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, 1, '27AAAAD0001D1Z5', 'REGULAR', '27', 'Maharashtra', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       biz1Id,
       inv1Id,
@@ -397,7 +403,7 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
             business_id, client_id, certificate_number, financial_year, quarter,
             issue_date, received_date, total_tds_amount_paise, tan_of_deductor,
             pan_of_deductee, verification_status
-          ) VALUES (?, ?, 'F16A-Q1-2026-0091', ?, 'Q1', '2026-08-10', '2026-08-12', ?, 'MUMS99881A', 'AAFFA1234K', 'VERIFIED')`
+          ) VALUES (?, ?, 'F16A-Q1-2026-0001', ?, 'Q1', '2026-08-10', '2026-08-12', ?, 'EXMP00001B', 'AAAAD0001D', 'VERIFIED')`
         )
         .run(biz1Id, clientMhId, calc1.financialYear, calc1.tds.tdsAmountPaise).lastInsertRowid
     );
@@ -407,7 +413,7 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
         business_id, client_id, invoice_id, tds_rule_id, tds_section, tds_rate_bps,
         deduction_base_paise, deducted_amount_paise, deduction_date, financial_year,
         client_pan, form_16a_received, certificate_id, certificate_reference, reconciliation_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-05-15', ?, 'AABCS9988D', 1, ?, 'F16A-Q1-2026-0091', 'RECONCILED')`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-05-15', ?, 'AAAAS0003S', 1, ?, 'F16A-Q1-2026-0001', 'RECONCILED')`
     ).run(
       biz1Id,
       clientMhId,
@@ -425,7 +431,7 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       `INSERT INTO payments (
         business_id, invoice_id, client_id, bank_account_id, payment_date, amount_paise,
         payment_mode, reference_number, notes
-      ) VALUES (?, ?, ?, ?, '2026-05-25', ?, 'NEFT', 'UTR260525991122', 'Settled net of 10% 194J TDS')`
+      ) VALUES (?, ?, ?, ?, '2026-05-25', ?, 'NEFT', 'UTR-EXAMPLE-0001', 'Settled net of 10% 194J TDS')`
     ).run(biz1Id, inv1Id, clientMhId, biz1Bank2, calc1.netPayablePaise);
 
     // Sample Invoice 2 (Inter-State KA, Pending Form 16A, Partially Paid)
@@ -519,7 +525,7 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
         supply_type, auto_determined_supply_type, pricing_mode, taxable_amount_paise,
         cgst_paise, sgst_paise, igst_paise, total_gst_paise, rounding_adjustment_paise,
         gross_invoice_amount_paise, tax_breakdown_json
-      ) VALUES (?, ?, 1, '27AAFFA1234K1Z5', 'REGULAR', '27', 'Maharashtra', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, 1, '27AAAAD0001D1Z5', 'REGULAR', '27', 'Maharashtra', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       biz1Id,
       inv2Id,
@@ -564,7 +570,7 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
         business_id, client_id, invoice_id, tds_rule_id, tds_section, tds_rate_bps,
         deduction_base_paise, deducted_amount_paise, deduction_date, financial_year,
         client_pan, form_16a_received, reconciliation_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-06-10', ?, 'AAACD4421R', 0, 'PENDING')`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-06-10', ?, 'AAAAP0004P', 0, 'PENDING')`
     ).run(
       biz1Id,
       clientKaId,

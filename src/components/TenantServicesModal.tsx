@@ -63,7 +63,7 @@ export const TenantServicesModal: React.FC<Props> = ({
       }
       setPriceDrafts(drafts);
     } catch (err: any) {
-      setError(err?.message || 'Unable to load tenant services');
+      setError(err?.message || 'Unable to load business default rates');
     } finally {
       setLoading(false);
     }
@@ -163,13 +163,21 @@ export const TenantServicesModal: React.FC<Props> = ({
           method: 'PUT',
           body: JSON.stringify(payload),
         });
-        notify({ type: 'success', title: 'Service Updated', description: `${payload.name} saved for ${business.name}` });
+        notify({
+          type: 'success',
+          title: 'Service Updated',
+          description: `${payload.name} saved for ${business.name}`,
+        });
       } else {
         await apiRequest(`/businesses/${business.id}/services`, {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        notify({ type: 'success', title: 'Service Added', description: `${payload.name} added to ${business.name}` });
+        notify({
+          type: 'success',
+          title: 'Service Added',
+          description: `${payload.name} added to ${business.name}`,
+        });
       }
       setEditing(null);
       setShowAdd(false);
@@ -191,8 +199,10 @@ export const TenantServicesModal: React.FC<Props> = ({
     >
       <DialogHeader
         titleId="tenant-services-title"
-        title={business ? `${business.name} — Default Service & Expense Rates` : 'Default Service Rates'}
-        subtitle="Each tenant business maintains its own independent default rates (e.g. Consultant Charges, Retainer, Special Charges, Travel & Food)."
+        title={
+          business ? `${business.name} — Default Service & Expense Rates` : 'Default Service Rates'
+        }
+        subtitle="Each business maintains its own independent default rates (e.g. Consultant Charges, Retainer, Special Charges, Travel & Food)."
         onClose={() => onOpenChange(false)}
       />
       <DialogBody className="space-y-4">
@@ -233,7 +243,12 @@ export const TenantServicesModal: React.FC<Props> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <Label htmlFor="tsm-name">Service / Expense Name *</Label>
-                <Input id="tsm-name" value={fName} onChange={(e) => setFName(e.target.value)} required />
+                <Input
+                  id="tsm-name"
+                  value={fName}
+                  onChange={(e) => setFName(e.target.value)}
+                  required
+                />
               </div>
               <div>
                 <Label htmlFor="tsm-kind">Category Type *</Label>
@@ -263,15 +278,29 @@ export const TenantServicesModal: React.FC<Props> = ({
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
                 <Label htmlFor="tsm-price">Default Rate (INR) *</Label>
-                <Input id="tsm-price" value={fPrice} onChange={(e) => setFPrice(e.target.value)} required />
+                <Input
+                  id="tsm-price"
+                  value={fPrice}
+                  onChange={(e) => setFPrice(e.target.value)}
+                  required
+                />
               </div>
               <div>
                 <Label htmlFor="tsm-sac">SAC Code</Label>
-                <Input id="tsm-sac" value={fSac} onChange={(e) => setFSac(e.target.value)} className="font-mono" />
+                <Input
+                  id="tsm-sac"
+                  value={fSac}
+                  onChange={(e) => setFSac(e.target.value)}
+                  className="font-mono"
+                />
               </div>
               <div>
                 <Label htmlFor="tsm-gst">GST Rate</Label>
-                <Select id="tsm-gst" value={fGstRateId} onChange={(e) => setFGstRateId(e.target.value)}>
+                <Select
+                  id="tsm-gst"
+                  value={fGstRateId}
+                  onChange={(e) => setFGstRateId(e.target.value)}
+                >
                   <option value="">Use Client / Default</option>
                   {gstRates.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -297,7 +326,9 @@ export const TenantServicesModal: React.FC<Props> = ({
             <div className="flex justify-end gap-2">
               <Button type="submit" size="sm" variant="primary" disabled={submittingForm}>
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{submittingForm ? 'Saving...' : editing ? 'Save Details' : 'Create Item'}</span>
+                <span>
+                  {submittingForm ? 'Saving...' : editing ? 'Save Details' : 'Create Item'}
+                </span>
               </Button>
             </div>
           </form>
@@ -305,7 +336,7 @@ export const TenantServicesModal: React.FC<Props> = ({
 
         {loading ? (
           <div className="py-8 text-center text-sm text-[var(--text-secondary)]">
-            Loading tenant services...
+            Loading business rates...
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
@@ -321,12 +352,14 @@ export const TenantServicesModal: React.FC<Props> = ({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-sm text-[var(--text-primary)]">{s.name}</span>
+                      <span className="font-semibold text-sm text-[var(--text-primary)]">
+                        {s.name}
+                      </span>
                       <Badge variant={s.item_kind === 'EXPENSE' ? 'amber' : 'info'}>
                         {s.item_kind === 'EXPENSE' ? 'Expense' : 'Service'}
                       </Badge>
                       {s.sac_code && (
-                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
+                        <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
                           SAC {s.sac_code}
                         </span>
                       )}

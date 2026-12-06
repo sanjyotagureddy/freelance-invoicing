@@ -9,6 +9,7 @@ import {
   getAccountLast4,
   maskAccountNumber,
 } from '../utils/crypto.js';
+import { parsePartialSchema, sendRouteError } from '../utils/errors.js';
 import { getBusinessOr404, parseId, toPublicBankAccount } from './routeHelpers.js';
 
 export function registerCatalogRoutes(router: express.Router, ctx: DbContext): void {
@@ -26,8 +27,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         )
         .all(businessId) as Record<string, any>[];
       res.json({ bankAccounts: rows.map(toPublicBankAccount) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -52,12 +53,15 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const data = bankAccountSchema.parse(req.body);
-      const encrypted = encryptSensitiveText(data.account_number.trim());
-      const last4 = getAccountLast4(data.account_number);
+      const rawAccountNumber = data.account_number.trim();
+      const encrypted = encryptSensitiveText(rawAccountNumber);
+      const last4 = getAccountLast4(rawAccountNumber);
 
       const created = withTransaction(db, () => {
         if (data.is_default) {
-          db.prepare('UPDATE bank_accounts SET is_default = 0 WHERE business_id = ?').run(businessId);
+          db.prepare('UPDATE bank_accounts SET is_default = 0 WHERE business_id = ?').run(
+            businessId
+          );
         }
         const info = db
           .prepare(
@@ -84,6 +88,11 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
             data.is_active === false ? 0 : 1
           );
         const id = Number(info.lastInsertRowid);
+        const aadEncrypted = encryptSensitiveText(rawAccountNumber, `bank_accounts:${id}`);
+        db.prepare('UPDATE bank_accounts SET account_number_encrypted = ? WHERE id = ?').run(
+          aadEncrypted,
+          id
+        );
         logAudit(db, {
           businessId,
           entityType: 'bank_account',
@@ -96,12 +105,15 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
             masked: maskAccountNumber(data.account_number),
           },
         });
-        return db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(id) as Record<string, any>;
+        return db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(id) as Record<
+          string,
+          any
+        >;
       });
 
       res.status(201).json({ bankAccount: toPublicBankAccount(created) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -113,11 +125,12 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       const existing = db
         .prepare('SELECT * FROM bank_accounts WHERE id = ? AND business_id = ?')
         .get(accountId, businessId) as Record<string, any> | undefined;
-      if (!existing) return res.status(404).json({ error: 'Bank account not found for this business' });
+      if (!existing)
+        return res.status(404).json({ error: 'Bank account not found for this business' });
 
-      const data = bankAccountSchema.partial().parse(req.body);
+      const data = parsePartialSchema(bankAccountSchema, req.body);
       const encrypted = data.account_number
-        ? encryptSensitiveText(data.account_number.trim())
+        ? encryptSensitiveText(data.account_number.trim(), `bank_accounts:${accountId}`)
         : existing.account_number_encrypted;
       const last4 = data.account_number
         ? getAccountLast4(data.account_number)
@@ -125,7 +138,9 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
 
       const updated = withTransaction(db, () => {
         if (data.is_default) {
-          db.prepare('UPDATE bank_accounts SET is_default = 0 WHERE business_id = ?').run(businessId);
+          db.prepare('UPDATE bank_accounts SET is_default = 0 WHERE business_id = ?').run(
+            businessId
+          );
         }
         db.prepare(
           `UPDATE bank_accounts SET account_holder = ?, bank_name = ?, account_number_encrypted = ?,
@@ -143,7 +158,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
           data.account_type ?? existing.account_type,
           data.upi_id !== undefined ? data.upi_id : existing.upi_id,
           data.swift_bic !== undefined
-            ? data.swift_bic?.trim().toUpperCase() ?? null
+            ? (data.swift_bic?.trim().toUpperCase() ?? null)
             : existing.swift_bic,
           data.currency ?? existing.currency,
           data.payment_instructions !== undefined
@@ -174,8 +189,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       });
 
       res.json({ bankAccount: toPublicBankAccount(updated) });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -190,7 +205,10 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       if (!existing) {
         return res.status(404).json({ error: 'Bank account not found for this business' });
       }
-      const decrypted = decryptSensitiveText(existing.account_number_encrypted);
+      const decrypted = decryptSensitiveText(
+        existing.account_number_encrypted,
+        `bank_accounts:${accountId}`
+      );
       logAudit(db, {
         businessId,
         entityType: 'bank_account',
@@ -200,8 +218,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         reason: (req.body?.reason as string) || 'Authorized UI view',
       });
       res.json({ accountNumber: decrypted });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -211,22 +229,27 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       const businessId = parseId(req.params.businessId);
       const accountId = parseId(req.params.accountId);
       const existing = db
-        .prepare('SELECT id, bank_name, account_number_last4 FROM bank_accounts WHERE id = ? AND business_id = ?')
+        .prepare(
+          'SELECT id, bank_name, account_number_last4 FROM bank_accounts WHERE id = ? AND business_id = ?'
+        )
         .get(accountId, businessId) as
-        | { id: number; bank_name: string; account_number_last4: string }
-        | undefined;
+        { id: number; bank_name: string; account_number_last4: string } | undefined;
       if (!existing) {
         return res.status(404).json({ error: 'Bank account not found for this business' });
       }
 
       const invCount = (
         db
-          .prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE bank_account_id = ? AND business_id = ?')
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM invoices WHERE bank_account_id = ? AND business_id = ?'
+          )
           .get(accountId, businessId) as { cnt: number }
       ).cnt;
       const payCount = (
         db
-          .prepare('SELECT COUNT(*) AS cnt FROM payments WHERE bank_account_id = ? AND business_id = ?')
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM payments WHERE bank_account_id = ? AND business_id = ?'
+          )
           .get(accountId, businessId) as { cnt: number }
       ).cnt;
       const clientPrefCount = (
@@ -267,8 +290,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       });
 
       res.json({ deletedAccountId: accountId });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -284,8 +307,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         .prepare('SELECT * FROM clients WHERE business_id = ? ORDER BY name ASC')
         .all(businessId);
       res.json({ clients });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -322,7 +345,9 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
           .prepare('SELECT id FROM bank_accounts WHERE id = ? AND business_id = ?')
           .get(data.preferred_bank_account_id, businessId);
         if (!bank) {
-          return res.status(400).json({ error: 'Preferred bank account does not belong to this business' });
+          return res
+            .status(400)
+            .json({ error: 'Preferred bank account does not belong to this business' });
         }
       }
 
@@ -364,8 +389,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       });
       const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
       res.status(201).json({ client });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -379,13 +404,15 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         .get(clientId, businessId) as Record<string, any> | undefined;
       if (!existing) return res.status(404).json({ error: 'Client not found' });
 
-      const data = clientSchema.partial().parse(req.body);
+      const data = parsePartialSchema(clientSchema, req.body);
       if (data.preferred_bank_account_id) {
         const bank = db
           .prepare('SELECT id FROM bank_accounts WHERE id = ? AND business_id = ?')
           .get(data.preferred_bank_account_id, businessId);
         if (!bank) {
-          return res.status(400).json({ error: 'Preferred bank account does not belong to this business' });
+          return res
+            .status(400)
+            .json({ error: 'Preferred bank account does not belong to this business' });
         }
       }
 
@@ -438,8 +465,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
 
       const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
       res.json({ client });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -494,8 +521,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         oldValues: { name: existing.name },
       });
       res.json({ deletedClientId: clientId });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -508,8 +535,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         .prepare('SELECT * FROM services WHERE business_id = ? ORDER BY name ASC')
         .all(businessId);
       res.json({ services });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -548,10 +575,12 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
           data.gst_taxability,
           data.is_active === false ? 0 : 1
         );
-      const service = db.prepare('SELECT * FROM services WHERE id = ?').get(Number(info.lastInsertRowid));
+      const service = db
+        .prepare('SELECT * FROM services WHERE id = ?')
+        .get(Number(info.lastInsertRowid));
       res.status(201).json({ service });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -564,7 +593,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         .prepare('SELECT * FROM services WHERE id = ? AND business_id = ?')
         .get(serviceId, businessId) as Record<string, any> | undefined;
       if (!existing) return res.status(404).json({ error: 'Service not found' });
-      const data = serviceSchema.partial().parse(req.body);
+      const data = parsePartialSchema(serviceSchema, req.body);
       db.prepare(
         `UPDATE services SET name = ?, description = ?, item_kind = ?, sac_code = ?, default_unit_price_paise = ?,
          gst_rate_id = ?, gst_taxability = ?, is_active = ?, updated_at = datetime('now')
@@ -583,8 +612,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       );
       const service = db.prepare('SELECT * FROM services WHERE id = ?').get(serviceId);
       res.json({ service });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -594,11 +623,13 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
       const templates = db
-        .prepare('SELECT * FROM invoice_templates WHERE business_id = ? ORDER BY is_default DESC, id ASC')
+        .prepare(
+          'SELECT * FROM invoice_templates WHERE business_id = ? ORDER BY is_default DESC, id ASC'
+        )
         .all(businessId);
       res.json({ templates });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -664,8 +695,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
           .get(Number(info.lastInsertRowid));
       });
       res.status(201).json({ template });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
 
@@ -678,7 +709,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         .prepare('SELECT * FROM invoice_templates WHERE id = ? AND business_id = ?')
         .get(templateId, businessId) as Record<string, any> | undefined;
       if (!existing) return res.status(404).json({ error: 'Template not found' });
-      const data = templateSchema.partial().parse(req.body);
+      const data = parsePartialSchema(templateSchema, req.body);
       const template = withTransaction(db, () => {
         if (data.is_default) {
           db.prepare('UPDATE invoice_templates SET is_default = 0 WHERE business_id = ?').run(
@@ -710,11 +741,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
               ? 1
               : 0
             : existing.show_tds_section,
-          data.show_sac_code !== undefined
-            ? data.show_sac_code
-              ? 1
-              : 0
-            : existing.show_sac_code,
+          data.show_sac_code !== undefined ? (data.show_sac_code ? 1 : 0) : existing.show_sac_code,
           data.show_place_of_supply !== undefined
             ? data.show_place_of_supply
               ? 1
@@ -735,11 +762,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
               ? 1
               : 0
             : existing.show_signature,
-          data.show_qr_code !== undefined
-            ? data.show_qr_code
-              ? 1
-              : 0
-            : existing.show_qr_code,
+          data.show_qr_code !== undefined ? (data.show_qr_code ? 1 : 0) : existing.show_qr_code,
           data.footer_notes !== undefined ? data.footer_notes : existing.footer_notes,
           data.is_default !== undefined ? (data.is_default ? 1 : 0) : existing.is_default,
           templateId,
@@ -748,9 +771,8 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         return db.prepare('SELECT * FROM invoice_templates WHERE id = ?').get(templateId);
       });
       res.json({ template });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
     }
   });
-
 }

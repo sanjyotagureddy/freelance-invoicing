@@ -23,11 +23,14 @@ export function Table({
   );
 }
 
-export function TableHeader({ className, ...props }: React.HTMLAttributes<HTMLTableSectionElement>) {
+export function TableHeader({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLTableSectionElement>) {
   return (
     <thead
       className={cn(
-        'sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface-muted)]/95 backdrop-blur-sm text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]',
+        'sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface-muted)]/95 backdrop-blur-sm text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]',
         className
       )}
       {...props}
@@ -42,7 +45,10 @@ export function TableBody({ className, ...props }: React.HTMLAttributes<HTMLTabl
 export function TableRow({ className, ...props }: React.HTMLAttributes<HTMLTableRowElement>) {
   return (
     <tr
-      className={cn('transition-colors hover:bg-[var(--bg-surface-muted)]/60 motion-reduce:transition-none', className)}
+      className={cn(
+        'transition-colors hover:bg-[var(--bg-surface-muted)]/60 motion-reduce:transition-none',
+        className
+      )}
       {...props}
     />
   );
@@ -116,6 +122,7 @@ export function PaginationBar({
   onPageChange: (nextPage: number) => void;
   onPageSizeChange: (nextSize: number) => void;
 }) {
+  const selectId = React.useId();
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const safePage = Math.min(Math.max(1, page), totalPages);
   const start = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1;
@@ -124,15 +131,18 @@ export function PaginationBar({
   return (
     <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
       <div>
-        Showing <strong className="text-[var(--text-primary)] tabular-nums">{start}–{end}</strong> of{' '}
-        <strong className="text-[var(--text-primary)] tabular-nums">{totalItems}</strong>
+        Showing{' '}
+        <strong className="text-[var(--text-primary)] tabular-nums">
+          {start}–{end}
+        </strong>{' '}
+        of <strong className="text-[var(--text-primary)] tabular-nums">{totalItems}</strong>
       </div>
       <div className="flex items-center gap-2">
-        <label htmlFor="table-page-size" className="sr-only">
+        <label htmlFor={selectId} className="sr-only">
           Rows per page
         </label>
         <select
-          id="table-page-size"
+          id={selectId}
           className="h-7 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
           value={pageSize}
           onChange={(e) => onPageSizeChange(Number(e.target.value))}
@@ -168,5 +178,27 @@ export function PaginationBar({
 }
 
 export function TableCell({ className, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn('px-3.5 py-2.5 align-middle text-[var(--text-primary)]', className)} {...props} />;
+  return (
+    <td
+      className={cn('px-3.5 py-2.5 align-middle text-[var(--text-primary)]', className)}
+      {...props}
+    />
+  );
+}
+
+export function sortTableRows<T, K extends string>(
+  rows: readonly T[],
+  sortKey: K,
+  sortDir: 'asc' | 'desc',
+  getValue: (row: T, key: K) => string | number
+): T[] {
+  return [...rows].sort((a, b) => {
+    const av = getValue(a, sortKey);
+    const bv = getValue(b, sortKey);
+    const cmp =
+      typeof av === 'number' && typeof bv === 'number'
+        ? av - bv
+        : String(av).localeCompare(String(bv), undefined, { numeric: true });
+    return sortDir === 'asc' ? cmp : -cmp;
+  });
 }

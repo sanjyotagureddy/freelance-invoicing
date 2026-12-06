@@ -18,7 +18,8 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocumentSpec> = {
     id: 'disclaimer',
     tabLabel: 'Tax & Non-Accreditation',
     title: 'Statutory & Non-Accreditation Notice',
-    subtitle: 'Important compliance boundaries — consult a Chartered Accountant (CA) or tax authority',
+    subtitle:
+      'Important compliance boundaries — consult a Chartered Accountant (CA) or tax authority',
     sections: [
       {
         heading: 'Not an Accredited or Government-Certified Tax App',
@@ -40,7 +41,7 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocumentSpec> = {
     id: 'terms',
     tabLabel: 'Terms & Conditions',
     title: 'Terms & Conditions of Use',
-    subtitle: 'Effective December 6, 2026 · Lekhyra v1.0.1',
+    subtitle: 'Effective December 7, 2026 · Lekhyra v1.0.2',
     sections: [
       {
         heading: '1. Dual License & Permitted Use',
@@ -90,7 +91,8 @@ export const LEGAL_DOCUMENTS: Record<LegalDocId, LegalDocumentSpec> = {
     id: 'licenses',
     tabLabel: 'Licenses & Notices',
     title: 'Dual License (AGPL-3.0 / Commercial) & Third-Party Notices',
-    subtitle: 'AGPL-3.0-or-later + Commercial Licensing & runtime attributions (full files in installed legal/ directory)',
+    subtitle:
+      'AGPL-3.0-or-later + Commercial Licensing & runtime attributions (full files in installed legal/ directory)',
     sections: [
       {
         heading: 'GNU AGPL-3.0-or-later — Open-Source License',

@@ -6,10 +6,13 @@ import { Button } from './button';
 export type AlertVariant = 'info' | 'success' | 'warning' | 'danger';
 
 const variantStyles: Record<AlertVariant, string> = {
-  info: 'border-indigo-200 bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] dark:border-indigo-800/70',
-  success: 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success)]',
-  warning: 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)]',
-  danger: 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger)]',
+  info: 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]',
+  success:
+    'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success)]',
+  warning:
+    'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)]',
+  danger:
+    'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger)]',
 };
 
 const icons: Record<AlertVariant, React.ReactNode> = {
@@ -56,7 +59,10 @@ export function Alert({
         <div className="flex items-center gap-2 shrink-0">
           {onRetry && (
             <Button size="sm" variant="outline" onClick={onRetry} disabled={retrying}>
-              <ArrowsClockwise className={cn('h-3.5 w-3.5', retrying && 'animate-spin')} aria-hidden="true" />
+              <ArrowsClockwise
+                className={cn('h-3.5 w-3.5', retrying && 'animate-spin')}
+                aria-hidden="true"
+              />
               {retrying ? 'Retrying...' : 'Retry'}
             </Button>
           )}

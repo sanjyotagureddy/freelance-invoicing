@@ -1,6 +1,12 @@
 import type express from 'express';
-import { generateReportData, reportToCsv, reportToPdfBuffer, type ReportType } from '../services/reports.js';
+import {
+  generateReportData,
+  reportToCsv,
+  reportToPdfBuffer,
+  type ReportType,
+} from '../services/reports.js';
 import type { DbContext } from '../services/backupService.js';
+import { sendRouteError } from '../utils/errors.js';
 import { getBusinessOr404, parseId } from './routeHelpers.js';
 
 export function registerReportRoutes(router: express.Router, ctx: DbContext): void {
@@ -51,8 +57,8 @@ export function registerReportRoutes(router: express.Router, ctx: DbContext): vo
       }
 
       res.json({ report });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -70,8 +76,8 @@ export function registerReportRoutes(router: express.Router, ctx: DbContext): vo
         )
         .all(businessId);
       res.json({ logs });
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
+    } catch (err: unknown) {
+      sendRouteError(res, err, 400);
     }
   });
 }

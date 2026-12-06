@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS businesses (
   seq_padding INTEGER NOT NULL DEFAULT 4,
   is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  deleted_at TEXT,
+  deleted_by TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -296,6 +298,7 @@ CREATE TABLE IF NOT EXISTS invoices (
   digitally_signed INTEGER NOT NULL DEFAULT 0 CHECK (digitally_signed IN (0, 1)),
   signed_at TEXT,
   signed_by TEXT,
+  signed_by_user TEXT,
   signature_digest TEXT,
   signature_value TEXT,
   signer_fingerprint TEXT,
@@ -473,6 +476,10 @@ CREATE TABLE IF NOT EXISTS payments (
   payment_mode TEXT NOT NULL DEFAULT 'NEFT' CHECK (payment_mode IN ('NEFT', 'RTGS', 'IMPS', 'UPI', 'CHEQUE', 'WIRE', 'CASH', 'OTHER')),
   reference_number TEXT,
   notes TEXT,
+  is_reversed INTEGER NOT NULL DEFAULT 0 CHECK (is_reversed IN (0, 1)),
+  reversed_at TEXT,
+  reversed_by TEXT,
+  reversal_reason TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
   FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
@@ -490,8 +497,10 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   reason TEXT,
   old_values_json TEXT,
   new_values_json TEXT,
+  prev_hash TEXT,
+  entry_hash TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, expires_at);
@@ -518,4 +527,16 @@ CREATE INDEX IF NOT EXISTS idx_tds_certs_business_fy ON tds_certificates(busines
 CREATE INDEX IF NOT EXISTS idx_payments_business_bank ON payments(business_id, bank_account_id, payment_date);
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(business_id, invoice_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_business_entity ON audit_logs(business_id, entity_type, entity_id, created_at);
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
+BEFORE UPDATE ON audit_logs
+BEGIN
+  SELECT RAISE(ABORT, 'audit_logs is append-only: updates are forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
+BEFORE DELETE ON audit_logs
+BEGIN
+  SELECT RAISE(ABORT, 'audit_logs is append-only: deletes are forbidden');
+END;
 `;

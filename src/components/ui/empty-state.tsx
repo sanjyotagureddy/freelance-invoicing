@@ -25,7 +25,9 @@ export function EmptyState({
         {icon}
       </div>
       <h4 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h4>
-      {description && <p className="mt-1 max-w-md text-xs text-[var(--text-secondary)]">{description}</p>}
+      {description && (
+        <p className="mt-1 max-w-md text-xs text-[var(--text-secondary)]">{description}</p>
+      )}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );

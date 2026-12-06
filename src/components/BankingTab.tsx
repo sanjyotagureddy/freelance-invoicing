@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Bank, Check, Eye, EyeSlash, PencilSimple, PlusCircle, Star, Trash } from '@phosphor-icons/react';
+import {
+  Bank,
+  Check,
+  Eye,
+  EyeSlash,
+  PencilSimple,
+  PlusCircle,
+  Star,
+  Trash,
+} from '@phosphor-icons/react';
 import type { BankAccountPublic, BankAccountType } from '../../shared/types';
 import { apiRequest } from '../api';
 import { Alert } from './ui/alert';
@@ -200,7 +209,9 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
         <Card>
           <CardHeader>
             <CardTitle>Business Bank Accounts ({bankAccounts.length})</CardTitle>
-            <CardDescription>Accounts printed on PDFs and available during payment allocation</CardDescription>
+            <CardDescription>
+              Accounts printed on PDFs and available during payment allocation
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {bankAccounts.length === 0 ? (
@@ -215,13 +226,15 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
                   key={acc.id}
                   className={`rounded-xl border p-4 transition-colors ${
                     acc.is_default === 1
-                      ? 'border-indigo-300 dark:border-indigo-700/80 bg-[var(--accent-primary-soft)]/50'
+                      ? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)]'
                       : 'border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <strong className="text-sm text-[var(--text-primary)]">{acc.bank_name}</strong>
+                      <strong className="text-sm text-[var(--text-primary)]">
+                        {acc.bank_name}
+                      </strong>
                       <Badge variant="neutral">{acc.account_type}</Badge>
                       {acc.is_default === 1 && (
                         <Badge variant="info">
@@ -243,7 +256,11 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
                         <span>Edit</span>
                       </Button>
                       {acc.is_default !== 1 && acc.is_active === 1 && (
-                        <Button size="sm" variant="outline" onClick={() => setDefaultAccount(acc.id)}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setDefaultAccount(acc.id)}
+                        >
                           Set Default
                         </Button>
                       )}
@@ -263,7 +280,8 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
 
                   <div className="text-xs text-[var(--text-secondary)] space-y-1.5">
                     <div>
-                      Holder: <strong className="text-[var(--text-primary)]">{acc.account_holder}</strong>
+                      Holder:{' '}
+                      <strong className="text-[var(--text-primary)]">{acc.account_holder}</strong>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span>
@@ -286,14 +304,17 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
                         <span>{revealed[acc.id] ? 'Hide' : 'Reveal'}</span>
                       </Button>
                     </div>
-                    <div className="font-mono text-[11px]">
+                    <div className="font-mono text-xs">
                       IFSC: <strong className="text-[var(--text-primary)]">{acc.ifsc}</strong>
                       {acc.branch ? ` • Branch: ${acc.branch}` : ''}
                       {acc.swift_bic ? ` • SWIFT: ${acc.swift_bic}` : ''}
                     </div>
                     {acc.upi_id && (
                       <div>
-                        UPI ID: <strong className="font-mono text-[var(--text-primary)]">{acc.upi_id}</strong>
+                        UPI ID:{' '}
+                        <strong className="font-mono text-[var(--text-primary)]">
+                          {acc.upi_id}
+                        </strong>
                       </div>
                     )}
                     {acc.payment_instructions && (
@@ -315,7 +336,9 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
                 ? `Edit Bank Account: ${editingAccount.bank_name} (${editingAccount.masked_account_number})`
                 : 'Add Encrypted Bank Account'}
             </CardTitle>
-            <CardDescription>Protected with AES-256-GCM encryption bound to your local key</CardDescription>
+            <CardDescription>
+              Protected with AES-256-GCM encryption bound to your local key
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={saveAccount} className="space-y-4">
@@ -375,7 +398,11 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <Label htmlFor="bank-branch">Branch</Label>
-                  <Input id="bank-branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
+                  <Input
+                    id="bank-branch"
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                  />
                 </div>
                 <div>
                   <Label htmlFor="bank-type">Account Type</Label>
@@ -393,7 +420,11 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
                 </div>
                 <div>
                   <Label htmlFor="bank-currency">Currency</Label>
-                  <Input id="bank-currency" value={currency} onChange={(e) => setCurrency(e.target.value)} />
+                  <Input
+                    id="bank-currency"
+                    value={currency}
+                    onChange={(e) => setCurrency(e.target.value)}
+                  />
                 </div>
               </div>
 
@@ -430,7 +461,10 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
               </div>
 
               <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 px-3 py-2.5">
-                <label htmlFor="bank-default" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                <label
+                  htmlFor="bank-default"
+                  className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                >
                   Set as default bank account for this business
                 </label>
                 <Switch id="bank-default" checked={isDefault} onCheckedChange={setIsDefault} />
@@ -438,7 +472,10 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
 
               {editingAccount && (
                 <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 px-3 py-2.5">
-                  <label htmlFor="bank-active" className="text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                  <label
+                    htmlFor="bank-active"
+                    className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                  >
                     Account is active for invoices and payments
                   </label>
                   <Switch id="bank-active" checked={isActive} onCheckedChange={setIsActive} />
@@ -489,8 +526,8 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
             <DialogBody className="text-xs space-y-3">
               <Alert variant="warning" title="Confirm Bank Account Removal">
                 Deleting <strong>{deletingAccount.bank_name}</strong> removes this saved account
-                permanently. Accounts referenced by existing invoices or payments cannot be deleted —
-                disable them instead.
+                permanently. Accounts referenced by existing invoices or payments cannot be deleted
+                — disable them instead.
               </Alert>
             </DialogBody>
             <DialogFooter>
