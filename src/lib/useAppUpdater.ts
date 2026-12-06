@@ -3,7 +3,7 @@ import type { NativeUpdaterStateDTO, UpdateCheckResultDTO } from '../../shared/t
 import { apiRequest } from '../api';
 import { useToast } from './toast';
 
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1';
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.3';
 
 const UPDATE_STORAGE_KEY = 'lekhyra_update_available';
 

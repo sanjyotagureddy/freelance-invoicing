@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.0.3] - 2026-12-07
+
+### Security & Authentication
+
+- **Auth Hardening:** Added per-username and per-IP login throttling (`5` failed attempts / `15 min`), constant-timing dummy `scrypt` check for unknown/deactivated users with uniform `401` responses, `.max()` length bounds on auth schemas, audit `changed_by`/`reason` truncation, SHA-256 hashed 7-day sliding session tokens with startup and daily cleanup, revocation of other sessions on `changeOwnPassword`, automatic passkey removal on admin password reset or deactivation, and uniform non-enumerating + rate-limited WebAuthn endpoints.
+- **Desktop & WebAuthn Isolation:** Pinned Electron `ipcMain` senders, external navigation, `shell.openPath` targets, and `@electron/fuses`; switched Electron and Vite dev servers to dual-stack `localhost` (`127.0.0.1` + `::1`) with server-pinned WebAuthn `rpID`/`origin`, deduplicated WebAuthn routes, and prevented credential ID overwrites with plain `INSERT`.
+- **Encryption & Dependencies:** Added crash-safe master key rotation (`.next` staging), row-bound AES-GCM AAD, key derivation hardening, DPAPI backup key snapshots, portable passphrase recovery bundles / printable `LEK1-` recovery codes, and upgraded `zod` to `^4.6.7`.
+
+### Invoicing, Ledger & Integrity Seals
+
+- **Payment & Cancellation Controls:** Enforced transaction-level overpayment guards, ledger-preserving payment reversals (`is_reversed`), cancellation reason validation, blocking cancellation while active cash receipts exist, and displaying recorded **Payment Receipts Log** tables on partially paid and paid invoice PDFs.
+- **GST Compliance & Revisions:** Enforced GST Rule 46(b) 16-character invoice number bounds, added chronological invoice date warnings, and labeled in-place invoice edits explicitly as internal revisions.
+- **Self-Signed Integrity Seals:** Expanded signed invoice payloads (`v2`) to include bank remittance details, due dates, billing periods, notes, and full GST/TDS breakdowns; embedded portable `LEKHYRA_SEAL_V1` proofs into PDFs alongside `.lekhyra-seal.json` exports, standalone verification dialog + CLI (`node scripts/verify-seal.mjs`), `signed_by_user` tracking, and clarified self-signed software seal wording.
+
+### Database, Audit & Backups
+
+- **Versioned Migrations & Backups:** Added ordered `PRAGMA user_version` migrations (`v1`–`v8`) with automatic `VACUUM INTO` pre-migration snapshots, rollback-safe database restore, future-schema rejection, approved backup root validation, cached integrity checks, and off-request scheduled auto-backups.
+- **Tamper-Evident Audit Trail & Soft-Delete:** Added SQLite append-only `BEFORE UPDATE`/`BEFORE DELETE` triggers and a SHA-256 hash chain on `audit_logs` carried forward across restores, escaped `LIKE` search wildcards (`%`, `_`, `\`), and replaced hard business deletion with soft-delete archiving, forced archive export, typed confirmation, and statutory retention guidance.
+- **Backup Browser UX:** Added an interactive local folder and backup file selector dialog (`DirectoryPickerDialog`) and working **Open** folder action for local browser mode alongside Electron native dialogs.
+
 ## [1.0.1] - 2026-12-06
 
 ### Invoicing & Drafts
