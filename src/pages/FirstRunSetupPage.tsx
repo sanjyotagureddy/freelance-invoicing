@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  ArrowCounterClockwise,
   CheckCircle,
   Copy,
   Database,
@@ -9,6 +10,7 @@ import {
   HardDrive,
   Key,
   ShieldCheck,
+  UploadSimple,
   UserPlus,
 } from '@phosphor-icons/react';
 import type { LegalDocId } from '../../shared/legal';
@@ -32,14 +34,25 @@ export function FirstRunSetupPage({
   hasExistingBusinesses,
   requiresSetupCode = false,
   onComplete,
+  onRestored,
 }: {
   hasExistingBusinesses: boolean;
   requiresSetupCode?: boolean;
   onComplete: (user: UserDTO) => void;
+  onRestored?: (warning?: string | null) => void;
 }) {
-  const [step, setStep] = useState<'account' | 'backup'>('account');
+  const [step, setStep] = useState<'account' | 'backup' | 'restore'>('account');
   const [createdUser, setCreatedUser] = useState<UserDTO | null>(null);
   const [setupDirPickerOpen, setSetupDirPickerOpen] = useState(false);
+  const fileUploadRef = useRef<HTMLInputElement>(null);
+
+  // Restore backup state
+  const [restoreFilePath, setRestoreFilePath] = useState('');
+  const [restoreFileBase64, setRestoreFileBase64] = useState<string | null>(null);
+  const [restoreFileLabel, setRestoreFileLabel] = useState('');
+  const [restoreRecoveryCode, setRestoreRecoveryCode] = useState('');
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
   const [username, setUsername] = useState('admin');
   const [fullName, setFullName] = useState('');
@@ -152,6 +165,84 @@ export function FirstRunSetupPage({
     }
   };
 
+  const handleChooseRestoreFile = async () => {
+    setRestoreError(null);
+    if (window.desktopApp?.chooseBackupFile) {
+      const chosen = await window.desktopApp.chooseBackupFile();
+      if (chosen) {
+        setRestoreFilePath(chosen);
+        setRestoreFileBase64(null);
+        setRestoreFileLabel(chosen);
+      }
+      return;
+    }
+    fileUploadRef.current?.click();
+  };
+
+  const handleBrowserBackupFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setRestoreError(null);
+    if (file.size > 2.5 * 1024 * 1024) {
+      setRestoreError(
+        'In browser mode, uploaded backups are limited to 2.5 MB. Please restore using the Lekhyra desktop app.'
+      );
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setRestoreFileBase64(reader.result);
+        setRestoreFilePath('');
+        setRestoreFileLabel(file.name);
+      }
+    };
+    reader.onerror = () => {
+      setRestoreError('Failed to read selected backup file.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRestoreBackupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRestoreError(null);
+    if (!restoreFilePath && !restoreFileBase64) {
+      setRestoreError('Please choose a backup (.db or .sqlite) file first.');
+      return;
+    }
+    if (requiresSetupCode && !setupCode.trim()) {
+      setRestoreError('Please enter the one-time setup code printed in the server console.');
+      return;
+    }
+    setRestoring(true);
+    try {
+      const res = await apiRequest<{
+        restored: boolean;
+        needsSetup: boolean;
+        result?: { warning?: string | null };
+      }>('/auth/setup-restore', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(restoreFilePath ? { filePath: restoreFilePath } : { fileBase64: restoreFileBase64 }),
+          ...(restoreRecoveryCode.trim() ? { recoveryCode: restoreRecoveryCode.trim() } : {}),
+          ...(requiresSetupCode ? { setupCode: setupCode.trim() } : {}),
+        }),
+      });
+      if (res.needsSetup) {
+        setRestoreError(
+          'Backup restored, but it contains no administrator accounts. Please create a new administrator account.'
+        );
+        setStep('account');
+        return;
+      }
+      onRestored?.(res.result?.warning ?? null);
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'Could not restore backup.');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const handleSaveBackupStep = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!createdUser) return;
@@ -245,7 +336,137 @@ export function FirstRunSetupPage({
         </div>
 
         <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6 shadow-2xl">
-          {step === 'account' ? (
+          {step !== 'backup' && (
+            <div className="mb-4 grid grid-cols-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)] p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => {
+                  setStep('account');
+                  setRestoreError(null);
+                }}
+                aria-pressed={step === 'account'}
+                className={`rounded-lg py-1.5 px-3 flex items-center justify-center gap-1.5 transition-colors ${
+                  step === 'account'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Fresh Setup</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStep('restore');
+                  setErrorMsg(null);
+                }}
+                aria-pressed={step === 'restore'}
+                className={`rounded-lg py-1.5 px-3 flex items-center justify-center gap-1.5 transition-colors ${
+                  step === 'restore'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <ArrowCounterClockwise className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Restore Backup</span>
+              </button>
+            </div>
+          )}
+
+          {step === 'restore' ? (
+            <>
+              <div className="flex items-center gap-2 mb-1">
+                <ArrowCounterClockwise
+                  className="h-5 w-5 text-[var(--accent-primary)]"
+                  aria-hidden="true"
+                />
+                <h2 className="text-xl font-bold text-[var(--text-primary)] tracking-tight">
+                  Restore Existing Workspace
+                </h2>
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] mb-4">
+                Already have a Lekhyra backup from another PC or previous installation? Pick your{' '}
+                <code className="font-mono">.db</code> snapshot to restore businesses, clients,
+                invoices, and logins right away.
+              </p>
+
+              <form onSubmit={handleRestoreBackupSubmit} className="space-y-4">
+                {restoreError && <Alert variant="danger">{restoreError}</Alert>}
+
+                <div>
+                  <Label htmlFor="restore-file-display">Backup File (.db / .sqlite)</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="restore-file-display"
+                      readOnly
+                      value={restoreFileLabel}
+                      placeholder="Select backup .db file..."
+                      className="font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void handleChooseRestoreFile()}
+                    >
+                      <UploadSimple className="h-4 w-4" aria-hidden="true" />
+                      <span>Browse</span>
+                    </Button>
+                  </div>
+                  <input
+                    ref={fileUploadRef}
+                    type="file"
+                    accept=".db,.sqlite"
+                    className="hidden"
+                    aria-label="Upload backup database file"
+                    onChange={handleBrowserBackupFileChange}
+                  />
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">
+                    If a matching <code className="font-mono">.key.bak</code> file sits beside the
+                    backup, encrypted bank numbers are unlocked automatically.
+                  </p>
+                </div>
+
+                <div>
+                  <Label htmlFor="restore-recovery-code">
+                    Recovery Code (Optional — if moving PCs without .key.bak)
+                  </Label>
+                  <Input
+                    id="restore-recovery-code"
+                    value={restoreRecoveryCode}
+                    onChange={(e) => setRestoreRecoveryCode(e.target.value)}
+                    placeholder="LEKHYRA-KEY-..."
+                    className="font-mono text-xs"
+                    autoComplete="off"
+                  />
+                </div>
+
+                {requiresSetupCode && (
+                  <div>
+                    <Label htmlFor="restore-setup-code">One-Time Server Setup Code</Label>
+                    <Input
+                      id="restore-setup-code"
+                      value={setupCode}
+                      onChange={(e) => setSetupCode(e.target.value)}
+                      placeholder="XXXX-XXXX-XXXX"
+                      className="font-mono uppercase"
+                      autoComplete="off"
+                      required
+                    />
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  className="w-full"
+                  disabled={restoring}
+                >
+                  {restoring ? 'Restoring Workspace...' : 'Restore Backup & Continue to Sign In'}
+                </Button>
+              </form>
+            </>
+          ) : step === 'account' ? (
             <>
               <div className="flex items-center justify-between gap-2 mb-1">
                 <div className="flex items-center gap-2">

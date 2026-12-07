@@ -659,4 +659,57 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(window.localStorage.getItem('lekhyra_theme')).toBe('ocean');
   });
+
+  it('FirstRunSetupPage supports restoring an existing backup directly and passes axe check', async () => {
+    const chooseBackupFile = vi.fn(async () => 'C:\\Backups\\Lekhyra-2026.db');
+    window.desktopApp = {
+      isElectron: true,
+      platform: 'win32',
+      apiSecret: 'secret-restore-test',
+      canSelfUpdate: false,
+      chooseDirectory: vi.fn(async () => null),
+      chooseBackupFile,
+      exportDatabase: vi.fn(async () => null),
+      openPath: vi.fn(async () => ''),
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          restored: true,
+          needsSetup: false,
+          result: { warning: null },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const onRestored = vi.fn();
+
+    const { container } = renderWithProviders(
+      <FirstRunSetupPage
+        hasExistingBusinesses={false}
+        requiresSetupCode={false}
+        onComplete={() => {}}
+        onRestored={onRestored}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /restore backup/i }));
+    await screen.findByText(/restore existing workspace/i);
+    await assertAccessible(container);
+
+    fireEvent.click(screen.getByRole('button', { name: /browse/i }));
+    await waitFor(() => expect(chooseBackupFile).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText(/recovery code/i), {
+      target: { value: 'LEKHYRA-KEY-TEST' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /restore backup & continue to sign in/i }));
+
+    await waitFor(() => expect(onRestored).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/auth/setup-restore',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
 });

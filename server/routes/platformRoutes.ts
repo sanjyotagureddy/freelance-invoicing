@@ -25,11 +25,13 @@ import {
   archiveBackupsByMonth,
   assertAllowedBackupDir,
   assertAllowedBackupFile,
+  checkEncryptedColumnsReadable,
   createBackup,
   exportDatabaseSnapshot,
   exportRecoveryKeyForAdmin,
   getBackupStatus,
   getCachedDatabaseIntegrity,
+  getPairedKeyFilePath,
   getPrintableRecoveryCodeForAdmin,
   importRecoveryKeyForAdmin,
   listBackups,
@@ -168,6 +170,99 @@ export function createPlatformRouter(
       seedDemoDataIfEmpty(ctx.db);
     }
     res.status(201).json({ user, token });
+  });
+
+  const firstRunRestoreSchema = z.object({
+    filePath: z.string().min(1).optional(),
+    fileBase64: z.string().min(1).optional(),
+    recoveryCode: z.string().max(512).optional(),
+    setupCode: z.string().optional(),
+  });
+
+  router.post('/auth/setup-restore', (req, res) => {
+    if (!needsFirstRunSetup(ctx.db)) {
+      throw conflict('Initial administrator account already exists.');
+    }
+
+    if (!activeSetupGuard.hasApiSecret) {
+      const headerCode =
+        typeof req.headers[SETUP_CODE_HEADER] === 'string'
+          ? req.headers[SETUP_CODE_HEADER]
+          : undefined;
+      const bodyCode = typeof req.body?.setupCode === 'string' ? req.body.setupCode : undefined;
+      if (!activeSetupGuard.verify(headerCode ?? bodyCode)) {
+        throw forbidden(
+          'Invalid or missing one-time setup code. Enter the code printed in the server console.'
+        );
+      }
+    }
+
+    const data = firstRunRestoreSchema.parse(req.body ?? {});
+    if (!data.filePath && !data.fileBase64) {
+      throw badRequest('Select a backup .db/.sqlite file to restore.');
+    }
+
+    let result: ReturnType<typeof restoreBackup>;
+    let tempUploadPath: string | null = null;
+    try {
+      if (data.filePath) {
+        const safePath = assertAllowedBackupFile(ctx, data.filePath);
+        result = restoreBackup(ctx, safePath, 'first-run-restore');
+      } else {
+        const cleaned = data.fileBase64!.replace(/^data:[^;]+;base64,/i, '').trim();
+        const buf = Buffer.from(cleaned, 'base64');
+        if (buf.length < 100 || buf.subarray(0, 16).toString('utf8') !== 'SQLite format 3\0') {
+          throw badRequest('Uploaded file is not a valid SQLite (.db) backup.');
+        }
+        fs.mkdirSync(ctx.paths.backupsDir, { recursive: true });
+        tempUploadPath = path.join(ctx.paths.backupsDir, `first-run-upload-${Date.now()}.db`);
+        fs.writeFileSync(tempUploadPath, buf);
+        result = restoreBackup(ctx, tempUploadPath, 'first-run-restore');
+      }
+
+      if (data.recoveryCode?.trim()) {
+        importRecoveryKeyForAdmin(
+          ctx,
+          { recoveryCode: data.recoveryCode.trim() },
+          'first-run-restore'
+        );
+        const refreshedCheck = checkEncryptedColumnsReadable(ctx.db, ctx.paths.keyPath);
+        result = {
+          ...result,
+          decryptionCheck: refreshedCheck,
+          warning: refreshedCheck.ok
+            ? null
+            : `${refreshedCheck.warnings.join(' ')} Bank details remain preserved; import the matching Recovery Key in Backup & Data.`,
+        };
+      }
+    } finally {
+      if (tempUploadPath && fs.existsSync(tempUploadPath)) {
+        try {
+          fs.unlinkSync(tempUploadPath);
+        } catch {
+          // ignore temp upload cleanup
+        }
+        const paired = getPairedKeyFilePath(tempUploadPath);
+        if (fs.existsSync(paired)) {
+          try {
+            fs.unlinkSync(paired);
+          } catch {
+            // ignore paired key cleanup
+          }
+        }
+      }
+    }
+
+    const stillNeedsSetup = needsFirstRunSetup(ctx.db);
+    if (!stillNeedsSetup) {
+      activeSetupGuard.consume();
+    }
+
+    res.json({
+      restored: true,
+      needsSetup: stillNeedsSetup,
+      result,
+    });
   });
 
   const changePasswordSchema = z.object({

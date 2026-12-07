@@ -336,6 +336,16 @@ function AppShell() {
           setNeedsSetup(false);
           void handleLogin(u);
         }}
+        onRestored={(warning) => {
+          setNeedsSetup(false);
+          notify({
+            type: warning ? 'info' : 'success',
+            title: 'Backup Restored',
+            description:
+              warning ||
+              'Your workspace is restored. Sign in with your existing administrator password.',
+          });
+        }}
       />
     );
   }
