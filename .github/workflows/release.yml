@@ -32,6 +32,8 @@ jobs:
       WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
       WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
       REQUIRE_SIGNED_RELEASE: ${{ inputs.require_signed && '1' || vars.REQUIRE_SIGNED_RELEASE || '0' }}
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
 
     steps:
       - name: Checkout repository
@@ -63,7 +65,7 @@ jobs:
 
       - name: Upload unsigned Windows installers for SignPath (when SignPath is configured)
         id: upload-unsigned
-        if: vars.SIGNPATH_ORGANIZATION_ID != '' && secrets.SIGNPATH_API_TOKEN != ''
+        if: env.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
         uses: actions/upload-artifact@v7
         with:
           name: unsigned-windows-installers
@@ -72,7 +74,7 @@ jobs:
             release/Lekhyra-Portable-*.exe
 
       - name: Sign Windows installers via SignPath Foundation
-        if: vars.SIGNPATH_ORGANIZATION_ID != '' && secrets.SIGNPATH_API_TOKEN != ''
+        if: env.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -85,7 +87,7 @@ jobs:
           output-artifact-directory: signed-release
 
       - name: Refresh latest.yml, .blockmap & SHA256SUMS after SignPath signing
-        if: vars.SIGNPATH_ORGANIZATION_ID != '' && secrets.SIGNPATH_API_TOKEN != ''
+        if: env.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
         shell: pwsh
         run: |
           Copy-Item -Path "signed-release/*.exe" -Destination "release/" -Force
