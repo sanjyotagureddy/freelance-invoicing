@@ -1,6 +1,6 @@
 import type express from 'express';
 import { z } from 'zod';
-import { findStateByCode } from '../../shared/indianStates.js';
+import { findStateByCode, validateGstinAndPan } from '../../shared/indianStates.js';
 import type { DashboardStatsDTO } from '../../shared/types.js';
 import { logAudit, seedBusinessDefaults, withTransaction } from '../db/database.js';
 import type { BusinessRow } from '../db/rowTypes.js';
@@ -95,6 +95,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       )
       .nullable()
       .optional(),
+    show_stamp: z.boolean().optional(),
     email: z.string().nullable().optional(),
     phone: z.string().nullable().optional(),
     base_currency: z.string().default('INR'),
@@ -123,6 +124,14 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const data = businessSchema.parse(req.body);
       const stateCode = data.state_code.padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || 'Unknown';
+      const taxIdCheck = validateGstinAndPan({
+        pan: data.pan,
+        gstin: data.gstin,
+        stateCode,
+      });
+      if (taxIdCheck.error) {
+        throw badRequest(taxIdCheck.error.message, 'VALIDATION_ERROR', [taxIdCheck.error]);
+      }
       const prefix = data.invoice_prefix.trim().toUpperCase();
       // Sample format `<PREFIX>-2026-27-<PADDING>` has 9 fixed chars (`-YYYY-YY-`)
       if (prefix.length + 9 + data.seq_padding > 16) {
@@ -145,9 +154,9 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         const info = db
           .prepare(
             `INSERT INTO businesses (
-              name, legal_name, state_code, state_name, address, pan, signatory_name, signature_image_data, email, phone,
+              name, legal_name, state_code, state_name, address, pan, signatory_name, signature_image_data, show_stamp, email, phone,
               base_currency, invoice_prefix, next_invoice_seq, seq_padding, is_default, is_active
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             data.name,
@@ -158,6 +167,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
             data.pan ?? null,
             data.signatory_name ?? null,
             data.signature_image_data ?? null,
+            data.show_stamp === false ? 0 : 1,
             data.email ?? null,
             data.phone ?? null,
             data.base_currency,
@@ -177,6 +187,11 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           stateName,
           tanNumber: data.tan_number ?? null,
         });
+        if (data.show_stamp === false) {
+          db.prepare('UPDATE invoice_templates SET show_stamp = 0 WHERE business_id = ?').run(
+            bizId
+          );
+        }
         logAudit(db, {
           businessId: bizId,
           entityType: 'business',
@@ -222,6 +237,11 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
 
       const stateCode = (data.state_code || oldBiz.state_code).padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || oldBiz.state_name;
+      const effectivePan = data.pan !== undefined ? data.pan : oldBiz.pan;
+      const panCheck = validateGstinAndPan({ pan: effectivePan, stateCode });
+      if (panCheck.error) {
+        throw badRequest(panCheck.error.message, 'VALIDATION_ERROR', [panCheck.error]);
+      }
       const nextPrefix = data.invoice_prefix
         ? data.invoice_prefix.trim().toUpperCase()
         : oldBiz.invoice_prefix;
@@ -243,9 +263,11 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         if (data.is_default) {
           db.prepare('UPDATE businesses SET is_default = 0').run();
         }
+        const nextShowStamp =
+          data.show_stamp !== undefined ? (data.show_stamp ? 1 : 0) : (oldBiz.show_stamp ?? 1);
         db.prepare(
           `UPDATE businesses SET name = ?, legal_name = ?, state_code = ?, state_name = ?,
-           address = ?, pan = ?, signatory_name = ?, signature_image_data = ?, email = ?, phone = ?, base_currency = ?,
+           address = ?, pan = ?, signatory_name = ?, signature_image_data = ?, show_stamp = ?, email = ?, phone = ?, base_currency = ?,
            invoice_prefix = ?, next_invoice_seq = ?, seq_padding = ?,
            is_default = ?, is_active = ?, updated_at = datetime('now')
            WHERE id = ?`
@@ -260,6 +282,7 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           data.signature_image_data !== undefined
             ? data.signature_image_data
             : oldBiz.signature_image_data,
+          nextShowStamp,
           data.email !== undefined ? data.email : oldBiz.email,
           data.phone !== undefined ? data.phone : oldBiz.phone,
           data.base_currency ?? oldBiz.base_currency,
@@ -270,6 +293,12 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           data.is_active !== undefined ? (data.is_active ? 1 : 0) : oldBiz.is_active,
           businessId
         );
+        if (data.show_stamp !== undefined) {
+          db.prepare('UPDATE invoice_templates SET show_stamp = ? WHERE business_id = ?').run(
+            nextShowStamp,
+            businessId
+          );
+        }
         logAudit(db, {
           businessId,
           entityType: 'business',

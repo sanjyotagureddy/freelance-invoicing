@@ -1,9 +1,9 @@
 import type express from 'express';
 import { z } from 'zod';
-import { findStateByCode } from '../../shared/indianStates.js';
+import { findStateByCode, validateGstinAndPan } from '../../shared/indianStates.js';
 import { logAudit, withTransaction } from '../db/database.js';
 import type { DbContext } from '../services/backupService.js';
-import { parsePartialSchema, sendRouteError } from '../utils/errors.js';
+import { badRequest, parsePartialSchema, sendRouteError } from '../utils/errors.js';
 import { getBusinessOr404, parseId } from './routeHelpers.js';
 
 export function registerTaxRoutes(router: express.Router, ctx: DbContext): void {
@@ -30,6 +30,7 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
   const gstConfigSchema = z.object({
     gst_enabled: z.boolean(),
     gstin: z.string().nullable().optional(),
+    lut_arn: z.string().trim().max(40).nullable().optional(),
     registered_address: z.string().min(1),
     state_code: z.string().min(1).max(4),
     registration_type: z.enum(['REGULAR', 'COMPOSITION', 'UNREGISTERED', 'SEZ', 'EXPORT']),
@@ -50,6 +51,16 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
       const data = gstConfigSchema.parse(req.body);
       const stateCode = data.state_code.padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || 'Unknown';
+      const bizRow = db.prepare('SELECT pan FROM businesses WHERE id = ?').get(businessId) as
+        { pan: string | null } | undefined;
+      const taxIdCheck = validateGstinAndPan({
+        pan: bizRow?.pan ?? null,
+        gstin: data.gstin,
+        stateCode,
+      });
+      if (taxIdCheck.error) {
+        throw badRequest(taxIdCheck.error.message, 'VALIDATION_ERROR', [taxIdCheck.error]);
+      }
       const actor = data.changed_by || req.authUser!.username;
 
       const current = db
@@ -62,13 +73,14 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
         if (current) {
           db.prepare(
             `UPDATE gst_configurations
-             SET gst_enabled = ?, gstin = ?, registered_address = ?, state_code = ?, state_name = ?,
+             SET gst_enabled = ?, gstin = ?, lut_arn = ?, registered_address = ?, state_code = ?, state_name = ?,
                  registration_type = ?, default_gst_rate_id = ?, default_pricing_mode = ?,
                  rounding_mode = ?, effective_from = ?, effective_to = ?, updated_at = datetime('now')
              WHERE id = ? AND business_id = ?`
           ).run(
             data.gst_enabled ? 1 : 0,
-            data.gstin ?? null,
+            taxIdCheck.normalizedGstin,
+            data.lut_arn !== undefined ? data.lut_arn || null : (current.lut_arn ?? null),
             data.registered_address,
             stateCode,
             stateName,
@@ -98,15 +110,16 @@ export function registerTaxRoutes(router: express.Router, ctx: DbContext): void 
           const info = db
             .prepare(
               `INSERT INTO gst_configurations (
-                business_id, gst_enabled, gstin, registered_address, state_code, state_name,
+                business_id, gst_enabled, gstin, lut_arn, registered_address, state_code, state_name,
                 registration_type, default_gst_rate_id, default_pricing_mode, rounding_mode,
                 effective_from, effective_to, is_active
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
             )
             .run(
               businessId,
               data.gst_enabled ? 1 : 0,
-              data.gstin ?? null,
+              taxIdCheck.normalizedGstin,
+              data.lut_arn ?? null,
               data.registered_address,
               stateCode,
               stateName,

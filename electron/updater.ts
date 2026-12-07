@@ -28,6 +28,7 @@ export function registerDesktopUpdater(host: DesktopUpdaterHost): {
     process.env.PORTABLE_EXECUTABLE_DIR || process.env.PORTABLE_EXECUTABLE_FILE
   );
   const canSelfUpdate = (): boolean => app.isPackaged && !isPortable;
+  let installAfterDownload = false;
 
   let state: NativeUpdaterStateDTO = {
     supported: canSelfUpdate(),
@@ -133,6 +134,8 @@ export function registerDesktopUpdater(host: DesktopUpdaterHost): {
 
   autoUpdater.on('update-downloaded', (event) => {
     const version = String(event.version || state.latestVersion || '').replace(/^v/i, '');
+    const shouldAutoInstall = installAfterDownload;
+    installAfterDownload = false;
     emitState({
       phase: 'downloaded',
       latestVersion: version || state.latestVersion,
@@ -140,12 +143,20 @@ export function registerDesktopUpdater(host: DesktopUpdaterHost): {
       releaseNotes: normalizeReleaseNotes(event.releaseNotes) ?? state.releaseNotes,
       progressPercent: 100,
       bytesPerSecond: null,
-      message: `Lekhyra v${version || 'update'} is downloaded and ready. Restart to install.`,
+      message: shouldAutoInstall
+        ? `Lekhyra v${version || 'update'} verified. Restarting to apply update...`
+        : `Lekhyra v${version || 'update'} is downloaded and ready. Restart to install.`,
       releaseUrl: getGitHubReleaseUrl(version || state.latestVersion),
     });
+    if (shouldAutoInstall && canSelfUpdate()) {
+      setTimeout(() => {
+        autoUpdater.quitAndInstall(true, true);
+      }, 600);
+    }
   });
 
   autoUpdater.on('error', (err) => {
+    installAfterDownload = false;
     emitState({
       phase: 'error',
       progressPercent: null,
@@ -201,14 +212,16 @@ export function registerDesktopUpdater(host: DesktopUpdaterHost): {
         await autoUpdater.checkForUpdates();
       }
       if (state.phase === 'available') {
+        installAfterDownload = true;
         emitState({
           phase: 'downloading',
           progressPercent: 0,
-          message: `Starting download for v${state.latestVersion || 'update'}...`,
+          message: `Downloading update differential for v${state.latestVersion || 'update'}...`,
         });
         await autoUpdater.downloadUpdate();
       }
     } catch (err) {
+      installAfterDownload = false;
       emitState({
         phase: 'error',
         progressPercent: null,

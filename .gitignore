@@ -12,4 +12,6 @@ release/
 .agents/
 *.pfx
 *.p12
+*.cer
+certs/
 todo.md

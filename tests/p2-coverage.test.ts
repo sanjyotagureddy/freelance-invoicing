@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -61,6 +63,21 @@ import {
   normalizeReleaseNotes,
 } from '../shared/updateUtils.ts';
 import { detectWindowsSigningMode } from '../scripts/build-release.mjs';
+import { refreshSignedManifest } from '../scripts/refresh-signed-manifest.mjs';
+import {
+  generateInvoicePdfBuffer,
+  generatePreviewInvoicePdfBuffer,
+} from '../server/services/invoicePdf.ts';
+import { splitLineItemDisplay } from '../server/services/invoicePdfData.ts';
+import { generateReportData } from '../server/services/reports.ts';
+import { INDIAN_STATES, validateGstinAndPan } from '../shared/indianStates.ts';
+import {
+  computeSubItemAmountPaise,
+  formatSubItemBreakdown,
+  isFuelExpenseLine,
+  parseQuantityToMilli,
+  parseSubItemsJson,
+} from '../shared/subItems.ts';
 
 test('P2: AppError helpers and updateService version/feed gating', async () => {
   assert.equal(badRequest('bad').statusCode, 400);
@@ -170,7 +187,7 @@ test('P2: FY boundary (31 Mar vs 1 Apr), odd-paise CGST/SGST split, and TDS thre
     assert.equal(oddPaise.gstAmountPaise, 5);
     assert.equal(oddPaise.cgstPaise + oddPaise.sgstPaise, 5);
 
-    // 3. TDS threshold crossing mid-year (194J threshold = Rs 30,000 = 3,000,000 paise)
+    // 3. TDS threshold crossing mid-year (Finance Act 2025: 194J threshold = Rs 50,000 = 5,000,000 paise)
     const belowRes = createInvoice(
       db,
       bizId,
@@ -181,7 +198,7 @@ test('P2: FY boundary (31 Mar vs 1 Apr), odd-paise CGST/SGST split, and TDS thre
         discountType: 'NONE',
         discountValue: 0,
         roundingMode: 'NONE',
-        items: [{ description: 'Phase 1', quantityMilli: 1000, unitPricePaise: 2000000 }],
+        items: [{ description: 'Phase 1', quantityMilli: 1000, unitPricePaise: 3000000 }],
         tds: { enforceThreshold: true },
       },
       'tester'
@@ -199,13 +216,13 @@ test('P2: FY boundary (31 Mar vs 1 Apr), odd-paise CGST/SGST split, and TDS thre
         discountType: 'NONE',
         discountValue: 0,
         roundingMode: 'NONE',
-        items: [{ description: 'Phase 2', quantityMilli: 1000, unitPricePaise: 2000000 }],
+        items: [{ description: 'Phase 2', quantityMilli: 1000, unitPricePaise: 2500000 }],
         tds: { enforceThreshold: true },
       },
       'tester'
     );
     assert.equal(crossingRes.calculation.tds.thresholdExceeded, true);
-    assert.equal(crossingRes.calculation.tdsDeductionPaise, 200000);
+    assert.equal(crossingRes.calculation.tdsDeductionPaise, 250000);
 
     // 4. Service-layer payment + cancel round-trip
     const payRes = recordInvoicePayment(
@@ -753,5 +770,537 @@ test('S3: crash-safe rotation reconciles staged .next key after crash, binds AAD
     else delete process.env.DATA_DIR;
     resetMasterKeyCache();
     fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Expense sub-items support rate/quantity and Fuel & Mileage (Petrol / Diesel / CNG) preset', async () => {
+  assert.equal(isFuelExpenseLine('Fuel & Mileage Expense (Petrol / Diesel / CNG)', ''), true);
+  assert.equal(isFuelExpenseLine('Food & Meal Expense', 'Client lunch'), false);
+  assert.equal(parseQuantityToMilli('42.5'), 42500);
+  assert.equal(parseQuantityToMilli('0'), null);
+  // 42.5 km @ Rs 12.50/km = Rs 531.25 (53125 paise)
+  assert.equal(computeSubItemAmountPaise(42500, 1250), 53125);
+  // Flat fallback when qty/rate omitted
+  assert.equal(computeSubItemAmountPaise(null, null, 25000), 25000);
+
+  const json = JSON.stringify([
+    {
+      label: 'Client site visit',
+      date: '2026-06-10',
+      quantityMilli: 42500,
+      unitPricePaise: 1200,
+      unit: 'km',
+      fuelType: 'PETROL',
+      amountPaise: 51000,
+    },
+    {
+      label: 'Toll receipt',
+      date: null,
+      amountPaise: 15000,
+    },
+  ]);
+
+  const parsed = parseSubItemsJson(json);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].fuelType, 'PETROL');
+  assert.equal(parsed[0].amountPaise, 51000);
+  assert.equal(parsed[1].amountPaise, 15000);
+
+  const { fuelLabel, breakdownText } = formatSubItemBreakdown(
+    parsed[0],
+    (p) => `Rs. ${(p / 100).toFixed(2)}`,
+    '@'
+  );
+  assert.equal(fuelLabel, 'Petrol');
+  assert.equal(breakdownText, '42.5 km @ Rs. 12.00/km');
+
+  const pdfDisplay = splitLineItemDisplay('Fuel & Mileage Expense', null, json);
+  assert.equal(pdfDisplay.subEntries.length, 2);
+  assert.equal(pdfDisplay.subEntries[0].label, 'Client site visit [Petrol]');
+  assert.equal(pdfDisplay.subEntries[0].dateText, '10 Jun 26');
+  assert.equal(pdfDisplay.subEntries[0].qtyText, '42.5 km');
+  assert.equal(pdfDisplay.subEntries[0].rateText, '12.00/km');
+  assert.equal(pdfDisplay.subEntries[0].amountText, '510.00');
+  assert.equal(pdfDisplay.subEntries[1].label, 'Toll receipt');
+  assert.equal(pdfDisplay.subEntries[1].qtyText, null);
+  assert.equal(pdfDisplay.subEntries[1].rateText, null);
+  assert.equal(pdfDisplay.subEntries[1].amountText, '150.00');
+
+  const db = openDatabase(':memory:');
+  try {
+    const biz = db
+      .prepare(
+        `INSERT INTO businesses (name, legal_name, state_code, state_name, address, invoice_prefix)
+         VALUES ('Fuel Test Biz', 'Fuel Test Biz', '27', 'Maharashtra', 'Pune', 'FTB')`
+      )
+      .run();
+    const businessId = Number(biz.lastInsertRowid);
+    seedBusinessDefaults(db, businessId);
+
+    const fuelPreset = db
+      .prepare(
+        `SELECT name, item_kind, gst_taxability, sac_code
+         FROM services
+         WHERE business_id = ? AND name = 'Fuel & Mileage Expense (Petrol / Diesel / CNG)'`
+      )
+      .get(businessId) as
+      { name: string; item_kind: string; gst_taxability: string; sac_code: string } | undefined;
+    assert.ok(fuelPreset);
+    assert.equal(fuelPreset.item_kind, 'EXPENSE');
+    assert.equal(fuelPreset.gst_taxability, 'NON_GST');
+    assert.equal(fuelPreset.sac_code, '996411');
+
+    const consultPreset = db
+      .prepare(
+        `SELECT default_unit_price_paise
+         FROM services
+         WHERE business_id = ? AND name = 'Consultant Charges'`
+      )
+      .get(businessId) as { default_unit_price_paise: number } | undefined;
+    assert.equal(consultPreset?.default_unit_price_paise, 100000);
+
+    const client = db
+      .prepare(
+        `INSERT INTO clients (business_id, name, billing_address, state_code, state_name, gst_treatment)
+         VALUES (?, 'Client A', 'Mumbai', '27', 'Maharashtra', 'REGISTERED')`
+      )
+      .run(businessId);
+
+    const clientId = Number(client.lastInsertRowid);
+    const calcInput = {
+      businessId,
+      clientId,
+      invoiceDate: '2026-06-10',
+      items: [
+        {
+          itemKind: 'SERVICE' as const,
+          description: 'Retainer / Advisory Fee',
+          quantityMilli: 1000,
+          unitPricePaise: 3000000,
+        },
+        {
+          itemKind: 'SERVICE' as const,
+          description: 'Consultant Charges',
+          quantityMilli: 1000,
+          unitPricePaise: 2500000,
+        },
+        {
+          itemKind: 'EXPENSE' as const,
+          description: 'Fuel & Mileage Expense (Petrol / Diesel / CNG)',
+          quantityMilli: 1000,
+          unitPricePaise: 205200,
+          gstTaxabilityOverride: 'NON_GST' as const,
+          subItems: [
+            {
+              label: 'Month fuel',
+              quantityMilli: 413000,
+              unitPricePaise: 400,
+              unit: 'km',
+              fuelType: 'PETROL' as const,
+            },
+            {
+              label: 'Office Car',
+              quantityMilli: 100000,
+              unitPricePaise: 400,
+              unit: 'km',
+              fuelType: 'CNG' as const,
+            },
+          ],
+        },
+        {
+          itemKind: 'EXPENSE' as const,
+          description: 'Courier, Printing & Misc Expense',
+          quantityMilli: 1000,
+          unitPricePaise: 35000,
+          gstTaxabilityOverride: 'NON_GST' as const,
+          subItems: [
+            {
+              label: 'Courier',
+              date: '2026-12-04',
+              quantityMilli: 1000,
+              unitPricePaise: 35000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const calc = calculateInvoiceFinancials(db, calcInput);
+    assert.equal(calc.items[2].subItems[0].amountPaise, 165200);
+    assert.equal(calc.items[2].subItems[0].fuelType, 'PETROL');
+    assert.equal(calc.items[2].subItems[0].unit, 'km');
+
+    const { buffer } = await generatePreviewInvoicePdfBuffer(db, businessId, {
+      clientId,
+      calcInput,
+    });
+    assert.ok(buffer.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+    const pages = buffer.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) || [];
+    assert.equal(pages.length, 1);
+
+    // Toggle stamp off on templates -> PDF still generates cleanly with signature block
+    db.prepare('UPDATE businesses SET show_stamp = 0 WHERE id = ?').run(businessId);
+    db.prepare('UPDATE invoice_templates SET show_stamp = 0 WHERE business_id = ?').run(businessId);
+    const { buffer: noStampBuf } = await generatePreviewInvoicePdfBuffer(db, businessId, {
+      clientId,
+      calcInput,
+    });
+    assert.ok(noStampBuf.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+  } finally {
+    db.close();
+  }
+});
+
+test('Indian compliance: PAN/GSTIN validation, Finance Act 2025 TDS limits, non-GST & Composition PDFs, Credit Notes & GSTR-1 netting', async () => {
+  assert.ok(INDIAN_STATES.some((s) => s.code === '96' && s.name.includes('Export')));
+
+  assert.equal(
+    validateGstinAndPan({ pan: 'AABCA1234K', gstin: '27AABCA1234K1Z5', stateCode: '27' }).error,
+    undefined
+  );
+  assert.equal(
+    validateGstinAndPan({ pan: 'BADPAN', gstin: null, stateCode: '27' }).error?.field,
+    'pan'
+  );
+  assert.equal(
+    validateGstinAndPan({ pan: 'AABCA1234K', gstin: '29AABCA1234K1Z5', stateCode: '27' }).error
+      ?.field,
+    'gstin'
+  );
+  assert.equal(
+    validateGstinAndPan({ pan: 'AABCA1234K', gstin: '27ZZZZZ1234K1Z5', stateCode: '27' }).error
+      ?.field,
+    'gstin'
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lekhyra-compliance-'));
+  const db = openDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const bizRes = db
+      .prepare(
+        `INSERT INTO businesses (name, legal_name, address, state_code, state_name, pan, invoice_prefix, next_invoice_seq, is_default)
+         VALUES ('Compliance Studio', 'Compliance Studio LLP', 'Mumbai', '27', 'Maharashtra', 'AABCA1234K', 'CMP', 1, 1)`
+      )
+      .run();
+    const businessId = Number(bizRes.lastInsertRowid);
+    seedBusinessDefaults(db, businessId, {
+      gstin: '27AABCA1234K1Z5',
+      registeredAddress: 'Mumbai, Maharashtra',
+      stateCode: '27',
+    });
+
+    const tds194J = db
+      .prepare("SELECT threshold_paise FROM tds_rules WHERE business_id = ? AND section = '194J'")
+      .get(businessId) as { threshold_paise: number };
+    const tds194H = db
+      .prepare("SELECT threshold_paise FROM tds_rules WHERE business_id = ? AND section = '194H'")
+      .get(businessId) as { threshold_paise: number };
+    const tds194I = db
+      .prepare("SELECT threshold_paise FROM tds_rules WHERE business_id = ? AND section = '194I'")
+      .get(businessId) as { threshold_paise: number };
+    assert.equal(tds194J.threshold_paise, 5000000);
+    assert.equal(tds194H.threshold_paise, 2000000);
+    assert.equal(tds194I.threshold_paise, 5000000);
+
+    const client1Id = Number(
+      db
+        .prepare(
+          `INSERT INTO clients (business_id, name, billing_address, state_code, state_name, gst_treatment, gstin, pan)
+           VALUES (?, 'B2B Client Pvt Ltd', 'Pune', '27', 'Maharashtra', 'REGISTERED', '27AABCO5555P1Z8', 'AABCO5555P')`
+        )
+        .run(businessId).lastInsertRowid
+    );
+    const client2Id = Number(
+      db
+        .prepare(
+          `INSERT INTO clients (business_id, name, billing_address, state_code, state_name, gst_treatment)
+           VALUES (?, 'Other Client', 'Delhi', '07', 'Delhi', 'UNREGISTERED')`
+        )
+        .run(businessId).lastInsertRowid
+    );
+
+    const tds194CRule = db
+      .prepare("SELECT id FROM tds_rules WHERE business_id = ? AND section = '194C'")
+      .get(businessId) as { id: number };
+
+    const original = createInvoice(
+      db,
+      businessId,
+      {
+        clientId: client1Id,
+        invoiceDate: '2026-06-15',
+        status: 'ISSUED',
+        reverseCharge: true,
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Advisory Services',
+            sacCode: '998311',
+            quantityMilli: 1000,
+            unitPricePaise: 10000000,
+            gstRateBpsOverride: 1800,
+          },
+        ],
+        tds: {
+          tdsRuleId: tds194CRule.id,
+          deductionMode: 'EXCLUSIVE_OF_GST',
+        },
+      },
+      'tester'
+    );
+    assert.equal(original.invoice.reverse_charge, 1);
+
+    const draftInv = createInvoice(
+      db,
+      businessId,
+      {
+        clientId: client1Id,
+        invoiceDate: '2026-06-16',
+        status: 'DRAFT',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Draft Service',
+            quantityMilli: 1000,
+            unitPricePaise: 1000000,
+          },
+        ],
+      },
+      'tester'
+    );
+
+    assert.throws(
+      () =>
+        createInvoice(
+          db,
+          businessId,
+          {
+            clientId: client1Id,
+            documentType: 'CREDIT_NOTE',
+            originalInvoiceId: draftInv.invoice.id,
+            invoiceDate: '2026-06-20',
+            status: 'ISSUED',
+            discountType: 'NONE',
+            discountValue: 0,
+            items: [
+              {
+                itemKind: 'SERVICE',
+                description: 'Credit Adjustment',
+                quantityMilli: 1000,
+                unitPricePaise: 2000000,
+              },
+            ],
+          },
+          'tester'
+        ),
+      /only reference an issued invoice/i
+    );
+
+    assert.throws(
+      () =>
+        createInvoice(
+          db,
+          businessId,
+          {
+            clientId: client2Id,
+            documentType: 'CREDIT_NOTE',
+            originalInvoiceId: original.invoice.id,
+            invoiceDate: '2026-06-20',
+            status: 'ISSUED',
+            discountType: 'NONE',
+            discountValue: 0,
+            items: [
+              {
+                itemKind: 'SERVICE',
+                description: 'Wrong Client Credit',
+                quantityMilli: 1000,
+                unitPricePaise: 2000000,
+              },
+            ],
+          },
+          'tester'
+        ),
+      /client must match the original invoice client/i
+    );
+
+    const creditNote = createInvoice(
+      db,
+      businessId,
+      {
+        clientId: client1Id,
+        documentType: 'CREDIT_NOTE',
+        originalInvoiceId: original.invoice.id,
+        invoiceDate: '2026-06-22',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Partial Fee Credit Note',
+            sacCode: '998311',
+            quantityMilli: 1000,
+            unitPricePaise: 2500000,
+            gstRateBpsOverride: 1800,
+          },
+        ],
+        tds: {
+          tdsRuleId: tds194CRule.id,
+          deductionMode: 'EXCLUSIVE_OF_GST',
+        },
+      },
+      'tester'
+    );
+    assert.ok(String(creditNote.invoice.invoice_number).startsWith('CN-'));
+
+    const gstCollected = generateReportData(db, 'gst-collected', { businessId });
+    assert.equal(gstCollected.totals.taxable_amount, '75000.00');
+    assert.equal(gstCollected.totals.total_gst, '13500.00');
+
+    const gstr1 = generateReportData(db, 'gstr1-summary', { businessId });
+    assert.ok(
+      gstr1.rows.some(
+        (r) => String(r.gstr1_table).includes('4A') && r.taxable_amount === '100000.00'
+      )
+    );
+    assert.ok(
+      gstr1.rows.some(
+        (r) => String(r.gstr1_table).includes('9B') && r.taxable_amount === '-25000.00'
+      )
+    );
+    assert.equal(gstr1.totals.taxable_amount, '75000.00');
+
+    const tdsReceivable = generateReportData(db, 'tds-receivable', { businessId });
+    assert.equal(tdsReceivable.totals.deduction_base, '75000.00');
+
+    const tdsRecon = generateReportData(db, 'tds-reconciliation', { businessId });
+    assert.equal(tdsRecon.totals.total_deducted, '750.00');
+
+    const clientTds = generateReportData(db, 'client-tds', { businessId });
+    assert.equal(clientTds.totals.total_tds, '750.00');
+
+    const fySummary = generateReportData(db, 'fy-tax-summary', { businessId });
+    assert.equal(fySummary.rows[0].taxable_value, '75000.00');
+    assert.equal(fySummary.rows[0].tds_credit_receivable, '750.00');
+
+    // Non-GST retired consultant workflow: gst_enabled = 0, 2% TDS, reimbursable company expenses
+    db.prepare(
+      'UPDATE gst_configurations SET gst_enabled = 0, gstin = NULL WHERE business_id = ?'
+    ).run(businessId);
+    const nonGstPdf = await generatePreviewInvoicePdfBuffer(db, businessId, {
+      clientId: client2Id,
+      calcInput: {
+        businessId,
+        clientId: client2Id,
+        invoiceDate: '2026-07-01',
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Consultant Charges',
+            quantityMilli: 30000,
+            unitPricePaise: 100000,
+          },
+          {
+            itemKind: 'EXPENSE',
+            description: 'Food & Meal Expense',
+            quantityMilli: 1000,
+            unitPricePaise: 150000,
+          },
+        ],
+        tds: {
+          tdsRuleId: tds194CRule.id,
+          deductionMode: 'EXCLUSIVE_OF_GST',
+        },
+      },
+    });
+    assert.ok(nonGstPdf.buffer.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+
+    // Composition taxpayer Bill of Supply PDF
+    db.prepare(
+      "UPDATE gst_configurations SET gst_enabled = 1, registration_type = 'COMPOSITION', gstin = '27AABCA1234K1Z5' WHERE business_id = ?"
+    ).run(businessId);
+    const compPdf = await generatePreviewInvoicePdfBuffer(db, businessId, {
+      clientId: client1Id,
+      calcInput: {
+        businessId,
+        clientId: client1Id,
+        invoiceDate: '2026-07-05',
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Composition Consultation',
+            quantityMilli: 1000,
+            unitPricePaise: 2000000,
+          },
+        ],
+      },
+    });
+    assert.ok(compPdf.buffer.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+
+    // Cancelled invoice renders diagonal CANCELLED watermark without corrupting PDF streams
+    cancelInvoice(db, businessId, original.invoice.id, 'tester', 'Test cancellation watermark');
+    const cancelledPdf = await generateInvoicePdfBuffer(db, businessId, original.invoice.id);
+    assert.ok(cancelledPdf.buffer.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+    const rawStr = cancelledPdf.buffer.toString('latin1');
+    const streamTexts: string[] = [];
+    for (const m of rawStr.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+      try {
+        streamTexts.push(zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1'));
+      } catch {
+        // non-deflate stream
+      }
+    }
+    const allOps = streamTexts.join('\n');
+    const cancelledMatches = allOps.match(/CANCELLED|<43414e43454c4c4544>/g) || [];
+    assert.ok(cancelledMatches.length >= 2);
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('refreshSignedManifest updates latest.yml, .blockmap, and SHA256SUMS after signing', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lekhyra-signpath-'));
+  try {
+    const setupName = 'Lekhyra-Setup-1.0.2.exe';
+    const setupPath = path.join(tmpDir, setupName);
+    const payload = crypto.randomBytes(64 * 1024);
+    fs.writeFileSync(setupPath, payload);
+    fs.writeFileSync(
+      path.join(tmpDir, 'latest.yml'),
+      [
+        'version: 1.0.2',
+        'files:',
+        `  - url: ${setupName}`,
+        '    sha512: STALE_HASH',
+        '    size: 123',
+        `path: ${setupName}`,
+        'sha512: STALE_HASH',
+        "releaseDate: '2026-06-01T00:00:00.000Z'",
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const res = await refreshSignedManifest(tmpDir);
+    const expectedSha512 = crypto.createHash('sha512').update(payload).digest('base64');
+    assert.equal(res.sha512, expectedSha512);
+    assert.equal(res.size, payload.length);
+    assert.ok(fs.existsSync(path.join(tmpDir, `${setupName}.blockmap`)));
+
+    const updatedYml = fs.readFileSync(path.join(tmpDir, 'latest.yml'), 'utf8');
+    assert.equal(updatedYml.includes('STALE_HASH'), false);
+    assert.ok(updatedYml.includes(`sha512: ${expectedSha512}`));
+    assert.ok(updatedYml.includes(`size: ${payload.length}`));
+
+    const sums = fs.readFileSync(path.join(tmpDir, 'SHA256SUMS.txt'), 'utf8');
+    assert.ok(sums.includes(setupName));
+    assert.ok(sums.includes(`${setupName}.blockmap`));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

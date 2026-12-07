@@ -608,6 +608,136 @@ const MIGRATIONS: VersionedMigration[] = [
       }
     },
   },
+  {
+    version: 9,
+    name: 'fuel_mileage_expense_preset',
+    up: (db) => {
+      const bizRows = db.prepare('SELECT id FROM businesses').all() as Array<{ id: number }>;
+      for (const b of bizRows) {
+        seedDefaultCatalogPresets(db, b.id);
+      }
+    },
+  },
+  {
+    version: 10,
+    name: 'configurable_stamp_visibility',
+    up: (db) => {
+      const bizCols = db.prepare('PRAGMA table_info(businesses)').all() as Array<{ name: string }>;
+      const bizColNames = new Set(bizCols.map((c) => c.name));
+      if (!bizColNames.has('show_stamp')) {
+        db.exec(
+          'ALTER TABLE businesses ADD COLUMN show_stamp INTEGER NOT NULL DEFAULT 1 CHECK (show_stamp IN (0, 1))'
+        );
+      }
+
+      const tmplCols = db.prepare('PRAGMA table_info(invoice_templates)').all() as Array<{
+        name: string;
+      }>;
+      const tmplColNames = new Set(tmplCols.map((c) => c.name));
+      if (!tmplColNames.has('show_stamp')) {
+        db.exec(
+          'ALTER TABLE invoice_templates ADD COLUMN show_stamp INTEGER NOT NULL DEFAULT 1 CHECK (show_stamp IN (0, 1))'
+        );
+      }
+    },
+  },
+  {
+    version: 11,
+    name: 'consultant_charges_per_day_default',
+    up: (db) => {
+      db.exec(
+        `UPDATE services
+         SET default_unit_price_paise = 100000,
+             description = 'Default professional consulting & advisory per-day fee (configurable)'
+         WHERE lower(name) = 'consultant charges'
+           AND default_unit_price_paise = 2500000`
+      );
+    },
+  },
+  {
+    version: 12,
+    name: 'indian_gst_tds_compliance_v1',
+    up: (db) => {
+      const gstCols = db.prepare('PRAGMA table_info(gst_configurations)').all() as Array<{
+        name: string;
+      }>;
+      const gstColNames = new Set(gstCols.map((c) => c.name));
+      if (!gstColNames.has('lut_arn')) {
+        db.exec('ALTER TABLE gst_configurations ADD COLUMN lut_arn TEXT');
+      }
+
+      const invCols = db.prepare('PRAGMA table_info(invoices)').all() as Array<{ name: string }>;
+      const invColNames = new Set(invCols.map((c) => c.name));
+      if (!invColNames.has('document_type')) {
+        db.exec(
+          "ALTER TABLE invoices ADD COLUMN document_type TEXT NOT NULL DEFAULT 'INVOICE' CHECK (document_type IN ('INVOICE', 'CREDIT_NOTE', 'DEBIT_NOTE'))"
+        );
+      }
+      if (!invColNames.has('original_invoice_id')) {
+        db.exec(
+          'ALTER TABLE invoices ADD COLUMN original_invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL'
+        );
+      }
+      if (!invColNames.has('reverse_charge')) {
+        db.exec(
+          'ALTER TABLE invoices ADD COLUMN reverse_charge INTEGER NOT NULL DEFAULT 0 CHECK (reverse_charge IN (0, 1))'
+        );
+      }
+      if (!invColNames.has('is_pure_agent_reimbursement')) {
+        db.exec(
+          'ALTER TABLE invoices ADD COLUMN is_pure_agent_reimbursement INTEGER NOT NULL DEFAULT 0 CHECK (is_pure_agent_reimbursement IN (0, 1))'
+        );
+      }
+      if (!invColNames.has('lut_arn')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN lut_arn TEXT');
+      }
+
+      const taxCols = db.prepare('PRAGMA table_info(invoice_tax_details)').all() as Array<{
+        name: string;
+      }>;
+      const taxColNames = new Set(taxCols.map((c) => c.name));
+      if (!taxColNames.has('reverse_charge')) {
+        db.exec(
+          'ALTER TABLE invoice_tax_details ADD COLUMN reverse_charge INTEGER NOT NULL DEFAULT 0 CHECK (reverse_charge IN (0, 1))'
+        );
+      }
+
+      // Finance Act 2025 (effective FY 2025-26) threshold updates on untouched preset rules
+      db.exec(`
+        UPDATE tds_rules
+        SET threshold_paise = 5000000,
+            single_transaction_threshold_paise = 5000000,
+            description = 'Fees for professional services (Rs 50,000 FY threshold per Finance Act 2025, configurable)'
+        WHERE section = '194J'
+          AND is_preset = 1
+          AND threshold_paise = 3000000;
+
+        UPDATE tds_rules
+        SET threshold_paise = 2000000,
+            single_transaction_threshold_paise = 2000000,
+            description = 'Commission or brokerage fees (Rs 20,000 FY threshold per Finance Act 2025, configurable)'
+        WHERE section = '194H'
+          AND is_preset = 1
+          AND threshold_paise = 1500000;
+
+        UPDATE tds_rules
+        SET threshold_paise = 5000000,
+            single_transaction_threshold_paise = 5000000,
+            description = 'Rent of plant, machinery or equipment (Rs 50,000/month threshold per Finance Act 2025)'
+        WHERE name = 'Section 194I(a) - Rent of Plant & Machinery (2%)'
+          AND is_preset = 1
+          AND threshold_paise = 24000000;
+
+        UPDATE tds_rules
+        SET threshold_paise = 5000000,
+            single_transaction_threshold_paise = 5000000,
+            description = 'Rent of land, building or furniture (Rs 50,000/month threshold per Finance Act 2025)'
+        WHERE name = 'Section 194I(b) - Rent of Land / Building / Furniture (10%)'
+          AND is_preset = 1
+          AND threshold_paise = 24000000;
+      `);
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -1135,10 +1265,10 @@ export function seedBusinessDefaults(
       businessId,
       'Section 194J - Professional Fees (10%)',
       '194J',
-      'Fees for professional services (configurable rate and threshold)',
+      'Fees for professional services (Rs 50,000 FY threshold per Finance Act 2025, configurable)',
       1000,
-      3000000, // Rs 30,000 in paise
-      3000000,
+      5000000, // Rs 50,000 in paise (Finance Act 2025)
+      5000000,
       effectiveFrom,
       'EXCLUSIVE_OF_GST',
       fy,
@@ -1150,10 +1280,10 @@ export function seedBusinessDefaults(
     businessId,
     'Section 194J(a) - Technical / Call Center Services (2%)',
     '194J',
-    'Fees for technical services (excluding professional services)',
+    'Fees for technical services (Rs 50,000 FY threshold per Finance Act 2025)',
     200,
-    3000000,
-    3000000,
+    5000000,
+    5000000,
     effectiveFrom,
     'EXCLUSIVE_OF_GST',
     fy,
@@ -1192,10 +1322,10 @@ export function seedBusinessDefaults(
     businessId,
     'Section 194H - Commission or Brokerage (2%)',
     '194H',
-    'Commission or brokerage fees (configurable)',
+    'Commission or brokerage fees (Rs 20,000 FY threshold per Finance Act 2025, configurable)',
     200,
-    1500000, // Rs 15,000
-    1500000,
+    2000000, // Rs 20,000 (Finance Act 2025)
+    2000000,
     effectiveFrom,
     'EXCLUSIVE_OF_GST',
     fy,
@@ -1206,28 +1336,28 @@ export function seedBusinessDefaults(
     businessId,
     'Section 194I(a) - Rent of Plant & Machinery (2%)',
     '194I',
-    'Rent of plant, machinery or equipment',
+    'Rent of plant, machinery or equipment (Rs 50,000/month threshold per Finance Act 2025)',
     200,
-    24000000, // Rs 2,40,000
-    null,
+    5000000, // Rs 50,000/month
+    5000000,
     effectiveFrom,
     'EXCLUSIVE_OF_GST',
     fy,
-    JSON.stringify({ assetType: 'PLANT_MACHINERY', thresholdType: 'ANNUAL_AGGREGATE' })
+    JSON.stringify({ assetType: 'PLANT_MACHINERY', thresholdType: 'MONTHLY_50000' })
   );
 
   insertTdsRule.run(
     businessId,
     'Section 194I(b) - Rent of Land / Building / Furniture (10%)',
     '194I',
-    'Rent of land, building or furniture',
+    'Rent of land, building or furniture (Rs 50,000/month threshold per Finance Act 2025)',
     1000,
-    24000000,
-    null,
+    5000000, // Rs 50,000/month
+    5000000,
     effectiveFrom,
     'EXCLUSIVE_OF_GST',
     fy,
-    JSON.stringify({ assetType: 'LAND_BUILDING', thresholdType: 'ANNUAL_AGGREGATE' })
+    JSON.stringify({ assetType: 'LAND_BUILDING', thresholdType: 'MONTHLY_50000' })
   );
 
   insertTdsRule.run(
@@ -1313,10 +1443,10 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
   }> = [
     {
       name: 'Consultant Charges',
-      description: 'Default professional consulting & advisory engagement fee (configurable)',
+      description: 'Default professional consulting & advisory per-day fee (configurable)',
       itemKind: 'SERVICE',
       sacCode: '998314',
-      defaultPricePaise: 2500000, // Rs 25,000
+      defaultPricePaise: 100000, // Rs 1,000 / day (30 days = Rs 30,000)
       taxability: 'TAXABLE',
     },
     {
@@ -1338,6 +1468,14 @@ export function seedDefaultCatalogPresets(db: DatabaseSync, businessId: number):
     {
       name: 'Travel & Conveyance Expense',
       description: 'Reimbursable flight, rail, cab & local travel expenses',
+      itemKind: 'EXPENSE',
+      sacCode: '996411',
+      defaultPricePaise: 0,
+      taxability: 'NON_GST',
+    },
+    {
+      name: 'Fuel & Mileage Expense (Petrol / Diesel / CNG)',
+      description: 'Reimbursable Petrol, Diesel, or CNG fuel & mileage expenses (distance × ₹/km)',
       itemKind: 'EXPENSE',
       sacCode: '996411',
       defaultPricePaise: 0,

@@ -41,8 +41,88 @@ export const INDIAN_STATES: IndianState[] = [
   { code: '36', name: 'Telangana' },
   { code: '37', name: 'Andhra Pradesh' },
   { code: '38', name: 'Ladakh', isUnionTerritory: true },
+  { code: '96', name: 'Foreign Country (Export)' },
   { code: '97', name: 'Other Territory' },
 ];
+
+export const PAN_REGEX = /^[A-Z]{5}\d{4}[A-Z]$/;
+export const GSTIN_REGEX = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+export interface TaxIdValidationResult {
+  normalizedPan: string | null;
+  normalizedGstin: string | null;
+  error?: { field: 'pan' | 'gstin'; message: string };
+}
+
+/**
+ * Validate Indian PAN and GSTIN syntax and verify state code and embedded PAN consistency.
+ */
+export function validateGstinAndPan(opts: {
+  pan?: string | null;
+  gstin?: string | null;
+  stateCode?: string | null;
+}): TaxIdValidationResult {
+  const normalizedPan = opts.pan ? opts.pan.trim().toUpperCase() : null;
+  const normalizedGstin = opts.gstin ? opts.gstin.trim().toUpperCase() : null;
+
+  if (normalizedPan && !PAN_REGEX.test(normalizedPan)) {
+    return {
+      normalizedPan,
+      normalizedGstin,
+      error: {
+        field: 'pan',
+        message: 'Invalid PAN format (expected 10 characters, e.g. AABCS1234K).',
+      },
+    };
+  }
+
+  if (normalizedGstin) {
+    if (!GSTIN_REGEX.test(normalizedGstin)) {
+      return {
+        normalizedPan,
+        normalizedGstin,
+        error: {
+          field: 'gstin',
+          message: 'Invalid GSTIN format (expected 15 characters, e.g. 27AABCS1234K1Z5).',
+        },
+      };
+    }
+    const gstState = normalizedGstin.slice(0, 2);
+    if (gstState === '96' || !findStateByCode(gstState)) {
+      return {
+        normalizedPan,
+        normalizedGstin,
+        error: {
+          field: 'gstin',
+          message: `Invalid GSTIN state code prefix "${gstState}".`,
+        },
+      };
+    }
+    const normState = opts.stateCode ? opts.stateCode.trim().padStart(2, '0') : null;
+    if (normState && normState !== '96' && gstState !== normState) {
+      return {
+        normalizedPan,
+        normalizedGstin,
+        error: {
+          field: 'gstin',
+          message: `GSTIN state code (${gstState}) does not match selected state (${normState}).`,
+        },
+      };
+    }
+    if (normalizedPan && normalizedGstin.slice(2, 12) !== normalizedPan) {
+      return {
+        normalizedPan,
+        normalizedGstin,
+        error: {
+          field: 'gstin',
+          message: 'GSTIN embedded PAN (characters 3–12) does not match PAN.',
+        },
+      };
+    }
+  }
+
+  return { normalizedPan, normalizedGstin };
+}
 
 export function findStateByCode(code?: string | null): IndianState | undefined {
   if (!code) return undefined;

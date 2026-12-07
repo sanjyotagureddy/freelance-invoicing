@@ -17,6 +17,7 @@ export interface RenderPdfFooterParams {
   row1H: number;
   bizDisplay: string;
   showSignature: boolean;
+  showStamp?: boolean;
   templateFooterNotes?: string | null;
   invoice: Record<string, any>;
   payments?: Array<Record<string, any>>;
@@ -198,6 +199,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
     row1H,
     bizDisplay,
     showSignature,
+    showStamp = true,
     templateFooterNotes,
     invoice,
     payments = [],
@@ -242,7 +244,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
   const row2H = Math.max(sigMinH, measuredTermsH);
   let row2Y = afterPaymentsY + 12;
 
-  if ((hasTerms || showSignature) && row2Y + row2H + 26 > 775) {
+  if ((hasTerms || showSignature) && row2Y + row2H + 16 > 780) {
     doc.addPage();
     drawPageChrome();
     row2Y = 24;
@@ -305,10 +307,17 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
     if (imgMatch) {
       try {
         const imgBuf = Buffer.from(imgMatch[2].replace(/\s+/g, ''), 'base64');
-        doc.image(imgBuf, rightPaneX + 10, sigY + 22, {
-          fit: [108, Math.max(60, sigH - 60)],
-          valign: 'center',
-        });
+        const alignRightAboveSig = !showStamp && invoice.digitally_signed !== 1;
+        doc.image(
+          imgBuf,
+          alignRightAboveSig ? rightPaneX + rightPaneW - 118 : rightPaneX + 10,
+          sigY + 22,
+          {
+            fit: [108, Math.max(54, sigH - 60)],
+            align: alignRightAboveSig ? 'right' : undefined,
+            valign: 'center',
+          }
+        );
       } catch {
         // Ignore malformed uploaded signature image cleanly
       }
@@ -317,12 +326,12 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
     if (invoice.digitally_signed === 1) {
       const sealW = 136;
       const sealX = rightPaneX + rightPaneW - sealW - 10;
-      const sealY = sigY + 22;
+      const sealY = sigY + 24;
       const sealFill = palette.inkSaver ? '#ffffff' : '#ecfdf5';
       const sealBorder = palette.inkSaver ? '#4b5563' : '#10b981';
       const sealTitleColor = palette.inkSaver ? '#111827' : '#047857';
       const sealBodyColor = palette.inkSaver ? '#374151' : '#065f46';
-      doc.roundedRect(sealX, sealY, sealW, 60, 3).fillAndStroke(sealFill, sealBorder);
+      doc.roundedRect(sealX, sealY, sealW, 51, 3).fillAndStroke(sealFill, sealBorder);
       doc
         .font('Helvetica-Bold')
         .fontSize(6.2)
@@ -356,10 +365,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
           sealX + 6,
           sealY + 41.5,
           { width: sealW - 12 }
-        )
-        .text('Software seal — not a CA DSC', sealX + 6, sealY + 50, {
-          width: sealW - 12,
-        });
+        );
     }
 
     const lineY = sigY + sigH - 30;
@@ -370,14 +376,16 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
       .lineWidth(0.75)
       .stroke();
 
-    doc
-      .font('Helvetica')
-      .fontSize(6.4)
-      .fillColor('#94a3b8')
-      .text('Company Stamp / Seal', rightPaneX + 10, sigY + sigH - 16, {
-        width: 96,
-        align: 'left',
-      });
+    if (showStamp) {
+      doc
+        .font('Helvetica')
+        .fontSize(6.4)
+        .fillColor('#94a3b8')
+        .text('Company Stamp / Seal', rightPaneX + 10, sigY + sigH - 16, {
+          width: 96,
+          align: 'left',
+        });
+    }
 
     const customSig = invoice.biz_signatory_name ? String(invoice.biz_signatory_name).trim() : '';
     doc
@@ -393,7 +401,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
         .font('Helvetica')
         .fontSize(6)
         .fillColor(palette.inkSaver ? '#374151' : '#047857')
-        .text('Self-signed integrity seal (not a CA-issued DSC)', rightPaneX + 108, lineY + 15, {
+        .text('Self-signed Ed25519 integrity seal', rightPaneX + 108, lineY + 15, {
           width: rightPaneW - 118,
           align: 'right',
         });
@@ -423,7 +431,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
     .fillColor('#64748b')
     .text(
       invoice.digitally_signed === 1
-        ? 'Contains a self-signed Ed25519 software integrity seal (not a legally recognised DSC / e-Sign from a licensed CA).'
+        ? 'This is a computer-generated invoice with a self-signed Ed25519 integrity seal.'
         : 'This is a computer-generated invoice.',
       left,
       discY,

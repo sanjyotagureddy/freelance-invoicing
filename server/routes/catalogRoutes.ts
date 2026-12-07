@@ -1,6 +1,6 @@
 import type express from 'express';
 import { z } from 'zod';
-import { findStateByCode } from '../../shared/indianStates.js';
+import { findStateByCode, validateGstinAndPan } from '../../shared/indianStates.js';
 import { logAudit, withTransaction } from '../db/database.js';
 import type { DbContext } from '../services/backupService.js';
 import {
@@ -9,7 +9,7 @@ import {
   getAccountLast4,
   maskAccountNumber,
 } from '../utils/crypto.js';
-import { parsePartialSchema, sendRouteError } from '../utils/errors.js';
+import { badRequest, parsePartialSchema, sendRouteError } from '../utils/errors.js';
 import { getBusinessOr404, parseId, toPublicBankAccount } from './routeHelpers.js';
 
 export function registerCatalogRoutes(router: express.Router, ctx: DbContext): void {
@@ -353,6 +353,14 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
 
       const stateCode = data.state_code.padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || 'Unknown';
+      const taxIdCheck = validateGstinAndPan({
+        pan: data.pan,
+        gstin: data.gstin,
+        stateCode,
+      });
+      if (taxIdCheck.error) {
+        throw badRequest(taxIdCheck.error.message, 'VALIDATION_ERROR', [taxIdCheck.error]);
+      }
       const info = db
         .prepare(
           `INSERT INTO clients (
@@ -418,6 +426,16 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
 
       const stateCode = (data.state_code || existing.state_code).padStart(2, '0');
       const stateName = findStateByCode(stateCode)?.name || existing.state_name;
+      const nextPan = data.pan !== undefined ? data.pan : existing.pan;
+      const nextGstin = data.gstin !== undefined ? data.gstin : existing.gstin;
+      const taxIdCheck = validateGstinAndPan({
+        pan: nextPan,
+        gstin: nextGstin,
+        stateCode,
+      });
+      if (taxIdCheck.error) {
+        throw badRequest(taxIdCheck.error.message, 'VALIDATION_ERROR', [taxIdCheck.error]);
+      }
 
       db.prepare(
         `UPDATE clients SET name = ?, email = ?, phone = ?, billing_address = ?, state_code = ?,
@@ -647,6 +665,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
     show_rounding_adjustment: z.boolean().default(true),
     show_amount_in_words: z.boolean().default(true),
     show_signature: z.boolean().default(true),
+    show_stamp: z.boolean().default(true),
     show_qr_code: z.boolean().default(true),
     footer_notes: z.string().nullable().optional(),
     is_default: z.boolean().optional(),
@@ -669,9 +688,9 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
             `INSERT INTO invoice_templates (
               business_id, name, layout_style, show_tax_section, show_bank_section, show_upi,
               show_tds_section, show_sac_code, show_place_of_supply,
-              show_rounding_adjustment, show_amount_in_words, show_signature, show_qr_code,
+              show_rounding_adjustment, show_amount_in_words, show_signature, show_stamp, show_qr_code,
               footer_notes, is_default
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             businessId,
@@ -686,6 +705,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
             data.show_rounding_adjustment ? 1 : 0,
             data.show_amount_in_words ? 1 : 0,
             data.show_signature ? 1 : 0,
+            data.show_stamp ? 1 : 0,
             data.show_qr_code ? 1 : 0,
             data.footer_notes ?? null,
             data.is_default ? 1 : 0
@@ -719,7 +739,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         db.prepare(
           `UPDATE invoice_templates SET name = ?, layout_style = ?, show_tax_section = ?, show_bank_section = ?,
            show_upi = ?, show_tds_section = ?, show_sac_code = ?, show_place_of_supply = ?,
-           show_rounding_adjustment = ?, show_amount_in_words = ?, show_signature = ?,
+           show_rounding_adjustment = ?, show_amount_in_words = ?, show_signature = ?, show_stamp = ?,
            show_qr_code = ?, footer_notes = ?, is_default = ?, updated_at = datetime('now')
            WHERE id = ? AND business_id = ?`
         ).run(
@@ -762,6 +782,7 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
               ? 1
               : 0
             : existing.show_signature,
+          data.show_stamp !== undefined ? (data.show_stamp ? 1 : 0) : (existing.show_stamp ?? 1),
           data.show_qr_code !== undefined ? (data.show_qr_code ? 1 : 0) : existing.show_qr_code,
           data.footer_notes !== undefined ? data.footer_notes : existing.footer_notes,
           data.is_default !== undefined ? (data.is_default ? 1 : 0) : existing.is_default,

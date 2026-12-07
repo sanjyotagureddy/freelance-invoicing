@@ -10,6 +10,7 @@ import type {
   InvoiceTdsDetailRow,
   PaymentRow,
 } from '../db/rowTypes.js';
+import type { InvoiceDocumentType } from '../../shared/types.js';
 import type { calculateInvoiceFinancials } from '../engine/calculator.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 
@@ -169,7 +170,32 @@ export function getInvoiceDetailRecords(db: DatabaseSync, businessId: number, in
         .get(invoice.bank_account_id, businessId) as BankAccountRow | undefined)
     : undefined;
 
-  return { invoice, items, taxDetails, tdsDetails, payments, bankRow };
+  const originalInvoice = invoice.original_invoice_id
+    ? (db
+        .prepare(
+          'SELECT id, invoice_number, invoice_date, document_type, status, gross_invoice_amount_paise FROM invoices WHERE id = ? AND business_id = ?'
+        )
+        .get(invoice.original_invoice_id, businessId) as Record<string, unknown> | undefined)
+    : undefined;
+  const linkedNotes = db
+    .prepare(
+      `SELECT id, invoice_number, invoice_date, document_type, status, gross_invoice_amount_paise, net_payable_paise
+       FROM invoices
+       WHERE business_id = ? AND original_invoice_id = ? AND status != 'CANCELLED'
+       ORDER BY id ASC`
+    )
+    .all(businessId, invoiceId) as Array<Record<string, unknown>>;
+
+  return {
+    invoice,
+    items,
+    taxDetails,
+    tdsDetails,
+    payments,
+    bankRow,
+    originalInvoice: originalInvoice ?? null,
+    linkedNotes,
+  };
 }
 
 export function resolveInvoiceParties(
@@ -269,7 +295,8 @@ export function allocateInvoiceNumber(
   businessId: number,
   financialYear: string,
   isDraft: boolean,
-  manualNumber?: string | null
+  manualNumber?: string | null,
+  documentType: InvoiceDocumentType = 'INVOICE'
 ): string {
   const existsStmt = db.prepare(
     'SELECT 1 FROM invoices WHERE business_id = ? AND invoice_number = ?'
@@ -284,12 +311,30 @@ export function allocateInvoiceNumber(
   }
 
   if (isDraft) {
+    const draftPrefix =
+      documentType === 'CREDIT_NOTE'
+        ? 'DRAFT-CN'
+        : documentType === 'DEBIT_NOTE'
+          ? 'DRAFT-DN'
+          : 'DRAFT';
     let draftSeq = 1;
-    let candidate = `DRAFT-${financialYear}-${String(draftSeq).padStart(4, '0')}`;
+    let candidate = `${draftPrefix}-${financialYear}-${String(draftSeq).padStart(4, '0')}`;
     while (existsStmt.get(businessId, candidate)) {
       draftSeq += 1;
-      candidate = `DRAFT-${financialYear}-${String(draftSeq).padStart(4, '0')}`;
+      candidate = `${draftPrefix}-${financialYear}-${String(draftSeq).padStart(4, '0')}`;
     }
+    return candidate;
+  }
+
+  if (documentType === 'CREDIT_NOTE' || documentType === 'DEBIT_NOTE') {
+    const notePrefix = documentType === 'CREDIT_NOTE' ? 'CN' : 'DN';
+    let noteSeq = 1;
+    let candidate = `${notePrefix}-${financialYear}-${String(noteSeq).padStart(4, '0')}`;
+    while (existsStmt.get(businessId, candidate)) {
+      noteSeq += 1;
+      candidate = `${notePrefix}-${financialYear}-${String(noteSeq).padStart(4, '0')}`;
+    }
+    validateGstRule46InvoiceNumber(candidate, 'invoiceNumber');
     return candidate;
   }
 
@@ -381,10 +426,10 @@ export function syncInvoiceDerivedRecords(
       business_id, invoice_id, gst_enabled, gstin, registration_type,
       business_state_code, business_state_name, place_of_supply_state_code,
       place_of_supply_state_name, supply_type, auto_determined_supply_type,
-      is_supply_type_overridden, override_reason, authorized_by, pricing_mode,
+      is_supply_type_overridden, reverse_charge, override_reason, authorized_by, pricing_mode,
       taxable_amount_paise, cgst_paise, sgst_paise, igst_paise, total_gst_paise,
       rounding_adjustment_paise, gross_invoice_amount_paise, tax_breakdown_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     businessId,
     invoiceId,
@@ -398,6 +443,7 @@ export function syncInvoiceDerivedRecords(
     calc.supplyType,
     calc.autoDeterminedSupplyType,
     calc.isSupplyTypeOverridden ? 1 : 0,
+    calc.reverseCharge ? 1 : 0,
     calc.supplyTypeOverrideReason,
     calc.supplyTypeAuthorizedBy,
     calc.pricingMode,

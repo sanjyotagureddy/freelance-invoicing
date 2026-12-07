@@ -7,6 +7,7 @@ import type {
   Client,
   DiscountType,
   GstRate,
+  InvoiceDocumentType,
   InvoiceTemplate,
   PricingMode,
   RoundingMode,
@@ -28,6 +29,7 @@ import {
   createInitialBuilderState,
   defaultLineDraft,
   invoiceBuilderReducer,
+  isConsultationServiceName,
   parseSavedSubItems,
   type InvoiceBuilderState,
   type LineDraft,
@@ -109,10 +111,13 @@ export const InvoicesTab: React.FC<Props> = ({
     if (!defaultConsultant) return;
     setLines((prev) => {
       if (prev.length === 1 && !prev[0].serviceId && prev[0].description === 'Consultant Charges') {
+        const isConsult = isConsultationServiceName(defaultConsultant.name);
         return [
           {
             ...prev[0],
             serviceId: String(defaultConsultant.id),
+            billingUnit: isConsult ? 'DAYS' : 'QTY',
+            qty: isConsult ? '30' : '1',
             description: defaultConsultant.name,
             sacCode: defaultConsultant.sac_code || prev[0].sacCode,
             unitPrice: paiseToInput(defaultConsultant.default_unit_price_paise),
@@ -344,14 +349,22 @@ export const InvoicesTab: React.FC<Props> = ({
           it.item_kind === 'EXPENSE' || subItems.length > 0 || Boolean(it.item_date)
             ? 'EXPENSE'
             : 'SERVICE';
+        const qtyNum = Number((it.quantity_milli / 1000).toFixed(3));
+        const billingUnit: 'QTY' | 'DAYS' =
+          itemKind === 'SERVICE' &&
+          isConsultationServiceName(it.description || '') &&
+          it.quantity_milli !== 1000
+            ? 'DAYS'
+            : 'QTY';
         return {
           serviceId: it.service_id ? String(it.service_id) : '',
           itemKind,
+          billingUnit,
           description: it.description || '',
           itemDate: it.item_date || '',
           subItems,
           sacCode: it.sac_code || '',
-          qty: String(Number((it.quantity_milli / 1000).toFixed(3))),
+          qty: String(qtyNum),
           unitPrice: paiseToInput(it.unit_price_paise),
           discount: paiseToInput(it.discount_paise || 0),
           gstRateId: it.gst_rate_id ? String(it.gst_rate_id) : '',
@@ -374,6 +387,10 @@ export const InvoicesTab: React.FC<Props> = ({
             digitally_signed: Number(inv.digitally_signed || 0),
           },
           revisionReason: '',
+          documentType: (inv.document_type as InvoiceDocumentType) || 'INVOICE',
+          originalInvoiceId: inv.original_invoice_id ? String(inv.original_invoice_id) : '',
+          reverseCharge: inv.reverse_charge === 1,
+          isPureAgentReimbursement: inv.is_pure_agent_reimbursement === 1,
           invoiceNumber: inv.status === 'DRAFT' ? '' : inv.invoice_number || '',
           clientId: String(inv.client_id),
           templateId: inv.template_id ? String(inv.template_id) : '',
@@ -480,15 +497,31 @@ export const InvoicesTab: React.FC<Props> = ({
         );
         setShowBuilder(false);
         setPreview(null);
-        dispatch({ type: 'PATCH', patch: { notes: '', digitallySign: false } });
+        dispatch({
+          type: 'PATCH',
+          patch: {
+            documentType: 'INVOICE',
+            originalInvoiceId: '',
+            reverseCharge: false,
+            isPureAgentReimbursement: false,
+            notes: '',
+            digitallySign: false,
+          },
+        });
         const warnNote =
           res.warnings && res.warnings.length > 0 ? ` Notice: ${res.warnings.join(' ')}` : '';
+        const docLabel =
+          res.invoice.document_type === 'CREDIT_NOTE'
+            ? 'credit note'
+            : res.invoice.document_type === 'DEBIT_NOTE'
+              ? 'debit note'
+              : 'invoice';
         setMsg({
           type: 'success',
           text:
             targetStatus === 'DRAFT'
               ? `Saved as draft (${res.invoice.invoice_number}). Issue it later with zero revision.`
-              : `Issued invoice ${res.invoice.invoice_number} and updated GST/TDS ledgers.${warnNote}`,
+              : `Issued ${docLabel} ${res.invoice.invoice_number} and updated GST/TDS ledgers.${warnNote}`,
         });
       }
       await loadInvoices();
@@ -614,6 +647,93 @@ export const InvoicesTab: React.FC<Props> = ({
                   )}
                 </CardHeader>
                 <CardContent className="pt-0 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div
+                      className={
+                        builder.documentType === 'INVOICE' ? 'md:col-span-4' : 'md:col-span-4'
+                      }
+                    >
+                      <Label htmlFor="inv-doc-type" className="text-xs mb-1">
+                        Document Type
+                      </Label>
+                      <Select
+                        id="inv-doc-type"
+                        className="h-8 py-1 text-xs"
+                        value={builder.documentType}
+                        disabled={Boolean(
+                          builder.editingInvoice && builder.editingInvoice.status !== 'DRAFT'
+                        )}
+                        onChange={(e) => {
+                          const nextType = e.target.value as InvoiceDocumentType;
+                          dispatch({
+                            type: 'PATCH',
+                            patch: {
+                              documentType: nextType,
+                              ...(nextType === 'INVOICE' ? { originalInvoiceId: '' } : {}),
+                            },
+                          });
+                        }}
+                      >
+                        <option value="INVOICE">Invoice / Bill (Regular)</option>
+                        <option value="CREDIT_NOTE">Credit Note (CGST Sec 34)</option>
+                        <option value="DEBIT_NOTE">Debit Note (CGST Sec 34)</option>
+                      </Select>
+                    </div>
+                    {builder.documentType !== 'INVOICE' && (
+                      <div className="md:col-span-8">
+                        <Label htmlFor="inv-orig-invoice" className="text-xs mb-1">
+                          Original Issued Invoice
+                        </Label>
+                        <Select
+                          id="inv-orig-invoice"
+                          aria-invalid={Boolean(fieldErrors.originalInvoiceId)}
+                          className="h-8 py-1 text-xs"
+                          value={builder.originalInvoiceId}
+                          disabled={Boolean(
+                            builder.editingInvoice && builder.editingInvoice.status !== 'DRAFT'
+                          )}
+                          onChange={(e) => {
+                            const origId = e.target.value;
+                            const orig = invoices.find((i) => String(i.id) === origId);
+                            dispatch({
+                              type: 'PATCH',
+                              patch: {
+                                originalInvoiceId: origId,
+                                ...(orig?.client_id ? { clientId: String(orig.client_id) } : {}),
+                                ...(orig?.place_of_supply_state_code
+                                  ? { posStateCode: orig.place_of_supply_state_code }
+                                  : {}),
+                              },
+                            });
+                            if (fieldErrors.originalInvoiceId) {
+                              setFieldErrors((p) => ({ ...p, originalInvoiceId: '' }));
+                            }
+                          }}
+                          required
+                        >
+                          <option value="">-- Select Original Invoice --</option>
+                          {invoices
+                            .filter(
+                              (i) =>
+                                (i.document_type ?? 'INVOICE') === 'INVOICE' &&
+                                i.status !== 'DRAFT' &&
+                                i.status !== 'CANCELLED'
+                            )
+                            .map((i) => (
+                              <option key={i.id} value={i.id}>
+                                {i.invoice_number} — {i.client_name} ({i.invoice_date})
+                              </option>
+                            ))}
+                        </Select>
+                        {fieldErrors.originalInvoiceId && (
+                          <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
+                            {fieldErrors.originalInvoiceId}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                     <div className="md:col-span-7">
                       <Label htmlFor="inv-client" className="text-xs mb-1">
@@ -1038,6 +1158,30 @@ export const InvoicesTab: React.FC<Props> = ({
                         disabled={!builder.supplyOverride}
                       />
                     </div>
+                  </div>
+                  <div className="pt-2 border-t border-[var(--border-default)] space-y-2">
+                    <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                      <input
+                        id="inv-reverse-charge"
+                        type="checkbox"
+                        className="h-3.5 w-3.5 rounded border-[var(--border-default)] accent-[var(--accent-primary)]"
+                        checked={builder.reverseCharge}
+                        onChange={(e) => setField('reverseCharge', e.target.checked)}
+                      />
+                      <span>Reverse Charge Applicable (CGST Rule 46(p))</span>
+                    </label>
+                    {builder.lines.some((l) => l.itemKind === 'EXPENSE') && (
+                      <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                        <input
+                          id="inv-pure-agent"
+                          type="checkbox"
+                          className="h-3.5 w-3.5 rounded border-[var(--border-default)] accent-[var(--accent-primary)]"
+                          checked={builder.isPureAgentReimbursement}
+                          onChange={(e) => setField('isPureAgentReimbursement', e.target.checked)}
+                        />
+                        <span>Pure Agent Reimbursement (CGST Rule 33)</span>
+                      </label>
+                    )}
                   </div>
                 </Card>
 

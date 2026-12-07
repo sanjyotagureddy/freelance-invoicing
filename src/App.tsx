@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Buildings, FolderOpen, Moon, PlusCircle, ShieldCheck, Sun } from '@phosphor-icons/react';
+import { Buildings, FolderOpen, PlusCircle, ShieldCheck } from '@phosphor-icons/react';
 import type { LegalDocId } from '../shared/legal';
 import {
   APP_NAME,
@@ -27,11 +27,11 @@ import { PdfPreviewModal, type PdfPreviewItem } from './components/PdfPreviewMod
 import { ReportsTab } from './components/ReportsTab';
 import { SetupTab } from './components/SetupTab';
 import { TdsTab } from './components/TdsTab';
+import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { Alert } from './components/ui/alert';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card';
-import { useTheme } from './lib/theme';
 import { ToastProvider, useToast } from './lib/toast';
 import { useAppUpdater } from './lib/useAppUpdater';
 import { useWorkspace } from './lib/useWorkspace';
@@ -44,7 +44,6 @@ import { SettingsPage } from './pages/SettingsPage';
 
 function AppShell() {
   const { notify } = useToast();
-  const { theme, toggleTheme } = useTheme();
   const [user, setUser] = useState<UserDTO | null>(null);
   const [booting, setBooting] = useState(true);
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -337,6 +336,16 @@ function AppShell() {
           setNeedsSetup(false);
           void handleLogin(u);
         }}
+        onRestored={(warning) => {
+          setNeedsSetup(false);
+          notify({
+            type: warning ? 'info' : 'success',
+            title: 'Backup Restored',
+            description:
+              warning ||
+              'Your workspace is restored. Sign in with your existing administrator password.',
+          });
+        }}
       />
     );
   }
@@ -430,30 +439,7 @@ function AppShell() {
               </Button>
             )}
 
-            <Button
-              size="icon"
-              variant="outline"
-              onClick={() => {
-                const nextLabel = theme === 'dark' ? 'Light Mode' : 'Dark Mode';
-                toggleTheme();
-                notify({
-                  type: 'info',
-                  title: `Switched to ${nextLabel}`,
-                  action: {
-                    label: 'Undo',
-                    onClick: () => toggleTheme(),
-                  },
-                });
-              }}
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            >
-              {theme === 'dark' ? (
-                <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              ) : (
-                <Moon className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-              )}
-            </Button>
+            <ThemeSwitcher />
           </div>
         </header>
 

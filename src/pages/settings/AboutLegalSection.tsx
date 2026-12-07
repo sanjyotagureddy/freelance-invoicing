@@ -155,14 +155,6 @@ export const AboutLegalSection: React.FC<{
                               ? 'Checking Releases...'
                               : 'Update Notice'}
                   </Badge>
-                  <a
-                    href={nativeState.releaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2"
-                  >
-                    Releases Page
-                  </a>
                 </div>
 
                 {nativeState.phase === 'downloading' && (

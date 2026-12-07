@@ -32,6 +32,8 @@ jobs:
       WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
       WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
       REQUIRE_SIGNED_RELEASE: ${{ inputs.require_signed && '1' || vars.REQUIRE_SIGNED_RELEASE || '0' }}
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
 
     steps:
       - name: Checkout repository
@@ -61,13 +63,48 @@ jobs:
       - name: Package Windows NSIS & Portable installers + SHA256SUMS
         run: node scripts/build-release.mjs
 
-      - name: Verify Authenticode signatures on Windows binaries
+      - name: Upload unsigned Windows installers for SignPath (when SignPath is configured)
+        id: upload-unsigned
+        if: env.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-windows-installers
+          path: |
+            release/Lekhyra-Setup-*.exe
+            release/Lekhyra-Portable-*.exe
+
+      - name: Sign Windows installers via SignPath Foundation
+        if: env.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'lekhyra' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'windows-installer' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-release
+
+      - name: Refresh latest.yml, .blockmap & SHA256SUMS after SignPath signing
+        if: env.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_API_TOKEN != ''
         shell: pwsh
         run: |
+          Copy-Item -Path "signed-release/*.exe" -Destination "release/" -Force
+          node scripts/refresh-signed-manifest.mjs
+
+      - name: Verify Authenticode signatures and differential update manifests
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "release/latest.yml")) { throw "Missing release/latest.yml" }
+          if (-not (Get-ChildItem -Path release -Filter "Lekhyra-Setup-*.exe.blockmap")) { throw "Missing NSIS .blockmap differential file" }
           $exes = Get-ChildItem -Path release -Filter *.exe
           foreach ($exe in $exes) {
             $sig = Get-AuthenticodeSignature -FilePath $exe.FullName
             Write-Host "$($exe.Name): Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+            if ($env:REQUIRE_SIGNED_RELEASE -eq '1' -and ($sig.Status -eq 'NotSigned' -or -not $sig.SignerCertificate)) {
+              throw "Expected signed binary for $($exe.Name), but Status=$($sig.Status)"
+            }
           }
 
       - name: Upload GitHub Release assets (including latest.yml & blockmap for self-updates)

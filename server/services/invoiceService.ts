@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type {
   DiscountType,
+  InvoiceDocumentType,
   PricingMode,
   RoundingMode,
   SupplyType,
@@ -37,6 +38,11 @@ export interface InvoiceRequestInput {
   durationMonths?: number | null;
   billingPeriodLabel?: string | null;
   status: 'DRAFT' | 'ISSUED';
+  documentType?: InvoiceDocumentType;
+  originalInvoiceId?: number | null;
+  reverseCharge?: boolean;
+  isPureAgentReimbursement?: boolean;
+  lutArn?: string | null;
   placeOfSupplyStateCode?: string | null;
   supplyTypeOverride?: SupplyType | null;
   supplyTypeOverrideReason?: string | null;
@@ -88,6 +94,8 @@ function buildCalcInput(businessId: number, data: InvoiceRequestInput) {
     discountValue: data.discountValue,
     items: data.items,
     tds: data.tds,
+    reverseCharge: data.reverseCharge,
+    lutArn: data.lutArn,
   };
 }
 
@@ -117,6 +125,8 @@ export function getInvoiceDetail(db: DatabaseSync, businessId: number, invoiceId
     tdsDetails: records.tdsDetails,
     payments: records.payments,
     revisions: getInvoiceRevisions(db, businessId, invoiceId),
+    originalInvoice: records.originalInvoice,
+    linkedNotes: records.linkedNotes,
     bankAccount: records.bankRow ? toPublicBankAccount(records.bankRow) : null,
     signatureVerification: verifyInvoiceSignature(db, businessId, invoiceId),
   };
@@ -130,9 +140,30 @@ export function createInvoice(
 ) {
   assertBusinessExists(db, businessId);
   const { client, bankAccountId, templateId } = resolveInvoiceParties(db, businessId, data);
+  const documentType: InvoiceDocumentType = data.documentType || 'INVOICE';
+  let originalInvoiceId: number | null = null;
+  if (documentType === 'CREDIT_NOTE' || documentType === 'DEBIT_NOTE') {
+    if (!data.originalInvoiceId) {
+      throw badRequest(
+        `An original issued invoice must be selected when creating a ${documentType === 'CREDIT_NOTE' ? 'Credit Note' : 'Debit Note'}.`
+      );
+    }
+    const orig = findInvoiceById(db, businessId, data.originalInvoiceId);
+    if (!orig || orig.document_type !== 'INVOICE') {
+      throw notFound('Original tax invoice not found');
+    }
+    if (orig.status === 'DRAFT' || orig.status === 'CANCELLED') {
+      throw badRequest('Credit/Debit Notes can only reference an issued invoice.');
+    }
+    if (orig.client_id !== data.clientId) {
+      throw badRequest('Credit/Debit Note client must match the original invoice client.');
+    }
+    originalInvoiceId = orig.id;
+  }
+
   const calc = calculateInvoiceFinancials(db, buildCalcInput(businessId, data));
   const warnings: string[] = [];
-  if (data.status !== 'DRAFT') {
+  if (data.status !== 'DRAFT' && documentType === 'INVOICE') {
     const latestIssuedDate = getLatestIssuedInvoiceDate(db, businessId);
     if (latestIssuedDate && data.invoiceDate < latestIssuedDate) {
       warnings.push(
@@ -147,7 +178,8 @@ export function createInvoice(
       businessId,
       calc.financialYear,
       data.status === 'DRAFT',
-      data.invoiceNumber
+      data.invoiceNumber,
+      documentType
     );
 
     const invInfo = db
@@ -156,12 +188,14 @@ export function createInvoice(
           business_id, client_id, template_id, bank_account_id, invoice_number,
           invoice_date, due_date, billing_period_from, billing_period_to,
           duration_months, billing_period_label, financial_year, place_of_supply_state_code,
-          place_of_supply_state_name, status, currency, pricing_mode, discount_type,
+          place_of_supply_state_name, status, document_type, original_invoice_id,
+          reverse_charge, is_pure_agent_reimbursement, lut_arn,
+          currency, pricing_mode, discount_type,
           discount_value, service_value_paise, discount_paise, taxable_value_paise,
           gst_amount_paise, rounding_mode, rounding_adjustment_paise,
           gross_invoice_amount_paise, tds_deduction_paise, net_payable_paise,
           actual_cash_received_paise, tds_credit_receivable_paise, remaining_balance_paise, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
       )
       .run(
         businessId,
@@ -179,6 +213,11 @@ export function createInvoice(
         calc.placeOfSupplyStateCode,
         calc.placeOfSupplyStateName,
         data.status,
+        documentType,
+        originalInvoiceId,
+        calc.reverseCharge ? 1 : 0,
+        data.isPureAgentReimbursement ? 1 : 0,
+        calc.lutArn,
         calc.pricingMode,
         data.discountType,
         data.discountValue,
@@ -192,7 +231,7 @@ export function createInvoice(
         calc.tdsDeductionPaise,
         calc.netPayablePaise,
         calc.tdsCreditReceivablePaise,
-        calc.remainingBalancePaise,
+        documentType === 'CREDIT_NOTE' ? 0 : calc.remainingBalancePaise,
         data.notes ?? null
       );
     const invoiceId = Number(invInfo.lastInsertRowid);
@@ -303,9 +342,17 @@ export function updateOrReviseInvoice(
 
     if (existing.status === 'DRAFT') {
       const promoteToIssued = data.status === 'ISSUED';
+      const docType: InvoiceDocumentType = existing.document_type || 'INVOICE';
       const nextInvoiceNumber =
-        promoteToIssued && String(existing.invoice_number).startsWith('DRAFT-')
-          ? allocateInvoiceNumber(db, businessId, calc.financialYear, false, data.invoiceNumber)
+        promoteToIssued && String(existing.invoice_number).startsWith('DRAFT')
+          ? allocateInvoiceNumber(
+              db,
+              businessId,
+              calc.financialYear,
+              false,
+              data.invoiceNumber,
+              docType
+            )
           : String(existing.invoice_number);
 
       db.prepare(
@@ -313,7 +360,8 @@ export function updateOrReviseInvoice(
           client_id = ?, template_id = ?, bank_account_id = ?, invoice_number = ?, invoice_date = ?, due_date = ?,
           billing_period_from = ?, billing_period_to = ?, duration_months = ?, billing_period_label = ?,
           financial_year = ?, place_of_supply_state_code = ?, place_of_supply_state_name = ?,
-          status = ?, pricing_mode = ?, discount_type = ?, discount_value = ?,
+          status = ?, reverse_charge = ?, is_pure_agent_reimbursement = ?, lut_arn = ?,
+          pricing_mode = ?, discount_type = ?, discount_value = ?,
           service_value_paise = ?, discount_paise = ?, taxable_value_paise = ?, gst_amount_paise = ?,
           rounding_mode = ?, rounding_adjustment_paise = ?, gross_invoice_amount_paise = ?,
           tds_deduction_paise = ?, net_payable_paise = ?, actual_cash_received_paise = 0,
@@ -335,6 +383,9 @@ export function updateOrReviseInvoice(
         calc.placeOfSupplyStateCode,
         calc.placeOfSupplyStateName,
         data.status,
+        calc.reverseCharge ? 1 : 0,
+        data.isPureAgentReimbursement ? 1 : 0,
+        calc.lutArn,
         calc.pricingMode,
         data.discountType,
         data.discountValue,
@@ -348,7 +399,7 @@ export function updateOrReviseInvoice(
         calc.tdsDeductionPaise,
         calc.netPayablePaise,
         calc.tdsCreditReceivablePaise,
-        calc.netPayablePaise,
+        docType === 'CREDIT_NOTE' ? 0 : calc.netPayablePaise,
         data.notes ?? null,
         invoiceId,
         businessId
@@ -421,7 +472,8 @@ export function updateOrReviseInvoice(
         client_id = ?, template_id = ?, bank_account_id = ?, invoice_date = ?, due_date = ?,
         billing_period_from = ?, billing_period_to = ?, duration_months = ?, billing_period_label = ?,
         financial_year = ?, place_of_supply_state_code = ?, place_of_supply_state_name = ?,
-        status = ?, pricing_mode = ?, discount_type = ?, discount_value = ?,
+        status = ?, reverse_charge = ?, is_pure_agent_reimbursement = ?, lut_arn = ?,
+        pricing_mode = ?, discount_type = ?, discount_value = ?,
         service_value_paise = ?, discount_paise = ?, taxable_value_paise = ?, gst_amount_paise = ?,
         rounding_mode = ?, rounding_adjustment_paise = ?, gross_invoice_amount_paise = ?,
         tds_deduction_paise = ?, net_payable_paise = ?, actual_cash_received_paise = ?,
@@ -445,6 +497,9 @@ export function updateOrReviseInvoice(
       calc.placeOfSupplyStateCode,
       calc.placeOfSupplyStateName,
       nextStatus,
+      calc.reverseCharge ? 1 : 0,
+      data.isPureAgentReimbursement ? 1 : 0,
+      calc.lutArn,
       calc.pricingMode,
       data.discountType,
       data.discountValue,
@@ -459,7 +514,7 @@ export function updateOrReviseInvoice(
       calc.netPayablePaise,
       actualCash,
       calc.tdsCreditReceivablePaise,
-      remaining,
+      existing.document_type === 'CREDIT_NOTE' ? 0 : remaining,
       data.notes ?? null,
       nextRev,
       revisionReason,

@@ -17,3 +17,10 @@ Lekhyra is designed for single-workstation / small-office local operation:
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability in Lekhyra, please open an issue or private report via the maintainer's GitHub repository (`https://github.com/sanjyotagureddy`).
+
+## Code Signing Policy
+
+- Official Windows release installers (`Lekhyra-Setup-<version>.exe`, `Lekhyra-Portable-<version>.exe`) are built strictly from tagged commits in the public GitHub repository (`sanjyotagureddy/freelance-invoicing`) via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+- **Author & Build Approver:** Sanjyot Agureddy (`@sanjyotagureddy`), repository maintainer.
+- **Privacy Guarantee:** This program will not transfer any user, tax, financial, or telemetry information to other networked systems unless explicitly requested by the user (see [PRIVACY.md](./PRIVACY.md)).
+- Free open-source code signing support target: SignPath.io / SignPath Foundation (when `SIGNPATH_ORGANIZATION_ID` & `SIGNPATH_API_TOKEN` are enabled in CI), or Authenticode `.pfx` / Azure Trusted Signing.

@@ -11,6 +11,11 @@ import {
 import { apiRequest, downloadAuthenticatedFile, openAuthenticatedPdf } from '../api';
 import { SealVerifierDialog } from './SealVerifierDialog';
 import { paiseToIndianWords } from '../../shared/amountInWords';
+import {
+  formatSubItemBreakdown,
+  parseSubItemsJson,
+  type InvoiceSubItem,
+} from '../../shared/subItems';
 import type { InvoiceTemplate } from '../../shared/types';
 import { useToast } from '../lib/toast';
 import { formatBps, formatInr } from '../utils/format';
@@ -203,7 +208,17 @@ export const InvoiceDetailModal: React.FC<Props> = ({
       >
         <DialogHeader
           titleId="invoice-detail-title"
-          title={detail?.invoice ? `Invoice ${detail.invoice.invoice_number}` : 'Invoice Details'}
+          title={
+            detail?.invoice
+              ? `${
+                  detail.invoice.document_type === 'CREDIT_NOTE'
+                    ? 'Credit Note'
+                    : detail.invoice.document_type === 'DEBIT_NOTE'
+                      ? 'Debit Note'
+                      : 'Invoice'
+                } ${detail.invoice.invoice_number}`
+              : 'Invoice Details'
+          }
           subtitle={
             detail?.invoice
               ? `Date: ${detail.invoice.invoice_date} • FY: ${detail.invoice.financial_year}${
@@ -216,6 +231,12 @@ export const InvoiceDetailModal: React.FC<Props> = ({
           badge={
             detail?.invoice ? (
               <div className="flex items-center gap-1.5">
+                {detail.invoice.document_type === 'CREDIT_NOTE' && (
+                  <Badge variant="amber">Credit Note</Badge>
+                )}
+                {detail.invoice.document_type === 'DEBIT_NOTE' && (
+                  <Badge variant="info">Debit Note</Badge>
+                )}
                 {Number(detail.invoice.revision_number || 0) > 0 && (
                   <Badge variant="amber">Rev {detail.invoice.revision_number}</Badge>
                 )}
@@ -236,64 +257,121 @@ export const InvoiceDetailModal: React.FC<Props> = ({
           ) : (
             <div className="space-y-5">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                <div className="rounded-xl border border-[var(--border-default)] p-4 bg-[var(--bg-surface-muted)]/60">
-                  <div className="font-semibold text-[var(--text-muted)] uppercase text-xs tracking-wider">
-                    Bill To
+                <div className="rounded-xl border border-[var(--border-default)] p-4 bg-[var(--bg-surface-muted)]/40 flex flex-col justify-between">
+                  <div>
+                    <div className="font-semibold text-[var(--text-muted)] uppercase text-[11px] tracking-wider">
+                      Bill To
+                    </div>
+                    <div className="text-sm font-bold text-[var(--text-primary)] mt-1.5">
+                      {detail.invoice.client_name}
+                    </div>
+                    <div className="text-[var(--text-secondary)] mt-1 leading-relaxed">
+                      {detail.invoice.client_address}
+                    </div>
                   </div>
-                  <div className="text-sm font-bold text-[var(--text-primary)] mt-1">
-                    {detail.invoice.client_name}
-                  </div>
-                  <div className="text-[var(--text-secondary)] mt-0.5">
-                    {detail.invoice.client_address}
-                  </div>
-                  <div className="text-[var(--text-secondary)] mt-1.5 font-mono text-xs">
-                    GSTIN: {detail.invoice.client_gstin || 'Unregistered'} &bull; PAN:{' '}
-                    {detail.invoice.client_pan || '-'}
+                  <div className="text-[var(--text-secondary)] mt-3 pt-2.5 border-t border-[var(--border-default)] font-mono text-[11px] flex flex-wrap gap-x-3 gap-y-1">
+                    <span>GSTIN: {detail.invoice.client_gstin || 'Unregistered'}</span>
+                    <span>PAN: {detail.invoice.client_pan || '-'}</span>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-[var(--border-default)] p-4 bg-[var(--bg-surface-muted)]/60">
-                  <div className="font-semibold text-[var(--text-muted)] uppercase text-xs tracking-wider">
+                <div className="rounded-xl border border-[var(--border-default)] p-4 bg-[var(--bg-surface-muted)]/40 space-y-2">
+                  <div className="font-semibold text-[var(--text-muted)] uppercase text-[11px] tracking-wider">
                     Supply &amp; Bank Details
                   </div>
-                  <div className="text-[var(--text-primary)] mt-1">
-                    Place of Supply: <strong>{detail.invoice.place_of_supply_state_name}</strong> (
-                    {detail.invoice.place_of_supply_state_code})
-                  </div>
-                  {(detail.invoice.billing_period_label ||
-                    detail.invoice.billing_period_from ||
-                    detail.invoice.duration_months) && (
-                    <div className="text-[var(--text-primary)] mt-1">
-                      Billing Period:{' '}
-                      <strong>
-                        {detail.invoice.billing_period_label ||
-                          [detail.invoice.billing_period_from, detail.invoice.billing_period_to]
-                            .filter(Boolean)
-                            .join(' to ')}
-                      </strong>
-                      {detail.invoice.duration_months
-                        ? ` (${detail.invoice.duration_months} mo)`
-                        : ''}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[var(--text-secondary)]">Place of Supply</span>
+                      <span className="font-semibold text-[var(--text-primary)] text-right">
+                        {detail.invoice.place_of_supply_state_name} (
+                        {detail.invoice.place_of_supply_state_code})
+                      </span>
                     </div>
-                  )}
-                  <div className="text-[var(--text-primary)] mt-1 flex items-center gap-1.5 flex-wrap">
-                    <span>
-                      Supply Type: <strong>{detail.taxDetails?.supply_type || '-'}</strong>
-                    </span>
-                    {detail.taxDetails?.is_supply_type_overridden === 1 && (
-                      <Badge variant="amber">Overridden</Badge>
+                    {(detail.invoice.billing_period_label ||
+                      detail.invoice.billing_period_from ||
+                      detail.invoice.duration_months) && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[var(--text-secondary)]">Billing Period</span>
+                        <span className="font-semibold text-[var(--text-primary)] text-right">
+                          {detail.invoice.billing_period_label ||
+                            [detail.invoice.billing_period_from, detail.invoice.billing_period_to]
+                              .filter(Boolean)
+                              .join(' to ')}
+                          {detail.invoice.duration_months
+                            ? ` (${detail.invoice.duration_months} mo)`
+                            : ''}
+                        </span>
+                      </div>
                     )}
-                  </div>
-                  <div className="text-[var(--text-secondary)] mt-1">
-                    Bank:{' '}
-                    {detail.bankAccount
-                      ? `${detail.bankAccount.bank_name} (${detail.bankAccount.masked_account_number})`
-                      : 'Not assigned'}
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[var(--text-secondary)]">Supply Type</span>
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                        <span>
+                          {String(detail.taxDetails?.supply_type || '-').replace(/_/g, ' ')}
+                        </span>
+                        {detail.taxDetails?.is_supply_type_overridden === 1 && (
+                          <Badge variant="amber">Overridden</Badge>
+                        )}
+                      </span>
+                    </div>
+                    {detail.taxDetails?.gst_enabled === 1 && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[var(--text-secondary)]">Reverse Charge</span>
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {detail.invoice.reverse_charge === 1 ||
+                          detail.taxDetails?.reverse_charge === 1
+                            ? 'Yes (RCM)'
+                            : 'No'}
+                        </span>
+                      </div>
+                    )}
+                    {detail.originalInvoice && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[var(--text-secondary)]">Original Invoice</span>
+                        <span className="font-semibold text-[var(--text-primary)] font-mono">
+                          {detail.originalInvoice.invoice_number} (
+                          {detail.originalInvoice.invoice_date})
+                        </span>
+                      </div>
+                    )}
+                    {Array.isArray(detail.linkedNotes) && detail.linkedNotes.length > 0 && (
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="text-[var(--text-secondary)]">Linked Notes</span>
+                        <span className="font-mono text-[11px] text-[var(--text-primary)] text-right">
+                          {detail.linkedNotes
+                            .map(
+                              (n: any) =>
+                                `${n.document_type === 'CREDIT_NOTE' ? 'CN' : 'DN'}: ${n.invoice_number}`
+                            )
+                            .join(', ')}
+                        </span>
+                      </div>
+                    )}
+                    {detail.invoice.is_pure_agent_reimbursement === 1 && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[var(--text-secondary)]">Reimbursement Mode</span>
+                        <Badge variant="neutral">Pure Agent (CGST Rule 33)</Badge>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[var(--text-secondary)]">Bank Account</span>
+                      <span className="text-[var(--text-primary)] text-right">
+                        {detail.bankAccount
+                          ? `${detail.bankAccount.bank_name} (${detail.bankAccount.masked_account_number})`
+                          : 'Not assigned'}
+                      </span>
+                    </div>
                   </div>
                   {templates.length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-[var(--border-default)] flex items-center justify-between gap-2">
-                      <span className="text-[var(--text-secondary)]">PDF Template</span>
+                    <div className="pt-2 border-t border-[var(--border-default)] flex items-center justify-between gap-3">
+                      <label
+                        htmlFor="detail-pdf-template"
+                        className="text-[var(--text-secondary)] shrink-0"
+                      >
+                        PDF Template
+                      </label>
                       <Select
+                        id="detail-pdf-template"
                         aria-label="Invoice PDF Template"
                         className="h-7 w-48 text-xs py-0.5"
                         disabled={updatingTemplate}
@@ -313,237 +391,327 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              <Table>
-                <TableHeader>
-                  <tr>
-                    <TableHead>Description</TableHead>
-                    <TableHead>SAC</TableHead>
-                    <TableHead className="text-right">Qty</TableHead>
-                    <TableHead className="text-right">Taxable</TableHead>
-                    <TableHead className="text-right">GST</TableHead>
-                    <TableHead className="text-right">Line Total</TableHead>
-                  </tr>
-                </TableHeader>
-                <TableBody>
-                  {detail.items.map((it: any) => {
-                    const rawLines = String(it.description || '')
-                      .split(/\r?\n/)
-                      .filter((l: string) => l.trim().length > 0);
-                    const headline = rawLines[0] || '';
-                    let parsedSubItems: Array<{
-                      label: string;
-                      date?: string | null;
-                      amountPaise?: number | null;
-                    }> = [];
-                    if (typeof it.sub_items_json === 'string' && it.sub_items_json.trim()) {
-                      try {
-                        const arr = JSON.parse(it.sub_items_json);
-                        if (Array.isArray(arr)) {
-                          parsedSubItems = arr.filter(
-                            (x: any) => typeof x?.label === 'string' && x.label.trim().length > 0
-                          );
-                        }
-                      } catch {
-                        // ignore malformed sub_items_json
-                      }
-                    }
-                    const textSubLines = rawLines
-                      .slice(1)
-                      .map((label) => ({ label, date: null, amountPaise: null }));
-                    const subEntries = [...textSubLines, ...parsedSubItems];
-                    return (
-                      <TableRow key={it.id}>
-                        <TableCell className="align-top">
-                          <div className="font-medium text-[var(--text-primary)]">
-                            {headline}
-                            {it.item_date && (
-                              <span className="ml-2 text-xs font-normal text-[var(--text-muted)] tabular-nums">
-                                ({it.item_date})
-                              </span>
-                            )}
-                          </div>
-                          {subEntries.length > 0 && (
-                            <ul className="mt-1 space-y-0.5 pl-3 border-l-2 border-[var(--border-default)] text-xs text-[var(--text-secondary)]">
-                              {subEntries.map((sub, idx) => (
-                                <li key={idx}>
-                                  <span>{sub.label}</span>
-                                  {sub.date && (
-                                    <span className="ml-1.5 text-xs text-[var(--text-muted)] tabular-nums">
-                                      ({sub.date})
-                                    </span>
-                                  )}
-                                  {typeof sub.amountPaise === 'number' && sub.amountPaise > 0 && (
-                                    <span className="ml-1.5 font-medium text-[var(--text-primary)] tabular-nums">
-                                      &mdash; {formatInr(sub.amountPaise)}
-                                    </span>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </TableCell>
-                        <TableCell className="align-top font-mono text-xs text-[var(--text-secondary)]">
-                          {it.sac_code || '-'}
-                        </TableCell>
-                        <TableCell className="align-top text-right tabular-nums">
-                          {(it.quantity_milli / 1000).toFixed(2)}
-                        </TableCell>
-                        <TableCell className="align-top text-right tabular-nums">
-                          {formatInr(it.taxable_value_paise)}
-                        </TableCell>
-                        <TableCell className="align-top text-right tabular-nums text-[var(--text-secondary)]">
-                          {formatInr(it.total_gst_paise)} ({formatBps(it.gst_rate_bps)})
-                        </TableCell>
-                        <TableCell className="align-top text-right tabular-nums font-semibold">
-                          {formatInr(it.line_total_paise)}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+              {(() => {
+                const isExpenseItem = (it: any) =>
+                  it.item_kind === 'EXPENSE' ||
+                  Boolean(it.item_date) ||
+                  (typeof it.sub_items_json === 'string' && it.sub_items_json.trim().length > 2);
+                const serviceRows = detail.items.filter((it: any) => !isExpenseItem(it));
+                const expenseRows = detail.items.filter((it: any) => isExpenseItem(it));
+                const sections =
+                  serviceRows.length > 0 && expenseRows.length > 0
+                    ? [
+                        { title: 'Services & Consultancy', rows: serviceRows },
+                        { title: 'Reimbursable Expenses', rows: expenseRows },
+                      ]
+                    : [{ title: null as string | null, rows: detail.items }];
 
-              <div className="summary-box">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <div>
-                    <div className="summary-row">
-                      <span className="text-[var(--text-secondary)]">Taxable Amount</span>
-                      <strong className="tabular-nums">
-                        {formatInr(detail.invoice.taxable_value_paise)}
-                      </strong>
+                return (
+                  <Table>
+                    <TableHeader>
+                      <tr>
+                        <TableHead>Description</TableHead>
+                        <TableHead>SAC</TableHead>
+                        <TableHead className="text-right">Qty</TableHead>
+                        <TableHead className="text-right">Taxable</TableHead>
+                        <TableHead className="text-right">GST</TableHead>
+                        <TableHead className="text-right">Line Total</TableHead>
+                      </tr>
+                    </TableHeader>
+                    <TableBody>
+                      {sections.map((section, secIdx) => (
+                        <React.Fragment key={secIdx}>
+                          {section.title && (
+                            <TableRow className="bg-[var(--bg-surface-muted)]/60 hover:bg-[var(--bg-surface-muted)]/60">
+                              <TableCell
+                                colSpan={6}
+                                className="py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]"
+                              >
+                                {section.title}
+                              </TableCell>
+                            </TableRow>
+                          )}
+                          {section.rows.map((it: any) => {
+                            const rawLines = String(it.description || '')
+                              .split(/\r?\n/)
+                              .filter((l: string) => l.trim().length > 0);
+                            const headline = rawLines[0] || '';
+                            const parsedSubItems: InvoiceSubItem[] = parseSubItemsJson(
+                              it.sub_items_json
+                            );
+                            const textSubLines: InvoiceSubItem[] = rawLines
+                              .slice(1)
+                              .map((label) => ({
+                                label,
+                                date: null,
+                                quantityMilli: null,
+                                unitPricePaise: null,
+                                unit: null,
+                                fuelType: null,
+                                amountPaise: null,
+                              }));
+                            const subEntries = [...textSubLines, ...parsedSubItems];
+                            const qtyFormatted = Number((it.quantity_milli / 1000).toFixed(3));
+                            return (
+                              <TableRow key={it.id}>
+                                <TableCell className="align-top">
+                                  <div className="font-semibold text-[var(--text-primary)]">
+                                    {headline}
+                                    {it.item_date && (
+                                      <span className="ml-2 text-xs font-normal text-[var(--text-muted)] tabular-nums">
+                                        {it.item_date}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {subEntries.length > 0 && (
+                                    <ul className="mt-1.5 space-y-1 pl-3 border-l-2 border-[var(--border-default)] text-xs text-[var(--text-secondary)]">
+                                      {subEntries.map((sub, idx) => {
+                                        const { fuelLabel, breakdownText } = formatSubItemBreakdown(
+                                          sub,
+                                          formatInr,
+                                          '×'
+                                        );
+                                        return (
+                                          <li
+                                            key={idx}
+                                            className="flex items-baseline justify-between gap-4"
+                                          >
+                                            <div className="min-w-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                              <span className="text-[var(--text-primary)]">
+                                                {sub.label}
+                                              </span>
+                                              {fuelLabel && (
+                                                <span className="inline-block px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[10px] font-semibold">
+                                                  {fuelLabel}
+                                                </span>
+                                              )}
+                                              {sub.date && (
+                                                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                                  · {sub.date}
+                                                </span>
+                                              )}
+                                              {breakdownText && (
+                                                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                                  · {breakdownText}
+                                                </span>
+                                              )}
+                                            </div>
+                                            {typeof sub.amountPaise === 'number' &&
+                                              sub.amountPaise > 0 && (
+                                                <span className="font-medium text-[var(--text-primary)] tabular-nums shrink-0">
+                                                  {formatInr(sub.amountPaise)}
+                                                </span>
+                                              )}
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  )}
+                                </TableCell>
+                                <TableCell className="align-top font-mono text-xs text-[var(--text-secondary)]">
+                                  {it.sac_code || '-'}
+                                </TableCell>
+                                <TableCell className="align-top text-right tabular-nums">
+                                  {qtyFormatted}
+                                </TableCell>
+                                <TableCell className="align-top text-right tabular-nums">
+                                  {formatInr(it.taxable_value_paise)}
+                                </TableCell>
+                                <TableCell className="align-top text-right tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
+                                  {it.gst_rate_bps > 0
+                                    ? `${formatInr(it.total_gst_paise)} (${formatBps(it.gst_rate_bps)})`
+                                    : '0%'}
+                                </TableCell>
+                                <TableCell className="align-top text-right tabular-nums font-semibold">
+                                  {formatInr(it.line_total_paise)}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </React.Fragment>
+                      ))}
+                    </TableBody>
+                  </Table>
+                );
+              })()}
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                <div className="md:col-span-5 space-y-3">
+                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-3.5 text-xs space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Amount in Words
                     </div>
-                    <div className="summary-row">
-                      <span className="text-[var(--text-secondary)]">CGST / SGST / IGST</span>
-                      <span className="tabular-nums">
-                        {formatInr(detail.taxDetails?.cgst_paise || 0)} /{' '}
-                        {formatInr(detail.taxDetails?.sgst_paise || 0)} /{' '}
+                    <p className="text-[var(--text-primary)] leading-relaxed">
+                      {paiseToIndianWords(detail.invoice.net_payable_paise)}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 text-xs space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Integrity Seal
+                      </span>
+                      {detail.signatureVerification?.signed ? (
+                        <Badge variant={detail.signatureVerification.valid ? 'success' : 'danger'}>
+                          {detail.signatureVerification.valid ? 'Verified' : 'Seal Mismatch'}
+                        </Badge>
+                      ) : (
+                        <Badge variant="neutral">Unsealed</Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {detail.signatureVerification?.signed ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() =>
+                            void downloadAuthenticatedFile(
+                              `/businesses/${businessId}/invoices/${detail.invoice.id}/seal-proof`,
+                              `${detail.invoice.invoice_number}.lekhyra-seal.json`
+                            )
+                          }
+                        >
+                          <DownloadSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Export Seal (.json)</span>
+                        </Button>
+                      ) : (
+                        detail.invoice.status !== 'CANCELLED' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs"
+                            disabled={signing}
+                            onClick={() => void handleDigitallySign()}
+                          >
+                            <SealCheck
+                              className="h-3.5 w-3.5 text-emerald-600"
+                              weight="duotone"
+                              aria-hidden="true"
+                            />
+                            <span>{signing ? 'Sealing...' : 'Apply Seal'}</span>
+                          </Button>
+                        )
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => setSealVerifierOpen(true)}
+                      >
+                        Verify File...
+                      </Button>
+                    </div>
+                    {detail.signatureVerification?.signed && (
+                      <div className="text-[11px] text-[var(--text-secondary)] space-y-1 pt-1 border-t border-[var(--border-default)]">
+                        <div className="font-mono break-all">
+                          {detail.signatureVerification.signedBy}
+                          {detail.signatureVerification.signedByUser
+                            ? ` (@${detail.signatureVerification.signedByUser})`
+                            : ''}{' '}
+                          · Key {detail.signatureVerification.signerFingerprint?.slice(0, 12)} ·
+                          SHA256 {detail.signatureVerification.digest?.slice(0, 12)}
+                        </div>
+                        {detail.signatureVerification.reason && (
+                          <div className="text-[var(--status-danger)] font-medium">
+                            {detail.signatureVerification.reason}
+                          </div>
+                        )}
+                        <div className="text-[var(--text-muted)]">
+                          Self-signed Ed25519 software seal — not a CA-issued DSC / e-Sign.
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="md:col-span-7 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-4 text-xs space-y-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-[var(--text-secondary)]">Taxable Amount</span>
+                    <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+                      {formatInr(detail.invoice.taxable_value_paise)}
+                    </span>
+                  </div>
+                  {(detail.taxDetails?.cgst_paise > 0 ||
+                    detail.taxDetails?.supply_type === 'INTRA_STATE') && (
+                    <>
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-[var(--text-secondary)]">CGST</span>
+                        <span className="text-[var(--text-primary)] tabular-nums">
+                          {formatInr(detail.taxDetails?.cgst_paise || 0)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-[var(--text-secondary)]">SGST / UTGST</span>
+                        <span className="text-[var(--text-primary)] tabular-nums">
+                          {formatInr(detail.taxDetails?.sgst_paise || 0)}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  {(detail.taxDetails?.igst_paise > 0 ||
+                    detail.taxDetails?.supply_type === 'INTER_STATE') && (
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-[var(--text-secondary)]">IGST</span>
+                      <span className="text-[var(--text-primary)] tabular-nums">
                         {formatInr(detail.taxDetails?.igst_paise || 0)}
                       </span>
                     </div>
-                    <div className="summary-row">
+                  )}
+                  {detail.invoice.rounding_adjustment_paise !== 0 && (
+                    <div className="flex items-center justify-between gap-4">
                       <span className="text-[var(--text-secondary)]">Rounding Adjustment</span>
-                      <span className="tabular-nums">
+                      <span className="text-[var(--text-primary)] tabular-nums">
                         {formatInr(detail.invoice.rounding_adjustment_paise)}
                       </span>
                     </div>
-                    <div className="pt-2 mt-2 border-t border-[var(--border-default)] text-xs space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[var(--text-secondary)]">
-                          Integrity Seal (Self-Signed)
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {detail.signatureVerification?.signed ? (
-                            <>
-                              <Badge
-                                variant={detail.signatureVerification.valid ? 'success' : 'danger'}
-                              >
-                                {detail.signatureVerification.valid
-                                  ? 'Self-Signed Seal Verified'
-                                  : 'Seal Mismatch'}
-                              </Badge>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-6 px-2 text-xs"
-                                onClick={() =>
-                                  void downloadAuthenticatedFile(
-                                    `/businesses/${businessId}/invoices/${detail.invoice.id}/seal-proof`,
-                                    `${detail.invoice.invoice_number}.lekhyra-seal.json`
-                                  )
-                                }
-                              >
-                                <DownloadSimple className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Export Seal (.json)</span>
-                              </Button>
-                            </>
-                          ) : (
-                            <>
-                              <Badge variant="neutral">Unsealed</Badge>
-                              {detail.invoice.status !== 'CANCELLED' && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-6 px-2 text-xs"
-                                  disabled={signing}
-                                  onClick={() => void handleDigitallySign()}
-                                >
-                                  <SealCheck
-                                    className="h-3.5 w-3.5 text-emerald-600"
-                                    weight="duotone"
-                                    aria-hidden="true"
-                                  />
-                                  <span>{signing ? 'Sealing...' : 'Apply Seal'}</span>
-                                </Button>
-                              )}
-                            </>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 px-2 text-xs"
-                            onClick={() => setSealVerifierOpen(true)}
-                          >
-                            Verify File...
-                          </Button>
-                        </div>
-                      </div>
-                      {detail.signatureVerification?.signed && (
-                        <div className="text-xs text-[var(--text-secondary)] space-y-0.5">
-                          <div className="font-mono">
-                            Entity label: {detail.signatureVerification.signedBy}
-                            {detail.signatureVerification.signedByUser
-                              ? ` · Applied by user: @${detail.signatureVerification.signedByUser}`
-                              : ''}{' '}
-                            · Key {detail.signatureVerification.signerFingerprint?.slice(0, 12)} ·
-                            SHA256 {detail.signatureVerification.digest?.slice(0, 12)}
-                          </div>
-                          {detail.signatureVerification.reason && (
-                            <div className="text-[var(--status-danger)] font-medium">
-                              {detail.signatureVerification.reason}
-                            </div>
-                          )}
-                          <div className="text-[var(--text-muted)]">
-                            Self-signed Ed25519 software seal for tamper detection only — not a
-                            statutory CA-issued DSC / e-Sign.
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-4 pt-2 border-t border-[var(--border-default)]">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      Gross Invoice Value
+                    </span>
+                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                      {formatInr(detail.invoice.gross_invoice_amount_paise)}
+                    </span>
                   </div>
-                  <div>
-                    <div className="summary-row">
-                      <span className="text-[var(--text-secondary)]">Gross Invoice Value</span>
-                      <strong className="tabular-nums">
-                        {formatInr(detail.invoice.gross_invoice_amount_paise)}
-                      </strong>
-                    </div>
-                    <div className="summary-row">
+
+                  {detail.invoice.tds_deduction_paise > 0 && (
+                    <div className="flex items-center justify-between gap-4">
                       <span className="text-[var(--text-secondary)]">
-                        TDS Credit ({detail.tdsDetails?.tds_section || 'None'}{' '}
+                        Less: TDS ({detail.tdsDetails?.tds_section || 'TDS'}
                         {detail.tdsDetails?.rate_bps
-                          ? `@ ${formatBps(detail.tdsDetails.rate_bps)}`
+                          ? ` @ ${formatBps(detail.tdsDetails.rate_bps)}`
                           : ''}
                         )
                       </span>
-                      <span className="tabular-nums text-[var(--status-warning)] font-medium">
+                      <span className="tabular-nums text-[var(--status-warning)] font-semibold">
                         -{formatInr(detail.invoice.tds_deduction_paise)}
                       </span>
                     </div>
-                    <div className="summary-row total">
-                      <span>Net Payable / Cash / Due</span>
-                      <span className="tabular-nums text-[var(--accent-primary)]">
-                        {formatInr(detail.invoice.net_payable_paise)} /{' '}
-                        {formatInr(detail.invoice.actual_cash_received_paise)} /{' '}
-                        {formatInr(detail.invoice.remaining_balance_paise)}
-                      </span>
-                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-4 rounded-lg bg-[var(--accent-primary-soft)] border border-[var(--accent-primary-border)] px-3 py-2">
+                    <span className="text-sm font-bold text-[var(--text-primary)]">
+                      Net Amount Payable
+                    </span>
+                    <span className="text-sm font-bold text-[var(--accent-primary)] tabular-nums">
+                      {formatInr(detail.invoice.net_payable_paise)}
+                    </span>
                   </div>
-                </div>
-                <div className="mt-3 pt-2.5 border-t border-[var(--border-default)] text-xs text-[var(--text-secondary)]">
-                  <strong className="text-[var(--text-primary)] uppercase tracking-wide text-xs">
-                    Net Payable in Words:{' '}
-                  </strong>
-                  <span>{paiseToIndianWords(detail.invoice.net_payable_paise)}</span>
+
+                  <div className="flex items-center justify-between gap-4 pt-1">
+                    <span className="text-[var(--text-secondary)]">Cash Received</span>
+                    <span className="font-medium text-[var(--status-success)] tabular-nums">
+                      {formatInr(detail.invoice.actual_cash_received_paise)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 pt-1.5 border-t border-[var(--border-default)]">
+                    <span className="font-semibold text-[var(--text-primary)]">Balance Due</span>
+                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                      {formatInr(detail.invoice.remaining_balance_paise)}
+                    </span>
+                  </div>
                 </div>
               </div>
 

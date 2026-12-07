@@ -406,6 +406,7 @@ export const TemplatesSection: React.FC<TemplatesSectionProps> = ({
                   ['show_rounding_adjustment', 'Rounding Adjustment Line'],
                   ['show_amount_in_words', 'Net Payable in Words'],
                   ['show_signature', 'Authorised Signatory Block'],
+                  ['show_stamp', 'Company Stamp / Seal'],
                   ['show_qr_code', 'Vector QR Code (UPI / Verify)'],
                 ] as const
               ).map(([key, label]) => (
@@ -418,8 +419,8 @@ export const TemplatesSection: React.FC<TemplatesSectionProps> = ({
                   </span>
                   <Switch
                     aria-label={`${t.name}: ${label}`}
-                    checked={t[key] === 1}
-                    onCheckedChange={() => toggleTemplateFlag(t, key, t[key])}
+                    checked={(t[key] ?? 1) === 1}
+                    onCheckedChange={() => toggleTemplateFlag(t, key, t[key] ?? 1)}
                   />
                 </div>
               ))}

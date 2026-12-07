@@ -9,6 +9,7 @@ export type TdsDeductionMode = 'EXCLUSIVE_OF_GST' | 'INCLUSIVE_OF_GST' | 'CUSTOM
 
 export type TdsReconciliationStatus = 'PENDING' | 'PARTIAL' | 'RECONCILED' | 'DISPUTED';
 export type BankAccountType = 'CURRENT' | 'SAVINGS' | 'OD' | 'CC' | 'OTHER';
+export type InvoiceDocumentType = 'INVOICE' | 'CREDIT_NOTE' | 'DEBIT_NOTE';
 export type InvoiceStatus = 'DRAFT' | 'ISSUED' | 'PARTIALLY_PAID' | 'PAID' | 'CANCELLED';
 export type DiscountType = 'NONE' | 'PERCENTAGE' | 'FIXED';
 
@@ -22,6 +23,7 @@ export interface Business {
   pan: string | null;
   signatory_name: string | null;
   signature_image_data?: string | null;
+  show_stamp?: number;
   signing_key_fingerprint?: string | null;
   email: string | null;
   phone: string | null;
@@ -49,6 +51,7 @@ export interface GstConfiguration {
   business_id: number;
   gst_enabled: number; // 0 | 1
   gstin: string | null;
+  lut_arn?: string | null;
   registered_address: string;
   state_code: string;
   state_name: string;
@@ -194,6 +197,7 @@ export interface InvoiceTemplate {
   show_rounding_adjustment: number;
   show_amount_in_words: number;
   show_signature: number;
+  show_stamp?: number;
   show_qr_code: number;
   footer_notes: string | null;
   is_default: number;

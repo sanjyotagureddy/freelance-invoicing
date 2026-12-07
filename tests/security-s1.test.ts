@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { getDataPaths, openDatabase } from '../server/db/database.ts';
+import { createFirstAdmin } from '../server/services/authService.js';
 import { createApp, type CreateAppOptions } from '../server/index.ts';
 import { generateSetupCode } from '../server/utils/apiSecurity.ts';
 
@@ -345,5 +349,105 @@ test('S1: Web mode guards /api/auth/setup with a one-time setup code', async () 
     assert.equal(repeatRes.status, 409);
   } finally {
     await srv.close();
+  }
+});
+
+test('S1: /auth/setup-restore enforces setup code, restores existing workspace on first run, and locks after completion', async () => {
+  const srcDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lekhyra-restore-src-'));
+  const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lekhyra-restore-dst-'));
+  const backupFile = path.join(srcDir, 'snapshot.db');
+  const setupCode = 'REST-1234-CODE';
+  let dstSrv:
+    | {
+        db: ReturnType<typeof openDatabase>;
+        baseUrl: string;
+        close: () => Promise<void>;
+      }
+    | undefined;
+  try {
+    // 1. Create source backup DB with an admin + business
+    const srcDb = openDatabase(path.join(srcDir, 'source.db'));
+    try {
+      createFirstAdmin(srcDb, {
+        username: 'restored_admin',
+        fullName: 'Restored Admin',
+        password: 'RestoredPassword123!',
+      });
+      srcDb
+        .prepare(
+          `INSERT INTO businesses (name, legal_name, state_code, state_name, address, invoice_prefix)
+           VALUES ('Restored Biz', 'Restored Biz LLP', '27', 'Maharashtra', 'Mumbai', 'RST')`
+        )
+        .run();
+      srcDb.exec(`VACUUM INTO '${backupFile.replace(/'/g, "''")}'`);
+    } finally {
+      srcDb.close();
+    }
+
+    const dstPaths = {
+      dataDir: targetDir,
+      databasePath: path.join(targetDir, 'target.db'),
+      backupsDir: path.join(targetDir, 'backups'),
+      keyPath: path.join(targetDir, 'master.key'),
+    };
+    const dstDb = openDatabase(dstPaths.databasePath);
+    const ctx = { db: dstDb, paths: dstPaths };
+    const app = createApp(ctx, { setupCode });
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as { port: number };
+    dstSrv = {
+      db: dstDb,
+      baseUrl: `http://127.0.0.1:${addr.port}`,
+      close: () =>
+        new Promise<void>((resolve) => {
+          server.close(() => {
+            try {
+              ctx.db.close();
+            } catch {
+              // ignore
+            }
+            resolve();
+          });
+        }),
+    };
+
+    const fileBase64 = fs.readFileSync(backupFile).toString('base64');
+
+    // Missing/wrong setup code -> 403
+    const badCode = await fetch(`${dstSrv.baseUrl}/api/auth/setup-restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileBase64, setupCode: 'WRONG' }),
+    });
+    assert.equal(badCode.status, 403);
+
+    // Valid setup code -> 200 and flips needsSetup = false
+    const okRes = await fetch(`${dstSrv.baseUrl}/api/auth/setup-restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileBase64, setupCode }),
+    });
+    assert.equal(okRes.status, 200);
+    const body = (await okRes.json()) as { restored: boolean; needsSetup: boolean };
+    assert.equal(body.restored, true);
+    assert.equal(body.needsSetup, false);
+
+    // Repeating after restore -> 409
+    const repeatRes = await fetch(`${dstSrv.baseUrl}/api/auth/setup-restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileBase64, setupCode }),
+    });
+    assert.equal(repeatRes.status, 409);
+
+    const statusRes = await fetch(`${dstSrv.baseUrl}/api/auth/setup-status`);
+    const statusJson = (await statusRes.json()) as { needsSetup: boolean; hasBusinesses: boolean };
+    assert.equal(statusJson.needsSetup, false);
+    assert.equal(statusJson.hasBusinesses, true);
+  } finally {
+    if (dstSrv) await dstSrv.close();
+    fs.rmSync(srcDir, { recursive: true, force: true });
+    fs.rmSync(targetDir, { recursive: true, force: true });
   }
 });

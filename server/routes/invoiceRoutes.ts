@@ -31,6 +31,10 @@ const invoiceSubItemSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid sub-item date format (YYYY-MM-DD)')
     .nullable()
     .optional(),
+  quantityMilli: z.number().int().positive().nullable().optional(),
+  unitPricePaise: z.number().int().min(0).nullable().optional(),
+  unit: z.string().trim().max(24).nullable().optional(),
+  fuelType: z.enum(['PETROL', 'DIESEL', 'CNG']).nullable().optional(),
   amountPaise: z.number().int().min(0).nullable().optional(),
 });
 
@@ -69,6 +73,11 @@ const invoiceRequestSchema = z.object({
   durationMonths: z.number().int().min(1).max(60).nullable().optional(),
   billingPeriodLabel: z.string().nullable().optional(),
   status: z.enum(['DRAFT', 'ISSUED']).default('ISSUED'),
+  documentType: z.enum(['INVOICE', 'CREDIT_NOTE', 'DEBIT_NOTE']).optional(),
+  originalInvoiceId: z.number().int().positive().nullable().optional(),
+  reverseCharge: z.boolean().optional(),
+  isPureAgentReimbursement: z.boolean().optional(),
+  lutArn: z.string().trim().max(40).nullable().optional(),
   placeOfSupplyStateCode: z.string().nullable().optional(),
   supplyTypeOverride: z
     .enum(['INTRA_STATE', 'INTER_STATE', 'EXEMPT', 'ZERO_RATED', 'NON_GST'])
@@ -337,6 +346,9 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
           billingPeriodTo: data.billingPeriodTo ?? null,
           durationMonths: data.durationMonths ?? null,
           billingPeriodLabel: data.billingPeriodLabel ?? null,
+          documentType: data.documentType ?? 'INVOICE',
+          originalInvoiceId: data.originalInvoiceId ?? null,
+          isPureAgentReimbursement: Boolean(data.isPureAgentReimbursement),
           notes: data.notes ?? null,
           calcInput: {
             businessId,
@@ -352,6 +364,8 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
             discountValue: data.discountValue,
             items: data.items,
             tds: data.tds,
+            reverseCharge: data.reverseCharge,
+            lutArn: data.lutArn,
           },
         },
         { templateIdOverride, printerFriendly }
