@@ -12,6 +12,11 @@ import type {
   TdsRule,
 } from '../../shared/types.js';
 import { findStateByCode } from '../../shared/indianStates.js';
+import {
+  computeSubItemAmountPaise,
+  type FuelType,
+  type InvoiceSubItem,
+} from '../../shared/subItems.js';
 import { badRequest, notFound } from '../utils/errors.js';
 import {
   getFinancialYearForDate,
@@ -23,6 +28,10 @@ import {
 export interface InvoiceSubItemInput {
   label: string;
   date?: string | null;
+  quantityMilli?: number | null;
+  unitPricePaise?: number | null;
+  unit?: string | null;
+  fuelType?: FuelType | null;
   amountPaise?: number | null;
 }
 
@@ -67,6 +76,8 @@ export interface InvoiceCalculationInput {
   discountValue?: number; // bps if PERCENTAGE, paise if FIXED
   items: InvoiceLineInput[];
   tds?: TdsOverrideInput;
+  reverseCharge?: boolean;
+  lutArn?: string | null;
   actualCashReceivedPaise?: number;
   excludeInvoiceIdForThreshold?: number | null;
 }
@@ -76,7 +87,7 @@ export interface CalculatedLineItem {
   itemKind: 'SERVICE' | 'EXPENSE';
   description: string;
   itemDate: string | null;
-  subItems: Array<{ label: string; date: string | null; amountPaise: number | null }>;
+  subItems: InvoiceSubItem[];
   sacCode: string | null;
   quantityMilli: number;
   unitPricePaise: number;
@@ -112,6 +123,8 @@ export interface InvoiceCalculationResult {
   financialYear: string;
   gstEnabled: boolean;
   gstin: string | null;
+  lutArn: string | null;
+  reverseCharge: boolean;
   registrationType: string;
   businessStateCode: string;
   businessStateName: string;
@@ -548,17 +561,42 @@ export function calculateInvoiceFinancials(
     }
 
     const effectiveItemKind = line.effectiveItemKind;
-    const cleanSubItems =
+    const cleanSubItems: InvoiceSubItem[] =
       effectiveItemKind === 'EXPENSE'
         ? (line.item.subItems || [])
-            .map((s) => ({
-              label: s.label.trim(),
-              date: s.date?.trim() || null,
-              amountPaise:
-                s.amountPaise !== undefined && s.amountPaise !== null
-                  ? Math.max(0, Math.round(s.amountPaise))
-                  : null,
-            }))
+            .map((s) => {
+              const quantityMilli =
+                typeof s.quantityMilli === 'number' &&
+                Number.isFinite(s.quantityMilli) &&
+                s.quantityMilli > 0
+                  ? Math.round(s.quantityMilli)
+                  : null;
+              const unitPricePaise =
+                typeof s.unitPricePaise === 'number' &&
+                Number.isFinite(s.unitPricePaise) &&
+                s.unitPricePaise >= 0
+                  ? Math.round(s.unitPricePaise)
+                  : null;
+              const unit = s.unit?.trim() || null;
+              const fuelType =
+                s.fuelType === 'PETROL' || s.fuelType === 'DIESEL' || s.fuelType === 'CNG'
+                  ? s.fuelType
+                  : null;
+              const amountPaise = computeSubItemAmountPaise(
+                quantityMilli,
+                unitPricePaise,
+                s.amountPaise
+              );
+              return {
+                label: s.label.trim(),
+                date: s.date?.trim() || null,
+                quantityMilli,
+                unitPricePaise,
+                unit,
+                fuelType,
+                amountPaise,
+              };
+            })
             .filter((s) => s.label.length > 0)
         : [];
 
@@ -647,7 +685,7 @@ export function calculateInvoiceFinancials(
   // Compute cumulative FY taxable base for this client for threshold awareness
   const prevFyRow = db
     .prepare(
-      `SELECT COALESCE(SUM(taxable_value_paise), 0) AS total_base
+      `SELECT COALESCE(SUM(CASE WHEN document_type = 'CREDIT_NOTE' THEN -taxable_value_paise ELSE taxable_value_paise END), 0) AS total_base
        FROM invoices
        WHERE business_id = ? AND client_id = ? AND financial_year = ? AND status NOT IN ('CANCELLED', 'DRAFT')
          AND (? IS NULL OR id != ?)`
@@ -683,10 +721,16 @@ export function calculateInvoiceFinancials(
   const actualCashReceived = BigInt(Math.max(0, input.actualCashReceivedPaise || 0));
   const remainingBalance = netPayable - actualCashReceived;
 
+  const effectiveLutArn =
+    input.lutArn !== undefined ? input.lutArn?.trim() || null : (gstConfig?.lut_arn ?? null);
+  const reverseCharge = Boolean(input.reverseCharge && gstEnabled);
+
   return {
     financialYear,
     gstEnabled,
     gstin: gstConfig?.gstin ?? null,
+    lutArn: effectiveLutArn,
+    reverseCharge,
     registrationType,
     businessStateCode,
     businessStateName,

@@ -1,21 +1,35 @@
 import type {
   CatalogItemKind,
   DiscountType,
+  InvoiceDocumentType,
   PricingMode,
   RoundingMode,
   SupplyType,
 } from '../../../shared/types';
+import {
+  computeSubItemAmountPaise,
+  formatQuantityMilli,
+  isFuelExpenseLine,
+  parseQuantityToMilli,
+  parseSubItemsJson,
+  type FuelType,
+} from '../../../shared/subItems';
 import { paiseToInput, parsePercentToBps, parseRupeesToPaise } from '../../utils/format';
 
 export interface SubItemDraft {
   label: string;
   date: string;
+  qty: string;
+  rate: string;
+  unit: string;
+  fuelType: '' | FuelType;
   amount: string;
 }
 
 export interface LineDraft {
   serviceId: string;
   itemKind: CatalogItemKind;
+  billingUnit?: 'QTY' | 'DAYS';
   description: string;
   itemDate: string;
   subItems: SubItemDraft[];
@@ -37,6 +51,10 @@ export interface EditingInvoiceMeta {
 export interface InvoiceBuilderState {
   editingInvoice: EditingInvoiceMeta | null;
   revisionReason: string;
+  documentType: InvoiceDocumentType;
+  originalInvoiceId: string;
+  reverseCharge: boolean;
+  isPureAgentReimbursement: boolean;
   invoiceNumber: string;
   clientId: string;
   invoiceDate: string;
@@ -79,16 +97,21 @@ export type InvoiceBuilderAction =
   | { type: 'PATCH'; patch: Partial<InvoiceBuilderState> }
   | { type: 'SET_LINES'; updater: (prev: LineDraft[]) => LineDraft[] };
 
+export function isConsultationServiceName(nameOrDescription: string): boolean {
+  return /(consult|consultation|consultant)/i.test(nameOrDescription);
+}
+
 export function defaultLineDraft(): LineDraft {
   return {
     serviceId: '',
     itemKind: 'SERVICE',
+    billingUnit: 'DAYS',
     description: 'Consultant Charges',
     itemDate: '',
     subItems: [],
     sacCode: '998314',
-    qty: '1',
-    unitPrice: '25000',
+    qty: '30',
+    unitPrice: '1000',
     discount: '0',
     gstRateId: '',
   };
@@ -100,6 +123,10 @@ export function createInitialBuilderState(
   return {
     editingInvoice: null,
     revisionReason: '',
+    documentType: 'INVOICE',
+    originalInvoiceId: '',
+    reverseCharge: false,
+    isPureAgentReimbursement: false,
     invoiceNumber: '',
     clientId: '',
     invoiceDate: todayIso,
@@ -158,28 +185,30 @@ export function invoiceBuilderReducer(
 }
 
 export function parseSavedSubItems(rawJson: unknown): SubItemDraft[] {
-  if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
-  try {
-    const parsed = JSON.parse(rawJson);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((entry: any) => ({
-        label: typeof entry?.label === 'string' ? entry.label : '',
-        date: typeof entry?.date === 'string' ? entry.date : '',
-        amount:
-          typeof entry?.amountPaise === 'number' && entry.amountPaise > 0
-            ? paiseToInput(entry.amountPaise)
-            : '',
-      }))
-      .filter((entry) => entry.label.trim().length > 0 || entry.date.trim().length > 0);
-  } catch {
-    return [];
-  }
+  return parseSubItemsJson(rawJson).map((entry) => {
+    const hasQtyRate =
+      entry.quantityMilli !== null && entry.quantityMilli > 0 && entry.unitPricePaise !== null;
+    return {
+      label: entry.label,
+      date: entry.date ?? '',
+      qty: entry.quantityMilli !== null ? formatQuantityMilli(entry.quantityMilli) : '',
+      rate: entry.unitPricePaise !== null ? paiseToInput(entry.unitPricePaise) : '',
+      unit: entry.unit ?? '',
+      fuelType: entry.fuelType ?? '',
+      amount:
+        entry.amountPaise !== null && (entry.amountPaise > 0 || hasQtyRate)
+          ? paiseToInput(entry.amountPaise)
+          : '',
+    };
+  });
 }
 
 export function resolveSubItemPlaceholder(serviceName: string, description: string): string {
+  if (isFuelExpenseLine(serviceName, description)) {
+    return 'e.g. Client site visit (Pune to Mumbai), Airport trip';
+  }
   const hint = `${serviceName} ${description}`.toLowerCase();
-  if (/(travel|conveyance|cab|taxi|flight|train|rail|bus|fuel|petrol|toll|trip)/.test(hint)) {
+  if (/(travel|conveyance|cab|taxi|flight|train|rail|bus|toll|trip)/.test(hint)) {
     return 'e.g. Pune to Mumbai cab, Mumbai to Pune, Local travel';
   }
   if (/(food|meal|lunch|dinner|breakfast|snack|tea|coffee|catering)/.test(hint)) {
@@ -194,8 +223,41 @@ export function resolveSubItemPlaceholder(serviceName: string, description: stri
   return 'e.g. Expense breakdown item';
 }
 
+export function hasSubItemRateAndQty(sub: SubItemDraft): boolean {
+  const qtyMilli = parseQuantityToMilli(sub.qty);
+  const rateClean = sub.rate.replace(/,/g, '').trim();
+  return qtyMilli !== null && /^\d+(?:\.\d{1,2})?$/.test(rateClean);
+}
+
+export function computeDraftSubItemAmountPaise(sub: SubItemDraft): number | null {
+  const qtyMilli = parseQuantityToMilli(sub.qty);
+  const rateClean = sub.rate.replace(/,/g, '').trim();
+  if (qtyMilli !== null && /^\d+(?:\.\d{1,2})?$/.test(rateClean)) {
+    return computeSubItemAmountPaise(qtyMilli, parseRupeesToPaise(rateClean));
+  }
+  const amtClean = sub.amount.replace(/,/g, '').trim();
+  if (/^\d+(?:\.\d{1,2})?$/.test(amtClean)) {
+    return parseRupeesToPaise(amtClean);
+  }
+  return null;
+}
+
+export function updateSubItemRateOrQty(
+  prev: SubItemDraft,
+  patch: Partial<Pick<SubItemDraft, 'qty' | 'rate'>>
+): SubItemDraft {
+  const next: SubItemDraft = { ...prev, ...patch };
+  if (hasSubItemRateAndQty(next)) {
+    const computed = computeDraftSubItemAmountPaise(next);
+    next.amount = computed !== null ? paiseToInput(computed) : '';
+  } else if (hasSubItemRateAndQty(prev)) {
+    next.amount = '';
+  }
+  return next;
+}
+
 export function hasSubItemAmounts(subItems: SubItemDraft[]): boolean {
-  return subItems.some((s) => s.amount.trim().length > 0);
+  return subItems.some((s) => computeDraftSubItemAmountPaise(s) !== null);
 }
 
 export function syncLineWithSubItems(line: LineDraft): LineDraft {
@@ -203,9 +265,8 @@ export function syncLineWithSubItems(line: LineDraft): LineDraft {
     return line;
   }
   const totalPaise = line.subItems.reduce((sum, s) => {
-    const cleaned = s.amount.replace(/,/g, '').trim();
-    if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return sum;
-    return sum + parseRupeesToPaise(cleaned);
+    const amt = computeDraftSubItemAmountPaise(s);
+    return amt !== null ? sum + amt : sum;
   }, 0);
   return {
     ...line,
@@ -276,6 +337,13 @@ export function buildInvoicePayload(state: InvoiceBuilderState) {
 
   return {
     clientId: Number(state.clientId),
+    documentType: state.documentType,
+    originalInvoiceId:
+      state.documentType !== 'INVOICE' && state.originalInvoiceId
+        ? Number(state.originalInvoiceId)
+        : null,
+    reverseCharge: state.reverseCharge,
+    isPureAgentReimbursement: state.isPureAgentReimbursement,
     templateId: state.templateId ? Number(state.templateId) : null,
     bankAccountId: state.bankAccountId ? Number(state.bankAccountId) : null,
     ...(state.invoiceNumber.trim() ? { invoiceNumber: state.invoiceNumber.trim() } : {}),
@@ -307,12 +375,25 @@ export function buildInvoicePayload(state: InvoiceBuilderState) {
         l.itemKind === 'EXPENSE'
           ? l.subItems
               .map((s) => {
-                const cleaned = s.amount.replace(/,/g, '').trim();
-                const validAmt = /^\d+(?:\.\d{1,2})?$/.test(cleaned);
+                const qtyMilli = parseQuantityToMilli(s.qty);
+                const rateClean = s.rate.replace(/,/g, '').trim();
+                const validRate = /^\d+(?:\.\d{1,2})?$/.test(rateClean);
+                const unitPricePaise = validRate ? parseRupeesToPaise(rateClean) : null;
+                const amtClean = s.amount.replace(/,/g, '').trim();
+                const validAmt = /^\d+(?:\.\d{1,2})?$/.test(amtClean);
+                const amountPaise = computeSubItemAmountPaise(
+                  qtyMilli,
+                  unitPricePaise,
+                  validAmt ? parseRupeesToPaise(amtClean) : null
+                );
                 return {
                   label: s.label.trim(),
                   date: s.date.trim() || null,
-                  amountPaise: validAmt ? parseRupeesToPaise(cleaned) : null,
+                  quantityMilli: qtyMilli,
+                  unitPricePaise,
+                  unit: s.unit.trim() || null,
+                  fuelType: s.fuelType || null,
+                  amountPaise,
                 };
               })
               .filter((s) => s.label.length > 0)

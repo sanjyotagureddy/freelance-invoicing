@@ -47,6 +47,7 @@ nsis:
   artifactName: Lekhyra-Setup-${version}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
+  differentialPackage: store-asar
   license: build/INSTALLER_NOTICE.txt
 portable:
   artifactName: Lekhyra-Portable-${version}.${ext}

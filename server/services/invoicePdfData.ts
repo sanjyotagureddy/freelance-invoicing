@@ -4,7 +4,8 @@ import { calculateInvoiceFinancials, type InvoiceCalculationInput } from '../eng
 import { formatInrPaise } from '../engine/money.js';
 import { buildInvoiceSealProof } from './signatureService.js';
 import { notFound } from '../utils/errors.js';
-import type { InvoiceSealProofDTO } from '../../shared/types.js';
+import type { InvoiceDocumentType, InvoiceSealProofDTO } from '../../shared/types.js';
+import { FUEL_TYPE_LABELS, formatQuantityMilli, parseSubItemsJson } from '../../shared/subItems.js';
 
 export interface InvoicePdfOptions {
   templateIdOverride?: number | null;
@@ -21,6 +22,9 @@ export interface PreviewInvoicePdfParams {
   billingPeriodTo?: string | null;
   durationMonths?: number | null;
   billingPeriodLabel?: string | null;
+  documentType?: InvoiceDocumentType;
+  originalInvoiceId?: number | null;
+  isPureAgentReimbursement?: boolean;
   notes?: string | null;
   revisionNumber?: number;
   calcInput: InvoiceCalculationInput;
@@ -29,6 +33,8 @@ export interface PreviewInvoicePdfParams {
 export interface PdfSubEntry {
   label: string;
   dateText: string | null;
+  qtyText: string | null;
+  rateText: string | null;
   amountText: string | null;
 }
 
@@ -41,7 +47,10 @@ export interface PdfInvoiceDataPayload {
   sealProof: InvoiceSealProofDTO | null;
 }
 
-export function formatLineItemDate(iso: string | null | undefined): string | null {
+export function formatLineItemDate(
+  iso: string | null | undefined,
+  shortYear = false
+): string | null {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso.trim())) return null;
   const [y, m, d] = iso.trim().split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
@@ -49,7 +58,7 @@ export function formatLineItemDate(iso: string | null | undefined): string | nul
   return dt.toLocaleDateString('en-IN', {
     day: '2-digit',
     month: 'short',
-    year: 'numeric',
+    year: shortYear ? '2-digit' : 'numeric',
     timeZone: 'UTC',
   });
 }
@@ -73,25 +82,26 @@ export function splitLineItemDisplay(
     .slice(1)
     .map((l) => l.trim())
     .filter((l) => l.length > 0)
-    .map((label) => ({ label, dateText: null, amountText: null }));
+    .map((label) => ({ label, dateText: null, qtyText: null, rateText: null, amountText: null }));
 
-  if (subItemsJson) {
-    try {
-      const parsed = JSON.parse(subItemsJson);
-      if (Array.isArray(parsed)) {
-        for (const entry of parsed) {
-          const lbl = typeof entry?.label === 'string' ? entry.label.trim() : '';
-          if (!lbl) continue;
-          const dateText = formatLineItemDate(entry?.date);
-          const amtNum = Number(entry?.amountPaise);
-          const amountText =
-            Number.isFinite(amtNum) && amtNum > 0 ? formatInrPaise(Math.round(amtNum), '') : null;
-          subEntries.push({ label: lbl, dateText, amountText });
-        }
-      }
-    } catch {
-      // ignore malformed sub_items_json
-    }
+  for (const entry of parseSubItemsJson(subItemsJson)) {
+    const dateText = formatLineItemDate(entry.date, true);
+    const fuelLabel = entry.fuelType ? FUEL_TYPE_LABELS[entry.fuelType] : null;
+    const label = fuelLabel ? `${entry.label} [${fuelLabel}]` : entry.label;
+    const unitClean = entry.unit?.trim() || '';
+    const qtyText =
+      entry.quantityMilli !== null && entry.quantityMilli > 0
+        ? `${formatQuantityMilli(entry.quantityMilli)}${unitClean ? ` ${unitClean}` : ''}`
+        : null;
+    const rateText =
+      entry.unitPricePaise !== null && entry.unitPricePaise >= 0
+        ? `${formatInrPaise(entry.unitPricePaise, '')}${unitClean ? `/${unitClean}` : ''}`
+        : null;
+    const amountText =
+      entry.amountPaise !== null && entry.amountPaise > 0
+        ? formatInrPaise(entry.amountPaise, '')
+        : null;
+    subEntries.push({ label, dateText, qtyText, rateText, amountText });
   }
 
   return {
@@ -109,14 +119,18 @@ export function loadInvoicePdfPayload(
     .prepare(
       `SELECT i.*, b.name AS biz_name, b.legal_name AS biz_legal_name, b.address AS biz_address,
               b.pan AS biz_pan, b.signatory_name AS biz_signatory_name,
-              b.signature_image_data AS biz_signature_image_data, b.email AS biz_email, b.phone AS biz_phone,
+              b.signature_image_data AS biz_signature_image_data, b.show_stamp AS biz_show_stamp,
+              b.email AS biz_email, b.phone AS biz_phone,
               b.state_code AS biz_state_code, b.state_name AS biz_state_name,
               c.name AS client_name, c.billing_address AS client_address, c.email AS client_email,
               c.phone AS client_phone, c.pan AS client_pan, c.gstin AS client_gstin,
-              c.state_code AS client_state_code, c.state_name AS client_state_name
+              c.state_code AS client_state_code, c.state_name AS client_state_name,
+              orig.invoice_number AS original_invoice_number,
+              orig.invoice_date AS original_invoice_date
        FROM invoices i
        JOIN businesses b ON b.id = i.business_id
        JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
+       LEFT JOIN invoices orig ON orig.id = i.original_invoice_id AND orig.business_id = i.business_id
        WHERE i.id = ? AND i.business_id = ?`
     )
     .get(invoiceId, businessId) as DbRow | undefined;
@@ -171,15 +185,37 @@ export function buildPreviewInvoicePdfPayload(
   }
 
   const calc = calculateInvoiceFinancials(db, params.calcInput);
+  const docType: InvoiceDocumentType = params.documentType || 'INVOICE';
+  const origInvoice =
+    params.originalInvoiceId && (docType === 'CREDIT_NOTE' || docType === 'DEBIT_NOTE')
+      ? (db
+          .prepare(
+            'SELECT invoice_number, invoice_date FROM invoices WHERE id = ? AND business_id = ?'
+          )
+          .get(params.originalInvoiceId, businessId) as
+          { invoice_number: string; invoice_date: string } | undefined)
+      : undefined;
   const seqNum = Number(business.next_invoice_seq || 1);
   const padding = Number(business.seq_padding || 4);
-  const prefix = String(business.invoice_prefix || 'INV');
+  const prefix =
+    docType === 'CREDIT_NOTE'
+      ? 'CN'
+      : docType === 'DEBIT_NOTE'
+        ? 'DN'
+        : String(business.invoice_prefix || 'INV');
   const defaultNum = `${prefix}-${calc.financialYear}-${String(seqNum).padStart(padding, '0')}`;
   const previewNumber = params.invoiceNumber?.trim() || `${defaultNum} (PREVIEW)`;
   const resolvedBankId = params.bankAccountId ?? client.preferred_bank_account_id ?? null;
 
   const invoice: DbRow = {
     invoice_number: previewNumber,
+    document_type: docType,
+    original_invoice_id: params.originalInvoiceId ?? null,
+    original_invoice_number: origInvoice?.invoice_number ?? null,
+    original_invoice_date: origInvoice?.invoice_date ?? null,
+    reverse_charge: calc.reverseCharge ? 1 : 0,
+    is_pure_agent_reimbursement: params.isPureAgentReimbursement ? 1 : 0,
+    lut_arn: calc.lutArn,
     financial_year: calc.financialYear,
     invoice_date: params.calcInput.invoiceDate,
     due_date: params.dueDate ?? null,
@@ -208,6 +244,7 @@ export function buildPreviewInvoicePdfPayload(
     biz_pan: business.pan,
     biz_signatory_name: business.signatory_name,
     biz_signature_image_data: business.signature_image_data,
+    biz_show_stamp: business.show_stamp ?? 1,
     biz_email: business.email,
     biz_phone: business.phone,
     biz_state_code: business.state_code,
@@ -225,7 +262,9 @@ export function buildPreviewInvoicePdfPayload(
   const taxDetails: DbRow = {
     gst_enabled: calc.gstEnabled ? 1 : 0,
     gstin: calc.gstin,
+    registration_type: calc.registrationType,
     supply_type: calc.supplyType,
+    reverse_charge: calc.reverseCharge ? 1 : 0,
     cgst_paise: calc.cgstPaise,
     sgst_paise: calc.sgstPaise,
     igst_paise: calc.igstPaise,

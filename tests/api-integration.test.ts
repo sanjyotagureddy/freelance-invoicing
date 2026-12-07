@@ -684,7 +684,7 @@ test('End-to-end API: auth, multi-business isolation, encrypted banking, invoici
     assert.equal(cleanedHexChunks.includes('Chartered Accountant'), false);
     assert.ok(cleanedHexChunks.includes('SELF-SIGNED INTEGRITY SEAL'));
     assert.ok(cleanedHexChunks.includes('Ed25519'));
-    assert.ok(cleanedHexChunks.includes('not a CA-issued DSC'));
+    assert.ok(cleanedHexChunks.includes('Self-signed Ed25519 integrity seal'));
     assert.ok(minPdfBuf.toString('latin1').includes('LEKHYRA_SEAL_V1:'));
 
     // Standalone .lekhyra-seal.json export & DB-independent /verify-seal verifier (JSON + PDF + tamper detection)

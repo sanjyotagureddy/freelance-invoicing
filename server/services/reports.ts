@@ -7,6 +7,7 @@ import { notFound } from '../utils/errors.js';
 export type ReportType =
   | 'gst-collected'
   | 'gst-rate-wise'
+  | 'gstr1-summary'
   | 'tds-receivable'
   | 'tds-reconciliation'
   | 'client-tds'
@@ -91,8 +92,9 @@ export function generateReportData(
     const extra = buildDateAndFyClause('i', 'invoice_date', 'financial_year', filter, params);
     const rows = db
       .prepare(
-        `SELECT i.invoice_number, i.invoice_date, i.financial_year, c.name AS client_name,
-                c.gstin AS client_gstin, itd.place_of_supply_state_name, itd.supply_type,
+        `SELECT i.invoice_number, i.invoice_date, i.financial_year, i.document_type,
+                c.name AS client_name, c.gstin AS client_gstin,
+                itd.place_of_supply_state_name, itd.supply_type, itd.reverse_charge,
                 itd.taxable_amount_paise, itd.cgst_paise, itd.sgst_paise, itd.igst_paise,
                 itd.total_gst_paise, itd.gross_invoice_amount_paise
          FROM invoices i
@@ -111,25 +113,28 @@ export function generateReportData(
     let sumGross = 0;
 
     const formattedRows = rows.map((r) => {
-      sumTaxable += r.taxable_amount_paise;
-      sumCgst += r.cgst_paise;
-      sumSgst += r.sgst_paise;
-      sumIgst += r.igst_paise;
-      sumGst += r.total_gst_paise;
-      sumGross += r.gross_invoice_amount_paise;
+      const sign = r.document_type === 'CREDIT_NOTE' ? -1 : 1;
+      sumTaxable += sign * r.taxable_amount_paise;
+      sumCgst += sign * r.cgst_paise;
+      sumSgst += sign * r.sgst_paise;
+      sumIgst += sign * r.igst_paise;
+      sumGst += sign * r.total_gst_paise;
+      sumGross += sign * r.gross_invoice_amount_paise;
       return {
         invoice_number: r.invoice_number,
+        doc_type: r.document_type || 'INVOICE',
         invoice_date: r.invoice_date,
         client_name: r.client_name,
         client_gstin: r.client_gstin || 'Unregistered',
         place_of_supply: r.place_of_supply_state_name,
         supply_type: r.supply_type,
-        taxable_amount: paiseToDecimalString(r.taxable_amount_paise),
-        cgst: paiseToDecimalString(r.cgst_paise),
-        sgst: paiseToDecimalString(r.sgst_paise),
-        igst: paiseToDecimalString(r.igst_paise),
-        total_gst: paiseToDecimalString(r.total_gst_paise),
-        gross_amount: paiseToDecimalString(r.gross_invoice_amount_paise),
+        reverse_charge: r.reverse_charge === 1 ? 'Yes' : 'No',
+        taxable_amount: paiseToDecimalString(sign * r.taxable_amount_paise),
+        cgst: paiseToDecimalString(sign * r.cgst_paise),
+        sgst: paiseToDecimalString(sign * r.sgst_paise),
+        igst: paiseToDecimalString(sign * r.igst_paise),
+        total_gst: paiseToDecimalString(sign * r.total_gst_paise),
+        gross_amount: paiseToDecimalString(sign * r.gross_invoice_amount_paise),
       };
     });
 
@@ -137,12 +142,14 @@ export function generateReportData(
       ...baseMeta,
       title: 'GST Collected Report',
       columns: [
-        { key: 'invoice_number', label: 'Invoice #' },
+        { key: 'invoice_number', label: 'Document #' },
+        { key: 'doc_type', label: 'Type' },
         { key: 'invoice_date', label: 'Date' },
         { key: 'client_name', label: 'Client' },
         { key: 'client_gstin', label: 'Client GSTIN' },
         { key: 'place_of_supply', label: 'Place of Supply' },
         { key: 'supply_type', label: 'Supply Type' },
+        { key: 'reverse_charge', label: 'RCM' },
         { key: 'taxable_amount', label: 'Taxable (INR)', align: 'right' },
         { key: 'cgst', label: 'CGST (INR)', align: 'right' },
         { key: 'sgst', label: 'SGST (INR)', align: 'right' },
@@ -163,6 +170,138 @@ export function generateReportData(
     };
   }
 
+  if (reportType === 'gstr1-summary') {
+    const params: (string | number)[] = [filter.businessId];
+    const extra = buildDateAndFyClause('i', 'invoice_date', 'financial_year', filter, params);
+    const rows = db
+      .prepare(
+        `SELECT i.document_type, i.gross_invoice_amount_paise,
+                c.gstin AS client_gstin, c.gst_treatment,
+                itd.supply_type, itd.taxable_amount_paise,
+                itd.cgst_paise, itd.sgst_paise, itd.igst_paise, itd.total_gst_paise
+         FROM invoices i
+         JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
+         JOIN invoice_tax_details itd ON itd.invoice_id = i.id AND itd.business_id = i.business_id
+         WHERE i.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}`
+      )
+      .all(...params) as Record<string, any>[];
+
+    type GstrBucket = {
+      table: string;
+      description: string;
+      count: number;
+      taxable: number;
+      cgst: number;
+      sgst: number;
+      igst: number;
+      totalGst: number;
+      gross: number;
+    };
+    const buckets = new Map<string, GstrBucket>();
+    const addToBucket = (
+      key: string,
+      table: string,
+      description: string,
+      sign: number,
+      r: Record<string, any>
+    ) => {
+      const b = buckets.get(key) || {
+        table,
+        description,
+        count: 0,
+        taxable: 0,
+        cgst: 0,
+        sgst: 0,
+        igst: 0,
+        totalGst: 0,
+        gross: 0,
+      };
+      b.count += 1;
+      b.taxable += sign * r.taxable_amount_paise;
+      b.cgst += sign * r.cgst_paise;
+      b.sgst += sign * r.sgst_paise;
+      b.igst += sign * r.igst_paise;
+      b.totalGst += sign * r.total_gst_paise;
+      b.gross += sign * r.gross_invoice_amount_paise;
+      buckets.set(key, b);
+    };
+
+    for (const r of rows) {
+      const sign = r.document_type === 'CREDIT_NOTE' ? -1 : 1;
+      if (r.document_type === 'CREDIT_NOTE' || r.document_type === 'DEBIT_NOTE') {
+        const reg = Boolean(r.client_gstin);
+        addToBucket(
+          reg ? '9B-REG' : '9B-UNREG',
+          reg ? 'Table 9B (CDNR)' : 'Table 9B (CDNUR)',
+          reg ? 'Credit / Debit Notes (Registered)' : 'Credit / Debit Notes (Unregistered)',
+          sign,
+          r
+        );
+      } else if (r.supply_type === 'ZERO_RATED') {
+        addToBucket('6A', 'Table 6A / 6B', 'Exports & SEZ Supplies (Zero-Rated)', 1, r);
+      } else if (r.supply_type === 'EXEMPT' || r.supply_type === 'NON_GST') {
+        addToBucket('8', 'Table 8', 'Exempt, Nil-Rated & Non-GST Supplies', 1, r);
+      } else if (r.client_gstin) {
+        addToBucket('4A', 'Table 4A (B2B)', 'Taxable Supplies to Registered Taxpayers', 1, r);
+      } else {
+        addToBucket('7', 'Table 7 (B2CS)', 'Taxable Supplies to Unregistered / B2C', 1, r);
+      }
+    }
+
+    const bucketList = Array.from(buckets.values());
+    let sumTaxable = 0;
+    let sumCgst = 0;
+    let sumSgst = 0;
+    let sumIgst = 0;
+    let sumGst = 0;
+    let sumGross = 0;
+    const formattedRows = bucketList.map((b) => {
+      sumTaxable += b.taxable;
+      sumCgst += b.cgst;
+      sumSgst += b.sgst;
+      sumIgst += b.igst;
+      sumGst += b.totalGst;
+      sumGross += b.gross;
+      return {
+        gstr1_table: b.table,
+        category: b.description,
+        doc_count: b.count,
+        taxable_amount: paiseToDecimalString(b.taxable),
+        cgst: paiseToDecimalString(b.cgst),
+        sgst: paiseToDecimalString(b.sgst),
+        igst: paiseToDecimalString(b.igst),
+        total_gst: paiseToDecimalString(b.totalGst),
+        gross_amount: paiseToDecimalString(b.gross),
+      };
+    });
+
+    return {
+      ...baseMeta,
+      title: 'GSTR-1 Table-Wise Summary',
+      columns: [
+        { key: 'gstr1_table', label: 'GSTR-1 Table' },
+        { key: 'category', label: 'Supply Category' },
+        { key: 'doc_count', label: 'Docs', align: 'right' },
+        { key: 'taxable_amount', label: 'Taxable (INR)', align: 'right' },
+        { key: 'cgst', label: 'CGST (INR)', align: 'right' },
+        { key: 'sgst', label: 'SGST (INR)', align: 'right' },
+        { key: 'igst', label: 'IGST (INR)', align: 'right' },
+        { key: 'total_gst', label: 'Total GST (INR)', align: 'right' },
+        { key: 'gross_amount', label: 'Total Value (INR)', align: 'right' },
+      ],
+      rows: formattedRows,
+      totals: {
+        doc_count: rows.length,
+        taxable_amount: paiseToDecimalString(sumTaxable),
+        cgst: paiseToDecimalString(sumCgst),
+        sgst: paiseToDecimalString(sumSgst),
+        igst: paiseToDecimalString(sumIgst),
+        total_gst: paiseToDecimalString(sumGst),
+        gross_amount: paiseToDecimalString(sumGross),
+      },
+    };
+  }
+
   if (reportType === 'gst-rate-wise') {
     const params: (string | number)[] = [filter.businessId];
     const extra = buildDateAndFyClause('i', 'invoice_date', 'financial_year', filter, params);
@@ -170,12 +309,13 @@ export function generateReportData(
       .prepare(
         `SELECT ii.gst_rate_bps, ii.gst_taxability, ii.sac_code,
                 COUNT(DISTINCT ii.invoice_id) AS invoice_count,
-                SUM(ii.taxable_value_paise) AS taxable_paise,
-                SUM(ii.cgst_paise) AS cgst_paise,
-                SUM(ii.sgst_paise) AS sgst_paise,
-                SUM(ii.igst_paise) AS igst_paise,
-                SUM(ii.total_gst_paise) AS total_gst_paise,
-                SUM(ii.line_total_paise) AS total_paise
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -ii.quantity_milli ELSE ii.quantity_milli END) AS net_qty_milli,
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -ii.taxable_value_paise ELSE ii.taxable_value_paise END) AS taxable_paise,
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -ii.cgst_paise ELSE ii.cgst_paise END) AS cgst_paise,
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -ii.sgst_paise ELSE ii.sgst_paise END) AS sgst_paise,
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -ii.igst_paise ELSE ii.igst_paise END) AS igst_paise,
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -ii.total_gst_paise ELSE ii.total_gst_paise END) AS total_gst_paise,
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -ii.line_total_paise ELSE ii.line_total_paise END) AS total_paise
          FROM invoice_items ii
          JOIN invoices i ON i.id = ii.invoice_id AND i.business_id = ii.business_id
          WHERE ii.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}
@@ -244,7 +384,7 @@ export function generateReportData(
     const extra = buildDateAndFyClause('t', 'deduction_date', 'financial_year', filter, params);
     const rows = db
       .prepare(
-        `SELECT t.*, c.name AS client_name, i.invoice_number
+        `SELECT t.*, c.name AS client_name, i.invoice_number, i.document_type
          FROM tds_transactions t
          JOIN clients c ON c.id = t.client_id AND c.business_id = t.business_id
          JOIN invoices i ON i.id = t.invoice_id AND i.business_id = t.business_id
@@ -256,8 +396,9 @@ export function generateReportData(
     let sumBase = 0;
     let sumTds = 0;
     const formattedRows = rows.map((r) => {
-      sumBase += r.deduction_base_paise;
-      sumTds += r.deducted_amount_paise;
+      const sign = r.document_type === 'CREDIT_NOTE' ? -1 : 1;
+      sumBase += sign * r.deduction_base_paise;
+      sumTds += sign * r.deducted_amount_paise;
       return {
         invoice_number: r.invoice_number,
         deduction_date: r.deduction_date,
@@ -266,8 +407,8 @@ export function generateReportData(
         client_pan: r.client_pan || '-',
         tds_section: r.tds_section,
         tds_rate: bpsToPercentString(r.tds_rate_bps),
-        deduction_base: paiseToDecimalString(r.deduction_base_paise),
-        tds_receivable: paiseToDecimalString(r.deducted_amount_paise),
+        deduction_base: paiseToDecimalString(sign * r.deduction_base_paise),
+        tds_receivable: paiseToDecimalString(sign * r.deducted_amount_paise),
         reconciliation_status: r.reconciliation_status,
       };
     });
@@ -301,7 +442,7 @@ export function generateReportData(
     const extra = buildDateAndFyClause('t', 'deduction_date', 'financial_year', filter, params);
     const rows = db
       .prepare(
-        `SELECT t.*, c.name AS client_name, i.invoice_number,
+        `SELECT t.*, c.name AS client_name, i.invoice_number, i.document_type,
                 cert.certificate_number AS linked_cert_number,
                 cert.verification_status AS cert_verification_status
          FROM tds_transactions t
@@ -318,11 +459,13 @@ export function generateReportData(
     let totalPending = 0;
 
     const formattedRows = rows.map((r) => {
-      totalDeducted += r.deducted_amount_paise;
+      const sign = r.document_type === 'CREDIT_NOTE' ? -1 : 1;
+      const signedTds = sign * r.deducted_amount_paise;
+      totalDeducted += signedTds;
       if (r.reconciliation_status === 'RECONCILED') {
-        totalReconciled += r.deducted_amount_paise;
+        totalReconciled += signedTds;
       } else {
-        totalPending += r.deducted_amount_paise;
+        totalPending += signedTds;
       }
       return {
         invoice_number: r.invoice_number,
@@ -330,7 +473,7 @@ export function generateReportData(
         client_pan: r.client_pan || '-',
         tds_section: r.tds_section,
         financial_year: r.financial_year,
-        deducted_amount: paiseToDecimalString(r.deducted_amount_paise),
+        deducted_amount: paiseToDecimalString(signedTds),
         form_16a_received: r.form_16a_received === 1 ? 'Yes' : 'No',
         certificate_reference: r.linked_cert_number || r.certificate_reference || '-',
         reconciliation_status: r.reconciliation_status,
@@ -367,10 +510,10 @@ export function generateReportData(
       .prepare(
         `SELECT c.id AS client_id, c.name AS client_name, c.pan AS client_pan,
                 COUNT(t.id) AS tx_count,
-                SUM(t.deduction_base_paise) AS total_base_paise,
-                SUM(t.deducted_amount_paise) AS total_tds_paise,
-                SUM(CASE WHEN t.reconciliation_status = 'RECONCILED' THEN t.deducted_amount_paise ELSE 0 END) AS reconciled_paise,
-                SUM(CASE WHEN t.reconciliation_status != 'RECONCILED' THEN t.deducted_amount_paise ELSE 0 END) AS pending_paise
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -t.deduction_base_paise ELSE t.deduction_base_paise END) AS total_base_paise,
+                SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -t.deducted_amount_paise ELSE t.deducted_amount_paise END) AS total_tds_paise,
+                SUM(CASE WHEN t.reconciliation_status = 'RECONCILED' THEN (CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -t.deducted_amount_paise ELSE t.deducted_amount_paise END) ELSE 0 END) AS reconciled_paise,
+                SUM(CASE WHEN t.reconciliation_status != 'RECONCILED' THEN (CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -t.deducted_amount_paise ELSE t.deducted_amount_paise END) ELSE 0 END) AS pending_paise
          FROM tds_transactions t
          JOIN clients c ON c.id = t.client_id AND c.business_id = t.business_id
          JOIN invoices i ON i.id = t.invoice_id AND i.business_id = t.business_id
@@ -485,17 +628,17 @@ export function generateReportData(
     .prepare(
       `SELECT i.financial_year,
               COUNT(i.id) AS invoice_count,
-              SUM(i.service_value_paise) AS service_value_paise,
-              SUM(i.discount_paise) AS discount_paise,
-              SUM(i.taxable_value_paise) AS taxable_value_paise,
-              SUM(itd.cgst_paise) AS cgst_paise,
-              SUM(itd.sgst_paise) AS sgst_paise,
-              SUM(itd.igst_paise) AS igst_paise,
-              SUM(i.gst_amount_paise) AS gst_amount_paise,
-              SUM(i.rounding_adjustment_paise) AS rounding_paise,
-              SUM(i.gross_invoice_amount_paise) AS gross_paise,
-              SUM(i.tds_deduction_paise) AS tds_paise,
-              SUM(i.net_payable_paise) AS net_payable_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.service_value_paise ELSE i.service_value_paise END) AS service_value_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.discount_paise ELSE i.discount_paise END) AS discount_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.taxable_value_paise ELSE i.taxable_value_paise END) AS taxable_value_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -itd.cgst_paise ELSE itd.cgst_paise END) AS cgst_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -itd.sgst_paise ELSE itd.sgst_paise END) AS sgst_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -itd.igst_paise ELSE itd.igst_paise END) AS igst_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.gst_amount_paise ELSE i.gst_amount_paise END) AS gst_amount_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.rounding_adjustment_paise ELSE i.rounding_adjustment_paise END) AS rounding_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.gross_invoice_amount_paise ELSE i.gross_invoice_amount_paise END) AS gross_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.tds_deduction_paise ELSE i.tds_deduction_paise END) AS tds_paise,
+              SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.net_payable_paise ELSE i.net_payable_paise END) AS net_payable_paise,
               SUM(i.actual_cash_received_paise) AS cash_received_paise,
               SUM(i.remaining_balance_paise) AS remaining_paise
        FROM invoices i

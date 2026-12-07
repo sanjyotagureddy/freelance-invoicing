@@ -16,6 +16,7 @@ export function registerReportRoutes(router: express.Router, ctx: DbContext): vo
   const VALID_REPORTS: ReportType[] = [
     'gst-collected',
     'gst-rate-wise',
+    'gstr1-summary',
     'tds-receivable',
     'tds-reconciliation',
     'client-tds',

@@ -40,6 +40,7 @@ interface AuditLog {
 const REPORTS = [
   { id: 'gst-collected', label: 'GST Collected Report' },
   { id: 'gst-rate-wise', label: 'GST Rate-Wise Report' },
+  { id: 'gstr1-summary', label: 'GSTR-1 Table-Wise Summary' },
   { id: 'tds-receivable', label: 'TDS Receivable Report' },
   { id: 'tds-reconciliation', label: 'TDS Reconciliation Report' },
   { id: 'client-tds', label: 'Client-Wise TDS Report' },

@@ -44,6 +44,7 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
   const [pageSize, setPageSize] = useState(15);
   const [gstEnabled, setGstEnabled] = useState(true);
   const [gstin, setGstin] = useState('');
+  const [lutArn, setLutArn] = useState('');
   const [registeredAddress, setRegisteredAddress] = useState('');
   const [stateCode, setStateCode] = useState('27');
   const [registrationType, setRegistrationType] = useState<GstRegistrationType>('REGULAR');
@@ -66,6 +67,7 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
     if (gstConfig) {
       setGstEnabled(gstConfig.gst_enabled === 1);
       setGstin(gstConfig.gstin || '');
+      setLutArn(gstConfig.lut_arn || '');
       setRegisteredAddress(gstConfig.registered_address);
       setStateCode(gstConfig.state_code);
       setRegistrationType(gstConfig.registration_type);
@@ -92,6 +94,7 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
         body: JSON.stringify({
           gst_enabled: gstEnabled,
           gstin: gstin.trim() || null,
+          lut_arn: lutArn.trim() || null,
           registered_address: registeredAddress,
           state_code: stateCode,
           registration_type: registrationType,
@@ -295,6 +298,19 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
                   required
                 />
               </div>
+
+              {(registrationType === 'EXPORT' || registrationType === 'SEZ' || Boolean(lutArn)) && (
+                <div>
+                  <Label htmlFor="gst-lut-arn">LUT ARN (Export / SEZ without IGST)</Label>
+                  <Input
+                    id="gst-lut-arn"
+                    value={lutArn}
+                    onChange={(e) => setLutArn(e.target.value)}
+                    placeholder="e.g. AD270426001234A"
+                    className="font-mono"
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>

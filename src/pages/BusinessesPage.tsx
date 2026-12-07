@@ -58,6 +58,7 @@ export const BusinessesPage: React.FC<Props> = ({
   const [pan, setPan] = useState('');
   const [signatoryName, setSignatoryName] = useState('');
   const [signatureImageData, setSignatureImageData] = useState<string | null>(null);
+  const [showStamp, setShowStamp] = useState(true);
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [currency, setCurrency] = useState('INR');
@@ -97,6 +98,7 @@ export const BusinessesPage: React.FC<Props> = ({
       setPan(biz.pan || '');
       setSignatoryName(biz.signatory_name || '');
       setSignatureImageData(biz.signature_image_data || null);
+      setShowStamp((biz.show_stamp ?? 1) === 1);
       setEmail(biz.email || '');
       setPhone(biz.phone || '');
       setCurrency(biz.base_currency);
@@ -114,6 +116,7 @@ export const BusinessesPage: React.FC<Props> = ({
       setPan('');
       setSignatoryName('');
       setSignatureImageData(null);
+      setShowStamp(true);
       setEmail('');
       setPhone('');
       setCurrency('INR');
@@ -142,6 +145,7 @@ export const BusinessesPage: React.FC<Props> = ({
             pan: pan.trim() || null,
             signatory_name: signatoryName.trim() || null,
             signature_image_data: signatureImageData,
+            show_stamp: showStamp,
             email: email.trim() || null,
             phone: phone.trim() || null,
             base_currency: currency,
@@ -164,6 +168,7 @@ export const BusinessesPage: React.FC<Props> = ({
             pan: pan.trim() || null,
             signatory_name: signatoryName.trim() || null,
             signature_image_data: signatureImageData,
+            show_stamp: showStamp,
             email: email.trim() || null,
             phone: phone.trim() || null,
             base_currency: currency,
@@ -301,7 +306,7 @@ export const BusinessesPage: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-[1680px] mx-auto space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
@@ -320,13 +325,13 @@ export const BusinessesPage: React.FC<Props> = ({
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,420px),1fr))] gap-4">
         {businesses.map((biz) => {
           const isCurrent = activeBusiness?.id === biz.id;
           return (
             <Card
               key={biz.id}
-              className={`p-5 transition-all ${
+              className={`p-5 flex flex-col justify-between transition-all ${
                 isCurrent
                   ? 'border-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]/30 shadow-sm'
                   : 'border-[var(--border-strong)] hover:border-[var(--accent-primary)]/60'
@@ -382,7 +387,7 @@ export const BusinessesPage: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-4 gap-2 mt-4 pt-3 border-t border-[var(--border-default)] text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 px-3.5 py-2.5 text-xs">
                 <div>
                   <div className="text-[var(--text-muted)] text-xs uppercase font-semibold">
                     Format
@@ -418,14 +423,9 @@ export const BusinessesPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-[var(--border-default)]">
+              <div className="flex flex-wrap items-center gap-2 mt-4 pt-3 border-t border-[var(--border-default)]">
                 {isAdmin && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="w-full justify-center"
-                    onClick={() => openModal(biz)}
-                  >
+                  <Button size="sm" variant="outline" onClick={() => openModal(biz)}>
                     <PencilSimple
                       className="h-3.5 w-3.5 text-[var(--accent-primary)]"
                       aria-hidden="true"
@@ -434,17 +434,12 @@ export const BusinessesPage: React.FC<Props> = ({
                   </Button>
                 )}
                 {canWrite && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="w-full justify-center"
-                    onClick={() => setServicesBiz(biz)}
-                  >
+                  <Button size="sm" variant="outline" onClick={() => setServicesBiz(biz)}>
                     <CurrencyInr
                       className="h-3.5 w-3.5 text-[var(--status-success)]"
                       aria-hidden="true"
                     />
-                    <span>Business default rates</span>
+                    <span>Default Rates</span>
                   </Button>
                 )}
                 {onNavigateTab && biz.is_active === 1 && (
@@ -452,7 +447,6 @@ export const BusinessesPage: React.FC<Props> = ({
                     <Button
                       size="sm"
                       variant="outline"
-                      className="w-full justify-center"
                       onClick={async () => {
                         if (!isCurrent) await handleActivate(biz);
                         onNavigateTab('setup');
@@ -467,7 +461,6 @@ export const BusinessesPage: React.FC<Props> = ({
                     <Button
                       size="sm"
                       variant="outline"
-                      className="w-full justify-center"
                       onClick={async () => {
                         if (!isCurrent) await handleActivate(biz);
                         onNavigateTab('banking');
@@ -483,12 +476,7 @@ export const BusinessesPage: React.FC<Props> = ({
                 )}
                 {isAdmin && (
                   <>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="w-full justify-center"
-                      onClick={() => void openAccessModal(biz)}
-                    >
+                    <Button size="sm" variant="outline" onClick={() => void openAccessModal(biz)}>
                       <ShieldCheck
                         className="h-3.5 w-3.5 text-[var(--accent-primary)]"
                         aria-hidden="true"
@@ -498,7 +486,7 @@ export const BusinessesPage: React.FC<Props> = ({
                     <Button
                       size="sm"
                       variant="danger"
-                      className="w-full justify-center"
+                      className="sm:ml-auto"
                       disabled={businesses.length <= 1}
                       title={
                         businesses.length <= 1
@@ -536,7 +524,8 @@ export const BusinessesPage: React.FC<Props> = ({
               legalName !== editing.legal_name ||
               address !== editing.address ||
               pan !== (editing.pan || '') ||
-              invoicePrefix !== editing.invoice_prefix
+              invoicePrefix !== editing.invoice_prefix ||
+              showStamp !== ((editing.show_stamp ?? 1) === 1)
             : name.trim() !== '' || legalName.trim() !== '' || address.trim() !== '')
         )}
       >
@@ -674,6 +663,21 @@ export const BusinessesPage: React.FC<Props> = ({
                   />
                 </div>
               )}
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-default)]">
+                <div>
+                  <span className="text-xs font-medium text-[var(--text-primary)] block">
+                    Show Company Stamp / Seal on Invoice PDFs
+                  </span>
+                  <span className="text-xs text-[var(--text-muted)]">
+                    Authorised Signature always stays visible; toggle off to hide the stamp slot.
+                  </span>
+                </div>
+                <Switch
+                  aria-label="Show Company Stamp / Seal on Invoice PDFs"
+                  checked={showStamp}
+                  onCheckedChange={setShowStamp}
+                />
+              </div>
             </div>
 
             <div>

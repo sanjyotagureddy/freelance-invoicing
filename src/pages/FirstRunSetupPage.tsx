@@ -8,9 +8,7 @@ import {
   FolderOpen,
   HardDrive,
   Key,
-  Moon,
   ShieldCheck,
-  Sun,
   UserPlus,
 } from '@phosphor-icons/react';
 import type { LegalDocId } from '../../shared/legal';
@@ -25,10 +23,10 @@ import {
 import { apiRequest, getFieldErrorMap, setAuthToken } from '../api';
 import { DirectoryPickerDialog } from '../components/DirectoryPickerDialog';
 import { LegalModal } from '../components/LegalModal';
+import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { Alert } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
 import { Input, Label } from '../components/ui/input';
-import { useTheme } from '../lib/theme';
 
 export function FirstRunSetupPage({
   hasExistingBusinesses,
@@ -39,7 +37,6 @@ export function FirstRunSetupPage({
   requiresSetupCode?: boolean;
   onComplete: (user: UserDTO) => void;
 }) {
-  const { theme, toggleTheme } = useTheme();
   const [step, setStep] = useState<'account' | 'backup'>('account');
   const [createdUser, setCreatedUser] = useState<UserDTO | null>(null);
   const [setupDirPickerOpen, setSetupDirPickerOpen] = useState(false);
@@ -188,19 +185,9 @@ export function FirstRunSetupPage({
       style={{ background: 'var(--hero-gradient)' }}
       className="relative min-h-screen flex items-center justify-center p-6"
     >
-      <button
-        type="button"
-        onClick={toggleTheme}
-        aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-        className="absolute right-5 top-5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--sidebar-card-border)] bg-[var(--sidebar-card)] px-3 py-1.5 text-xs font-medium text-[var(--sidebar-text)] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-      >
-        {theme === 'dark' ? (
-          <Sun className="h-4 w-4 text-amber-300" aria-hidden="true" />
-        ) : (
-          <Moon className="h-4 w-4 text-[var(--sidebar-text)]" aria-hidden="true" />
-        )}
-        <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
-      </button>
+      <div className="absolute right-5 top-5">
+        <ThemeSwitcher hero />
+      </div>
 
       <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
         <div className="text-white space-y-5 p-2">

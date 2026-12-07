@@ -4,6 +4,7 @@ import type {
   DiscountType,
   GstRegistrationType,
   GstTaxabilityType,
+  InvoiceDocumentType,
   InvoiceStatus,
   InvoiceTemplateLayoutStyle,
   PricingMode,
@@ -62,6 +63,7 @@ export interface BusinessRow {
   deleted_by: string | null;
   signatory_name: string | null;
   signature_image_data: string | null;
+  show_stamp: number;
   signing_public_key_pem: string | null;
   signing_private_key_encrypted: string | null;
   signing_key_fingerprint: string | null;
@@ -125,6 +127,11 @@ export interface InvoiceRow {
   place_of_supply_state_code: string;
   place_of_supply_state_name: string;
   status: InvoiceStatus;
+  document_type: InvoiceDocumentType;
+  original_invoice_id: number | null;
+  reverse_charge: number;
+  is_pure_agent_reimbursement: number;
+  lut_arn: string | null;
   currency: string;
   pricing_mode: PricingMode;
   discount_type: DiscountType;
@@ -196,6 +203,7 @@ export interface InvoiceTaxDetailRow {
   supply_type: SupplyType;
   auto_determined_supply_type: SupplyType;
   is_supply_type_overridden: number;
+  reverse_charge: number;
   override_reason: string | null;
   authorized_by: string | null;
   pricing_mode: PricingMode;
@@ -275,6 +283,7 @@ export interface InvoiceTemplateRow {
   show_upi_qr: number;
   show_amount_in_words: number;
   show_signature: number;
+  show_stamp: number;
   show_qr_code: number;
   is_default: number;
 }

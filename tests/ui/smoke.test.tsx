@@ -7,11 +7,17 @@ import { ToastProvider } from '../../src/lib/toast';
 import { LoginPage } from '../../src/pages/LoginPage';
 import { FirstRunSetupPage } from '../../src/pages/FirstRunSetupPage';
 import { InvoicesTab } from '../../src/components/InvoicesTab';
+import { InvoiceLineItemsSection } from '../../src/components/invoices/InvoiceLineItemsSection';
+import {
+  defaultLineDraft,
+  type LineDraft,
+} from '../../src/components/invoices/invoiceBuilderReducer';
 import {
   InvoiceListSection,
   type InvoiceSummaryRow,
 } from '../../src/components/InvoiceListSection';
 import { AboutLegalSection } from '../../src/pages/settings/AboutLegalSection';
+import { ThemeSwitcher } from '../../src/components/ThemeSwitcher';
 import { Dialog, DialogBody, DialogHeader } from '../../src/components/ui/dialog';
 import { TabsList, TabsPanel } from '../../src/components/ui/tabs';
 import type {
@@ -232,7 +238,19 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
         description: null,
         item_kind: 'SERVICE',
         sac_code: '998314',
-        default_unit_price_paise: 2500000,
+        default_unit_price_paise: 100000,
+        gst_rate_id: 1,
+        gst_taxability: 'TAXABLE',
+        is_active: 1,
+      },
+      {
+        id: 2,
+        business_id: 1,
+        name: 'Retainer / Advisory Fee',
+        description: null,
+        item_kind: 'SERVICE',
+        sac_code: '998311',
+        default_unit_price_paise: 3000000,
         gst_rate_id: 1,
         gst_taxability: 'TAXABLE',
         is_active: 1,
@@ -297,6 +315,24 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     const newInvBtns = await screen.findAllByRole('button', { name: /new invoice/i });
     fireEvent.click(newInvBtns[0]);
     expect(await screen.findByText(/new tax invoice/i)).toBeInTheDocument();
+
+    // Consultant Charges defaults to 30 days @ per-day rate
+    const daysInput = screen.getByLabelText('Days') as HTMLInputElement;
+    const rateInput = screen.getByLabelText('Per-Day Rate (₹/day)') as HTMLInputElement;
+    expect(daysInput.value).toBe('30');
+    expect(rateInput.value).toBe('1000.00');
+    expect(screen.getByText(/30 days ×/)).toHaveTextContent('30 days × ₹1,000.00/day = ₹30,000.00');
+
+    fireEvent.change(daysInput, { target: { value: '22' } });
+    expect(screen.getByText(/22 days ×/)).toBeInTheDocument();
+    expect(screen.getByText(/₹22,000\.00/)).toBeInTheDocument();
+
+    // Switching to another service preset resets back to Quantity = 1
+    fireEvent.change(screen.getByLabelText('Service / Expense Preset'), { target: { value: '2' } });
+    expect((screen.getByLabelText('Quantity') as HTMLInputElement).value).toBe('1');
+    fireEvent.change(screen.getByLabelText('Service / Expense Preset'), { target: { value: '1' } });
+    expect((screen.getByLabelText('Days') as HTMLInputElement).value).toBe('30');
+
     await assertAccessible(container);
 
     fireEvent.click(screen.getByRole('button', { name: /create & issue invoice/i }));
@@ -540,5 +576,87 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
 
     await screen.findByText('Invalid username format');
     expect(screen.getByText('Password is required')).toBeInTheDocument();
+  });
+
+  it('InvoiceLineItemsSection computes fuel sub-item amount from Distance (km) and Rs/km rate', async () => {
+    const fuelService: ServiceItem = {
+      id: 9,
+      business_id: 1,
+      name: 'Fuel & Mileage Expense (Petrol / Diesel / CNG)',
+      description: 'Fuel reimbursement',
+      item_kind: 'EXPENSE',
+      sac_code: '996411',
+      default_unit_price_paise: 1200,
+      gst_rate_id: null,
+      gst_taxability: 'NON_GST',
+      is_active: 1,
+      created_at: '2026-04-01',
+      updated_at: '2026-04-01',
+    };
+
+    function FuelHarness() {
+      const [lines, setLines] = React.useState<LineDraft[]>([
+        {
+          ...defaultLineDraft(),
+          serviceId: '9',
+          itemKind: 'EXPENSE',
+          description: fuelService.name,
+          unitPrice: '12.00',
+        },
+      ]);
+      return (
+        <InvoiceLineItemsSection
+          businessId={1}
+          lines={lines}
+          services={[fuelService]}
+          gstRates={[]}
+          onSetLines={setLines}
+          onOpenRatesModal={() => {}}
+          onRefresh={() => {}}
+          onMessage={() => {}}
+        />
+      );
+    }
+
+    renderWithProviders(<FuelHarness />);
+    expect(screen.getByLabelText('Distance (km)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Rate (₹/km)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /add sub-item/i }));
+    const labelInput = screen.getByLabelText('Line 1 sub-item 1');
+    const fuelSelect = screen.getByLabelText('Line 1 sub-item 1 fuel type');
+    const distanceInput = screen.getByLabelText('Line 1 sub-item 1 distance in km');
+    const rateInput = screen.getByLabelText('Line 1 sub-item 1 rate per km');
+    const amountInput = screen.getByLabelText('Line 1 sub-item 1 amount');
+
+    expect((rateInput as HTMLInputElement).value).toBe('12.00');
+    fireEvent.change(labelInput, { target: { value: 'Client site visit' } });
+    fireEvent.change(fuelSelect, { target: { value: 'PETROL' } });
+    fireEvent.change(distanceInput, { target: { value: '42.5' } });
+
+    expect((amountInput as HTMLInputElement).value).toBe('510.00');
+    expect((screen.getByLabelText('Line Total (₹, Auto)') as HTMLInputElement).value).toBe(
+      '510.00'
+    );
+  });
+
+  it('ThemeSwitcher switches across light and dark themes and updates DOM attributes', async () => {
+    const { container } = renderWithProviders(<ThemeSwitcher />);
+    const trigger = screen.getByRole('button', { name: /change color theme/i });
+    await assertAccessible(container);
+
+    fireEvent.click(trigger);
+    await assertAccessible(container);
+
+    fireEvent.click(screen.getByRole('button', { name: /ledger mint/i }));
+    expect(document.documentElement.dataset.theme).toBe('emerald');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(window.localStorage.getItem('lekhyra_theme')).toBe('emerald');
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: /deep nebula/i }));
+    expect(document.documentElement.dataset.theme).toBe('ocean');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(window.localStorage.getItem('lekhyra_theme')).toBe('ocean');
   });
 });

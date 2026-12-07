@@ -23,7 +23,10 @@ import {
 
 export interface InvoiceSummaryRow {
   id: number;
+  client_id?: number;
   invoice_number: string;
+  document_type?: 'INVOICE' | 'CREDIT_NOTE' | 'DEBIT_NOTE';
+  original_invoice_id?: number | null;
   invoice_date: string;
   billing_period_from?: string | null;
   billing_period_to?: string | null;
@@ -31,6 +34,7 @@ export interface InvoiceSummaryRow {
   billing_period_label?: string | null;
   financial_year: string;
   client_name: string;
+  place_of_supply_state_code?: string | null;
   place_of_supply_state_name: string;
   supply_type: string;
   taxable_value_paise: number;
@@ -388,8 +392,18 @@ export const InvoiceListSection: React.FC<Props> = ({
                             </strong>
                           )}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--text-muted)] whitespace-nowrap">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)] whitespace-nowrap">
                           <span>FY {inv.financial_year}</span>
+                          {inv.document_type === 'CREDIT_NOTE' && (
+                            <span className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                              Credit Note
+                            </span>
+                          )}
+                          {inv.document_type === 'DEBIT_NOTE' && (
+                            <span className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
+                              Debit Note
+                            </span>
+                          )}
                           {(inv.revision_number ?? 0) > 0 && (
                             <span
                               className="inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-semibold bg-[var(--status-warning-bg)] text-[var(--status-warning)] border border-[var(--status-warning-border)]"
