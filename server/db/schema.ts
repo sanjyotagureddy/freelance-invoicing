@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE,
   full_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
+  pin_hash TEXT,
+  pin_updated_at TEXT,
   role TEXT NOT NULL DEFAULT 'accountant' CHECK (role IN ('admin', 'accountant', 'viewer')),
   access_scope TEXT NOT NULL DEFAULT 'SELECTED' CHECK (access_scope IN ('ALL', 'SELECTED')),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
@@ -97,6 +99,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
   auto_backup_frequency TEXT NOT NULL DEFAULT 'daily' CHECK (auto_backup_frequency IN ('daily', 'weekly', 'on_close')),
   max_backups_to_keep INTEGER NOT NULL DEFAULT 10,
   include_key_in_backup INTEGER NOT NULL DEFAULT 0 CHECK (include_key_in_backup IN (0, 1)),
+  auto_lock_minutes INTEGER NOT NULL DEFAULT 0 CHECK (auto_lock_minutes >= 0),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -215,6 +218,8 @@ CREATE TABLE IF NOT EXISTS clients (
   default_tds_rule_id INTEGER,
   tds_override_mode TEXT CHECK (tds_override_mode IS NULL OR tds_override_mode IN ('EXCLUSIVE_OF_GST', 'INCLUSIVE_OF_GST', 'CUSTOM_BASE', 'NO_TDS')),
   preferred_bank_account_id INTEGER,
+  notes TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]',
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -222,6 +227,21 @@ CREATE TABLE IF NOT EXISTS clients (
   FOREIGN KEY (default_gst_rate_id) REFERENCES gst_rates(id) ON DELETE SET NULL,
   FOREIGN KEY (default_tds_rule_id) REFERENCES tds_rules(id) ON DELETE SET NULL,
   FOREIGN KEY (preferred_bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS client_contacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER NOT NULL,
+  business_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  role_title TEXT,
+  email TEXT,
+  phone TEXT,
+  is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE,
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS services (
@@ -537,6 +557,66 @@ CREATE INDEX IF NOT EXISTS idx_tds_certs_business_fy ON tds_certificates(busines
 CREATE INDEX IF NOT EXISTS idx_payments_business_bank ON payments(business_id, bank_account_id, payment_date);
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(business_id, invoice_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_business_entity ON audit_logs(business_id, entity_type, entity_id, created_at);
+
+CREATE TABLE IF NOT EXISTS quotes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  client_id INTEGER NOT NULL,
+  template_id INTEGER,
+  bank_account_id INTEGER,
+  quote_number TEXT NOT NULL,
+  quote_type TEXT NOT NULL DEFAULT 'QUOTE' CHECK (quote_type IN ('QUOTE', 'ESTIMATE', 'PROFORMA')),
+  status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'SENT', 'ACCEPTED', 'DECLINED', 'CONVERTED')),
+  quote_date TEXT NOT NULL,
+  valid_until TEXT,
+  place_of_supply_state_code TEXT NOT NULL,
+  place_of_supply_state_name TEXT NOT NULL,
+  taxable_value_paise INTEGER NOT NULL DEFAULT 0,
+  gst_amount_paise INTEGER NOT NULL DEFAULT 0,
+  gross_amount_paise INTEGER NOT NULL DEFAULT 0,
+  tds_amount_paise INTEGER NOT NULL DEFAULT 0,
+  net_payable_paise INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL,
+  notes TEXT,
+  converted_invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+  converted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+  FOREIGN KEY (template_id) REFERENCES invoice_templates(id) ON DELETE SET NULL,
+  FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL,
+  UNIQUE (business_id, quote_number)
+);
+
+CREATE TABLE IF NOT EXISTS recurring_invoices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  client_id INTEGER NOT NULL,
+  template_id INTEGER,
+  bank_account_id INTEGER,
+  title TEXT NOT NULL,
+  frequency TEXT NOT NULL CHECK (frequency IN ('WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY')),
+  start_date TEXT NOT NULL,
+  next_run_date TEXT NOT NULL,
+  last_run_date TEXT,
+  end_date TEXT,
+  due_days INTEGER NOT NULL DEFAULT 15,
+  auto_issue INTEGER NOT NULL DEFAULT 0 CHECK (auto_issue IN (0, 1)),
+  payload_json TEXT NOT NULL,
+  estimated_gross_paise INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+  FOREIGN KEY (template_id) REFERENCES invoice_templates(id) ON DELETE SET NULL,
+  FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quotes_business_date ON quotes(business_id, quote_date, status);
+CREATE INDEX IF NOT EXISTS idx_recurring_invoices_due ON recurring_invoices(business_id, is_active, next_run_date);
 
 CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
 BEFORE UPDATE ON audit_logs

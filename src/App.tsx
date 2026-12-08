@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Buildings, FolderOpen, PlusCircle, ShieldCheck } from '@phosphor-icons/react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Buildings, FolderOpen, LockKey, PlusCircle, ShieldCheck } from '@phosphor-icons/react';
 import type { LegalDocId } from '../shared/legal';
 import {
   APP_NAME,
@@ -15,6 +15,7 @@ import {
   setPdfPreviewHandler,
   setUnauthorizedHandler,
 } from './api';
+import { AppLockScreen } from './components/AppLockScreen';
 import { AppSidebar, type TabId } from './components/AppSidebar';
 import { BankingTab } from './components/BankingTab';
 import { DirectoryPickerDialog } from './components/DirectoryPickerDialog';
@@ -42,10 +43,19 @@ import { FirstRunSetupPage } from './pages/FirstRunSetupPage';
 import { LoginPage } from './pages/LoginPage';
 import { SettingsPage } from './pages/SettingsPage';
 
+const LOCK_STORAGE_KEY = 'lekhyra_screen_locked';
+
 function AppShell() {
   const { notify } = useToast();
   const [user, setUser] = useState<UserDTO | null>(null);
   const [booting, setBooting] = useState(true);
+  const [isLocked, setIsLocked] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(LOCK_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [backendError, setBackendError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [hasExistingBusinesses, setHasExistingBusinesses] = useState(false);
@@ -91,9 +101,11 @@ function AppShell() {
   const [detailInvoiceId, setDetailInvoiceId] = useState<number | null>(null);
   const [invoiceRefreshKey, setInvoiceRefreshKey] = useState(0);
   const [newInvoiceTrigger, setNewInvoiceTrigger] = useState(0);
-  const [reviseRequest, setReviseRequest] = useState<{ invoiceId: number; nonce: number } | null>(
-    null
-  );
+  const [reviseRequest, setReviseRequest] = useState<{
+    invoiceId: number;
+    mode?: 'revise' | 'duplicate' | 'next_month' | 'credit_note';
+    nonce: number;
+  } | null>(null);
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
   const [pdfPreview, setPdfPreview] = useState<PdfPreviewItem | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -127,10 +139,29 @@ function AppShell() {
     return () => window.removeEventListener('lekhyra-update-result', handleUpdateResult);
   }, []);
 
+  const lockWorkspace = useCallback(() => {
+    setIsLocked(true);
+    try {
+      window.sessionStorage.setItem(LOCK_STORAGE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const unlockWorkspace = useCallback(() => {
+    setIsLocked(false);
+    try {
+      window.sessionStorage.removeItem(LOCK_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setUser(null);
       setSettings(null);
+      unlockWorkspace();
     });
     setPdfPreviewHandler((next) => {
       setPdfPreview((prev) => {
@@ -142,7 +173,7 @@ function AppShell() {
       setUnauthorizedHandler(null);
       setPdfPreviewHandler(null);
     };
-  }, []);
+  }, [unlockWorkspace]);
 
   const checkBootStatus = useCallback(async () => {
     setBooting(true);
@@ -181,7 +212,7 @@ function AppShell() {
   }, [checkBootStatus]);
 
   useEffect(() => {
-    if (!user || user.mustChangePassword) return;
+    if (!user || user.mustChangePassword || isLocked) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('[role="dialog"]')) return;
       const target = e.target as HTMLElement | null;
@@ -233,15 +264,72 @@ function AppShell() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user]);
+  }, [user, isLocked]);
+
+  const autoLockMinutes = settings?.autoLockMinutes ?? 0;
 
   useEffect(() => {
-    if (user && selectedBusinessId) {
-      void loadBusinessContext(selectedBusinessId);
+    if (!user || user.mustChangePassword || isLocked || autoLockMinutes <= 0) return;
+    const timeoutMs = autoLockMinutes * 60_000;
+    let timer = window.setTimeout(lockWorkspace, timeoutMs);
+    const resetTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(lockWorkspace, timeoutMs);
+    };
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, resetTimer, { passive: true });
     }
-  }, [user, selectedBusinessId, loadBusinessContext]);
+    return () => {
+      window.clearTimeout(timer);
+      for (const evt of events) {
+        window.removeEventListener(evt, resetTimer);
+      }
+    };
+  }, [user, isLocked, autoLockMinutes, lockWorkspace]);
+
+  const recurringCheckedBizRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    if (!user || !selectedBusinessId) return;
+    void loadBusinessContext(selectedBusinessId);
+    if (
+      user.role !== 'viewer' &&
+      !user.mustChangePassword &&
+      !recurringCheckedBizRef.current.has(selectedBusinessId)
+    ) {
+      recurringCheckedBizRef.current.add(selectedBusinessId);
+      void apiRequest<{
+        count: number;
+        generated: Array<{ invoiceNumber: string; title: string }>;
+      }>(`/businesses/${selectedBusinessId}/recurring-invoices/run-due`, {
+        method: 'POST',
+        body: '{}',
+      })
+        .then((res) => {
+          if (res.count > 0) {
+            setInvoiceRefreshKey((k) => k + 1);
+            notify({
+              type: 'info',
+              title: `Generated ${res.count} Recurring Invoice Draft(s)`,
+              description: res.generated.map((g) => g.invoiceNumber).join(', '),
+            });
+          }
+        })
+        .catch(() => {
+          // Ignore startup recurring check errors (e.g. offline/uninitialized)
+        });
+    }
+  }, [user, selectedBusinessId, loadBusinessContext, notify]);
 
   const handleLogin = async (loggedIn: UserDTO) => {
+    unlockWorkspace();
     setUser(loggedIn);
     await loadWorkspace();
     setActiveTab('dashboard');
@@ -254,6 +342,7 @@ function AppShell() {
     } catch {
       // ignore
     }
+    unlockWorkspace();
     setAuthToken(null);
     setUser(null);
     setSettings(null);
@@ -366,6 +455,19 @@ function AppShell() {
     );
   }
 
+  if (isLocked) {
+    return (
+      <AppLockScreen
+        user={user}
+        onUnlocked={(updatedUser) => {
+          setUser(updatedUser);
+          unlockWorkspace();
+        }}
+        onLogout={() => void handleLogout()}
+      />
+    );
+  }
+
   const activeBusiness = businesses.find((b) => b.id === selectedBusinessId) || null;
 
   return (
@@ -440,6 +542,17 @@ function AppShell() {
             )}
 
             <ThemeSwitcher />
+
+            <Button
+              size="sm"
+              variant="outline"
+              title="Lock workspace"
+              aria-label="Lock workspace"
+              onClick={lockWorkspace}
+            >
+              <LockKey className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Lock</span>
+            </Button>
           </div>
         </header>
 
@@ -740,7 +853,12 @@ function AppShell() {
           )}
 
           {activeTab === 'settings' && (
-            <SettingsPage currentUser={user} settings={settings} onSettingsUpdated={setSettings} />
+            <SettingsPage
+              currentUser={user}
+              settings={settings}
+              onSettingsUpdated={setSettings}
+              onUserUpdated={setUser}
+            />
           )}
         </main>
 
@@ -841,7 +959,22 @@ function AppShell() {
           onModifyInvoice={(id) => {
             setDetailInvoiceId(null);
             setActiveTab('invoices');
-            setReviseRequest({ invoiceId: id, nonce: Date.now() });
+            setReviseRequest({ invoiceId: id, mode: 'revise', nonce: Date.now() });
+          }}
+          onDuplicateInvoice={(id) => {
+            setDetailInvoiceId(null);
+            setActiveTab('invoices');
+            setReviseRequest({ invoiceId: id, mode: 'duplicate', nonce: Date.now() });
+          }}
+          onBillNextMonth={(id) => {
+            setDetailInvoiceId(null);
+            setActiveTab('invoices');
+            setReviseRequest({ invoiceId: id, mode: 'next_month', nonce: Date.now() });
+          }}
+          onCreateCreditNote={(id) => {
+            setDetailInvoiceId(null);
+            setActiveTab('invoices');
+            setReviseRequest({ invoiceId: id, mode: 'credit_note', nonce: Date.now() });
           }}
         />
       )}

@@ -1,0 +1,135 @@
+import React, { useState } from 'react';
+import { Key, LockKey, SignOut } from '@phosphor-icons/react';
+import { APP_NAME, type UserDTO } from '../../shared/types';
+import { apiRequest } from '../api';
+import { Alert } from './ui/alert';
+import { Button } from './ui/button';
+import { Card, CardContent, CardDescription, CardHeader } from './ui/card';
+import { Input, Label } from './ui/input';
+
+interface AppLockScreenProps {
+  user: UserDTO;
+  onUnlocked: (updatedUser: UserDTO) => void;
+  onLogout: () => void;
+}
+
+export const AppLockScreen: React.FC<AppLockScreenProps> = ({ user, onUnlocked, onLogout }) => {
+  const [mode, setMode] = useState<'pin' | 'password'>(user.hasPin ? 'pin' : 'password');
+  const [secret, setSecret] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const trimmed = secret.trim();
+    if (!trimmed) {
+      setError(mode === 'pin' ? 'Please enter your Quick PIN.' : 'Please enter your password.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{ user: UserDTO }>('/auth/unlock', {
+        method: 'POST',
+        body: JSON.stringify(mode === 'pin' ? { pin: trimmed } : { password: secret }),
+      });
+      setSecret('');
+      onUnlocked(res.user);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const switchMode = (nextMode: 'pin' | 'password') => {
+    setMode(nextMode);
+    setSecret('');
+    setError(null);
+  };
+
+  return (
+    <main
+      aria-labelledby="app-lock-title"
+      className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center p-6"
+    >
+      <Card className="w-full max-w-md shadow-xl">
+        <CardHeader className="text-center space-y-2">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]">
+            <LockKey className="h-6 w-6" weight="duotone" aria-hidden="true" />
+          </div>
+          <h1
+            id="app-lock-title"
+            className="text-xl font-semibold tracking-tight text-[var(--text-primary)]"
+          >
+            {APP_NAME} Locked
+          </h1>
+          <CardDescription>
+            Signed in as <strong className="text-[var(--text-primary)]">{user.fullName}</strong> (@
+            {user.username}). Enter your {mode === 'pin' ? 'Quick PIN' : 'account password'} to
+            resume.
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="space-y-4">
+          {error && (
+            <Alert variant="danger" title="Unlock Failed">
+              {error}
+            </Alert>
+          )}
+
+          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+            <div>
+              <Label htmlFor="app-unlock-secret">
+                {mode === 'pin' ? 'Quick PIN (4–8 digits)' : 'Account Password'}
+              </Label>
+              <Input
+                id="app-unlock-secret"
+                type="password"
+                inputMode={mode === 'pin' ? 'numeric' : undefined}
+                pattern={mode === 'pin' ? '[0-9]{4,8}' : undefined}
+                maxLength={mode === 'pin' ? 8 : undefined}
+                autoComplete="current-password"
+                autoFocus
+                value={secret}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSecret(mode === 'pin' ? val.replace(/\D/g, '').slice(0, 8) : val);
+                }}
+                placeholder={mode === 'pin' ? '••••' : 'Enter your password'}
+              />
+            </div>
+
+            <Button type="submit" variant="primary" className="w-full" disabled={submitting}>
+              <Key className="h-4 w-4" aria-hidden="true" />
+              <span>{submitting ? 'Verifying...' : 'Unlock Workspace'}</span>
+            </Button>
+          </form>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-default)]">
+            {user.hasPin ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => switchMode(mode === 'pin' ? 'password' : 'pin')}
+              >
+                {mode === 'pin' ? 'Use Account Password' : 'Use Quick PIN'}
+              </Button>
+            ) : (
+              <span className="text-xs text-[var(--text-muted)]">
+                Set a Quick PIN under Settings &rsaquo; Security &amp; Biometrics
+              </span>
+            )}
+
+            <Button type="button" size="sm" variant="outline" onClick={onLogout}>
+              <SignOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Sign Out</span>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </main>
+  );
+};

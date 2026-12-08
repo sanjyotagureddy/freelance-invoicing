@@ -142,6 +142,17 @@ export interface BankAccountPublic {
   updated_at: string;
 }
 
+export interface ClientContactDTO {
+  id?: number;
+  client_id?: number;
+  business_id?: number;
+  name: string;
+  role_title: string | null;
+  email: string | null;
+  phone: string | null;
+  is_primary: boolean | number;
+}
+
 export interface Client {
   id: number;
   business_id: number;
@@ -158,6 +169,9 @@ export interface Client {
   default_tds_rule_id: number | null;
   tds_override_mode: TdsDeductionMode | null;
   preferred_bank_account_id: number | null;
+  notes?: string | null;
+  tags?: string[];
+  contacts?: ClientContactDTO[];
   is_active: number;
   created_at: string;
   updated_at: string;
@@ -260,6 +274,7 @@ export interface UserDTO {
   lastLoginAt: string | null;
   businessCount?: number;
   passkeyCount?: number;
+  hasPin?: boolean;
 }
 
 export interface BusinessSearchHitDTO {
@@ -292,6 +307,7 @@ export interface AppSettingsDTO {
   autoBackupFrequency: 'daily' | 'weekly' | 'on_close';
   maxBackupsToKeep: number;
   includeKeyInBackup: boolean;
+  autoLockMinutes?: number;
   updatedAt: string;
 }
 
@@ -526,3 +542,58 @@ export interface NativeUpdaterStateDTO {
 
 export const STATUTORY_DISCLAIMER =
   'Notice: Lekhyra is NOT accredited or approved by GSTN, CBIC, CBDT, ICAI, or any statutory tax authority. All GST, TDS & invoice outputs are for internal bookkeeping only — consult a Chartered Accountant (CA) or qualified tax/legal authority before filing.';
+
+export type QuoteType = 'QUOTE' | 'ESTIMATE' | 'PROFORMA';
+export type QuoteStatus = 'DRAFT' | 'SENT' | 'ACCEPTED' | 'DECLINED' | 'CONVERTED';
+export type RecurringFrequency = 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
+
+export interface QuoteDTO {
+  id: number;
+  business_id: number;
+  client_id: number;
+  client_name?: string;
+  template_id: number | null;
+  bank_account_id: number | null;
+  quote_number: string;
+  quote_type: QuoteType;
+  status: QuoteStatus;
+  quote_date: string;
+  valid_until: string | null;
+  place_of_supply_state_code: string;
+  place_of_supply_state_name: string;
+  taxable_value_paise: number;
+  gst_amount_paise: number;
+  gross_amount_paise: number;
+  tds_amount_paise: number;
+  net_payable_paise: number;
+  payload_json: string;
+  notes: string | null;
+  converted_invoice_id: number | null;
+  converted_invoice_number?: string | null;
+  converted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RecurringInvoiceDTO {
+  id: number;
+  business_id: number;
+  client_id: number;
+  client_name?: string;
+  template_id: number | null;
+  bank_account_id: number | null;
+  title: string;
+  frequency: RecurringFrequency;
+  start_date: string;
+  next_run_date: string;
+  last_run_date: string | null;
+  end_date: string | null;
+  due_days: number;
+  auto_issue: number;
+  payload_json: string;
+  estimated_gross_paise: number;
+  notes: string | null;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}

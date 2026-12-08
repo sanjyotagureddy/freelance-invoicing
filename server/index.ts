@@ -10,10 +10,14 @@ import { needsFirstRunSetup } from './services/authService.js';
 import type { DbContext } from './services/backupService.js';
 import {
   API_SECRET_HEADER,
+  DEFAULT_WEB_ALLOWED_HOSTS,
+  DEFAULT_WEB_ALLOWED_ORIGINS,
   createSetupCodeGuard,
   generateSetupCode,
   isAllowedHostHeader,
+  isSameAllowedHostOrigin,
   isSameLoopbackOrigin,
+  parseCommaSeparatedEnv,
   timingSafeEqualString,
 } from './utils/apiSecurity.js';
 import { errorHandlerMiddleware } from './utils/errors.js';
@@ -29,6 +33,7 @@ export interface CreateAppOptions {
   apiSecret?: string;
   setupCode?: string;
   allowedOrigins?: string[];
+  allowedHosts?: string[];
   port?: number;
 }
 
@@ -58,13 +63,36 @@ export function createApp(
 
   const mode: AppMode = options.mode ?? 'web';
   const apiSecret = options.apiSecret?.trim() || undefined;
+  const allowedHostNames =
+    mode === 'electron'
+      ? new Set<string>()
+      : new Set(
+          [
+            ...DEFAULT_WEB_ALLOWED_HOSTS,
+            ...(options.allowedHosts ?? []),
+            ...parseCommaSeparatedEnv(process.env.ALLOWED_HOSTS),
+          ]
+            .map((h) => h.trim().toLowerCase())
+            .filter(Boolean)
+        );
   const allowedCrossOrigins =
     mode === 'electron'
       ? new Set<string>()
-      : new Set((options.allowedOrigins ?? []).map((o) => o.trim()).filter(Boolean));
+      : new Set(
+          [
+            ...DEFAULT_WEB_ALLOWED_ORIGINS,
+            ...(options.allowedOrigins ?? []),
+            ...parseCommaSeparatedEnv(process.env.ALLOWED_ORIGINS),
+          ]
+            .map((o) => o.trim())
+            .filter(Boolean)
+        );
 
   const app = express();
   app.disable('x-powered-by');
+  if (mode === 'web') {
+    app.set('trust proxy', 'loopback');
+  }
 
   // Security headers on every response
   app.use((_req, res, next) => {
@@ -75,10 +103,10 @@ export function createApp(
     next();
   });
 
-  // DNS-rebinding defence: only accept loopback Host headers matching this port
+  // DNS-rebinding defence: accept loopback Host headers and configured web hosts (e.g. lekhyra.com)
   app.use((req, res, next) => {
     const localPort = options.port ?? req.socket?.localPort;
-    if (!isAllowedHostHeader(req.headers.host, localPort)) {
+    if (!isAllowedHostHeader(req.headers.host, localPort, allowedHostNames)) {
       res.status(403).json({ error: 'Forbidden: invalid Host header.' });
       return;
     }
@@ -95,7 +123,21 @@ export function createApp(
         return;
       }
       const origin = rawOrigin.trim();
-      if (isSameLoopbackOrigin(origin, localPort)) {
+      const requestHost =
+        typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
+      let isSameHostOrigin: boolean;
+      try {
+        const parsedOrigin = new URL(origin);
+        const reqHostname = requestHost.split(':')[0];
+        isSameHostOrigin =
+          parsedOrigin.hostname.toLowerCase() === reqHostname &&
+          (isSameLoopbackOrigin(origin, localPort) ||
+            isSameAllowedHostOrigin(origin, localPort, allowedHostNames));
+      } catch {
+        isSameHostOrigin = false;
+      }
+
+      if (isSameHostOrigin) {
         if (req.method === 'OPTIONS') {
           res.status(204).end();
           return;
@@ -103,7 +145,10 @@ export function createApp(
         next();
         return;
       }
-      if (allowedCrossOrigins.has(origin)) {
+      if (
+        allowedCrossOrigins.has(origin) ||
+        isSameAllowedHostOrigin(origin, localPort, allowedHostNames)
+      ) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -185,26 +230,36 @@ if (isEntryPoint) {
   const setupCode = needsSetup ? generateSetupCode() : undefined;
   const isProd = process.env.NODE_ENV === 'production';
   const allowedOrigins = isProd
-    ? []
+    ? [...DEFAULT_WEB_ALLOWED_ORIGINS, ...parseCommaSeparatedEnv(process.env.ALLOWED_ORIGINS)]
     : [
         'http://localhost:5173',
         'http://127.0.0.1:5173',
+        'http://lekhyra.com:5173',
+        'http://www.lekhyra.com:5173',
+        ...DEFAULT_WEB_ALLOWED_ORIGINS,
+        ...parseCommaSeparatedEnv(process.env.ALLOWED_ORIGINS),
         ...(process.env.DEV_CLIENT_ORIGIN ? [process.env.DEV_CLIENT_ORIGIN] : []),
       ];
+  const allowedHosts = [
+    ...DEFAULT_WEB_ALLOWED_HOSTS,
+    ...parseCommaSeparatedEnv(process.env.ALLOWED_HOSTS),
+  ];
 
   const port = Number(process.env.PORT || 3001);
+  const bindHost = process.env.HOST?.trim() || '127.0.0.1';
   const app = createApp(
     { db, paths },
     {
       mode: 'web',
       setupCode,
       allowedOrigins,
+      allowedHosts,
       port,
     }
   );
 
-  app.listen(port, '127.0.0.1', () => {
-    console.log(`Lekhyra API listening on http://localhost:${port} (127.0.0.1:${port})`);
+  app.listen(port, bindHost, () => {
+    console.log(`Lekhyra API listening on http://localhost:${port} (${bindHost}:${port})`);
     if (setupCode) {
       console.log('');
       console.log('============================================================');

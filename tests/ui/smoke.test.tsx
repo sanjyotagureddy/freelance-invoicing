@@ -6,6 +6,11 @@ import { ThemeProvider } from '../../src/lib/theme';
 import { ToastProvider } from '../../src/lib/toast';
 import { LoginPage } from '../../src/pages/LoginPage';
 import { FirstRunSetupPage } from '../../src/pages/FirstRunSetupPage';
+import { AppLockScreen } from '../../src/components/AppLockScreen';
+import { InvoiceDetailModal } from '../../src/components/InvoiceDetailModal';
+import { QuotesSection } from '../../src/components/invoices/QuotesSection';
+import { RecurringSection } from '../../src/components/invoices/RecurringSection';
+import { ClientsSection } from '../../src/components/setup/ClientsSection';
 import { InvoicesTab } from '../../src/components/InvoicesTab';
 import { InvoiceLineItemsSection } from '../../src/components/invoices/InvoiceLineItemsSection';
 import {
@@ -709,6 +714,401 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     await waitFor(() => expect(onRestored).toHaveBeenCalledTimes(1));
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/auth/setup-restore',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('AppLockScreen unlocks via Quick PIN and passes axe accessibility check', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          user: {
+            id: 1,
+            username: 'admin',
+            fullName: 'Owner',
+            role: 'admin',
+            isActive: true,
+            mustChangePassword: false,
+            hasPin: true,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const onUnlocked = vi.fn();
+
+    const { container } = renderWithProviders(
+      <AppLockScreen
+        user={{
+          id: 1,
+          username: 'admin',
+          fullName: 'Owner',
+          role: 'admin',
+          isActive: true,
+          mustChangePassword: false,
+          hasPin: true,
+        }}
+        onUnlocked={onUnlocked}
+        onLogout={() => {}}
+      />
+    );
+
+    await assertAccessible(container);
+
+    fireEvent.change(screen.getByLabelText(/quick pin/i), { target: { value: '4829' } });
+    fireEvent.click(screen.getByRole('button', { name: /unlock workspace/i }));
+
+    await waitFor(() => expect(onUnlocked).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/auth/unlock',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ pin: '4829' }),
+      })
+    );
+  });
+
+  it('ClientsSection supports contacts, tags, internal notes, and tag filtering with no axe issues', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 99 }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const sampleClients: Client[] = [
+      {
+        id: 1,
+        business_id: 1,
+        name: 'Alpha Retainer',
+        email: 'ap@alpha.in',
+        phone: null,
+        billing_address: 'Mumbai',
+        state_code: '27',
+        state_name: 'Maharashtra',
+        pan: null,
+        gstin: null,
+        gst_treatment: 'UNREGISTERED',
+        default_gst_rate_id: null,
+        default_tds_rule_id: null,
+        tds_override_mode: null,
+        preferred_bank_account_id: null,
+        notes: 'Prefers email PDF',
+        tags: ['Retainer'],
+        contacts: [
+          {
+            name: 'Priya',
+            role_title: 'Finance',
+            email: 'ap@alpha.in',
+            phone: null,
+            is_primary: true,
+          },
+        ],
+        is_active: 1,
+      },
+      {
+        id: 2,
+        business_id: 1,
+        name: 'Beta One-Off',
+        email: null,
+        phone: null,
+        billing_address: 'Pune',
+        state_code: '27',
+        state_name: 'Maharashtra',
+        pan: null,
+        gstin: null,
+        gst_treatment: 'UNREGISTERED',
+        default_gst_rate_id: null,
+        default_tds_rule_id: null,
+        tds_override_mode: null,
+        preferred_bank_account_id: null,
+        notes: null,
+        tags: ['Ad-hoc'],
+        contacts: [],
+        is_active: 1,
+      },
+    ];
+
+    const { container } = renderWithProviders(
+      <ClientsSection
+        businessId={1}
+        clients={sampleClients}
+        gstRates={[]}
+        tdsRules={[]}
+        bankAccounts={[]}
+        onRefresh={() => {}}
+        onMessage={() => {}}
+      />
+    );
+
+    await assertAccessible(container);
+
+    // Filter directory by tag
+    fireEvent.click(screen.getByRole('button', { name: 'Retainer' }));
+    expect(screen.getByText('Alpha Retainer')).toBeInTheDocument();
+    expect(screen.queryByText('Beta One-Off')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('Beta One-Off')).toBeInTheDocument();
+
+    // Fill client with additional contact, tag, and internal note
+    fireEvent.change(screen.getByLabelText(/client name/i), { target: { value: 'Gamma Co' } });
+    fireEvent.change(screen.getByLabelText(/billing address/i), {
+      target: { value: 'Bengaluru' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /add contact/i }));
+    fireEvent.change(screen.getByLabelText(/contact name/i), { target: { value: 'Kiran Rao' } });
+    fireEvent.change(screen.getByLabelText(/customer tags/i), { target: { value: 'Enterprise' } });
+    fireEvent.click(screen.getByRole('button', { name: /add tag/i }));
+    fireEvent.change(screen.getByLabelText(/internal notes/i), {
+      target: { value: 'Always quote PO number' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /add client/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [, init] = fetchMock.mock.calls[0];
+    const sent = JSON.parse(String(init?.body));
+    expect(sent.tags).toEqual(['Enterprise']);
+    expect(sent.notes).toBe('Always quote PO number');
+    expect(sent.contacts).toHaveLength(1);
+    expect(sent.contacts[0].name).toBe('Kiran Rao');
+  });
+
+  it('InvoiceDetailModal shows Duplicate, Bill Next Month, Create Credit Note, and Payment Receipt actions (F1, F6, F11)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          invoice: {
+            id: 10,
+            invoice_number: 'INV-2026-27-0010',
+            document_type: 'INVOICE',
+            invoice_date: '2026-06-01',
+            financial_year: '2026-27',
+            status: 'PARTIALLY_PAID',
+            client_name: 'Acme Retainer',
+            client_address: 'Mumbai',
+            client_gstin: '27AAAAA0000A1Z5',
+            client_pan: 'AAAAA0000A',
+            place_of_supply_state_name: 'Maharashtra',
+            place_of_supply_state_code: '27',
+            service_value_paise: 1000000,
+            discount_paise: 0,
+            taxable_value_paise: 1000000,
+            gst_amount_paise: 180000,
+            rounding_adjustment_paise: 0,
+            gross_invoice_amount_paise: 1180000,
+            tds_deduction_paise: 0,
+            net_payable_paise: 1180000,
+            actual_cash_received_paise: 500000,
+            remaining_balance_paise: 680000,
+            digitally_signed: 0,
+            revision_number: 0,
+          },
+          items: [],
+          taxDetails: {
+            gst_enabled: 1,
+            supply_type: 'INTRA_STATE',
+            cgst_paise: 90000,
+            sgst_paise: 90000,
+            igst_paise: 0,
+          },
+          tdsDetails: { tds_applicable: 0 },
+          payments: [
+            {
+              id: 77,
+              payment_date: '2026-06-05',
+              payment_mode: 'NEFT',
+              bank_name: 'HDFC',
+              account_number_last4: '1234',
+              reference_number: 'UTR777',
+              amount_paise: 500000,
+              is_reversed: 0,
+            },
+          ],
+          revisions: [],
+          bankAccount: null,
+          signatureVerification: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const onDuplicateInvoice = vi.fn();
+    const onBillNextMonth = vi.fn();
+    const onCreateCreditNote = vi.fn();
+
+    renderWithProviders(
+      <InvoiceDetailModal
+        businessId={1}
+        invoiceId={10}
+        onClose={() => {}}
+        onUpdated={() => {}}
+        onDuplicateInvoice={onDuplicateInvoice}
+        onBillNextMonth={onBillNextMonth}
+        onCreateCreditNote={onCreateCreditNote}
+      />
+    );
+
+    await screen.findByText(/INV-2026-27-0010/i);
+    expect(screen.getByRole('button', { name: /receipt/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /duplicate/i }));
+    fireEvent.click(screen.getByRole('button', { name: /bill next month/i }));
+    fireEvent.click(screen.getByRole('button', { name: /create credit note/i }));
+
+    expect(onDuplicateInvoice).toHaveBeenCalledWith(10);
+    expect(onBillNextMonth).toHaveBeenCalledWith(10);
+    expect(onCreateCreditNote).toHaveBeenCalledWith(10);
+  });
+
+  it('QuotesSection converts quote to invoice and passes axe check (F3)', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            quotes: [
+              {
+                id: 5,
+                business_id: 1,
+                client_id: 2,
+                client_name: 'Orion Designs',
+                template_id: null,
+                bank_account_id: null,
+                quote_number: 'PI-2026-27-0001',
+                quote_type: 'PROFORMA',
+                status: 'ACCEPTED',
+                quote_date: '2026-06-10',
+                valid_until: '2026-07-10',
+                place_of_supply_state_code: '27',
+                place_of_supply_state_name: 'Maharashtra',
+                taxable_value_paise: 1000000,
+                gst_amount_paise: 180000,
+                gross_amount_paise: 1180000,
+                tds_amount_paise: 0,
+                net_payable_paise: 1180000,
+                payload_json: '{}',
+                notes: null,
+                converted_invoice_id: null,
+                converted_invoice_number: null,
+                converted_at: null,
+                created_at: '2026-06-10',
+                updated_at: '2026-06-10',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            quote: { id: 5, status: 'CONVERTED', converted_invoice_id: 88 },
+            invoice: { id: 88, invoice_number: 'INV-2026-27-0088' },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ quotes: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+    const onConverted = vi.fn();
+    const { container } = renderWithProviders(
+      <QuotesSection
+        businessId={1}
+        onNewQuoteInBuilder={() => {}}
+        onConvertedToInvoice={onConverted}
+      />
+    );
+
+    await screen.findByText('PI-2026-27-0001');
+    await assertAccessible(container);
+
+    fireEvent.click(screen.getByRole('button', { name: /convert & issue/i }));
+    await waitFor(() => expect(onConverted).toHaveBeenCalledWith(88, 'INV-2026-27-0088', 'ISSUED'));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/businesses/1/quotes/5/convert',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('RecurringSection triggers run-due draft generation and passes axe check (F2)', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            recurringInvoices: [
+              {
+                id: 9,
+                business_id: 1,
+                client_id: 2,
+                client_name: 'Orbit Cloud',
+                template_id: null,
+                bank_account_id: null,
+                title: 'Monthly DevOps Retainer',
+                frequency: 'MONTHLY',
+                start_date: '2026-05-01',
+                next_run_date: '2026-06-01',
+                last_run_date: '2026-05-01',
+                end_date: null,
+                due_days: 15,
+                auto_issue: 0,
+                payload_json: '{}',
+                estimated_gross_paise: 5900000,
+                notes: null,
+                is_active: 1,
+                created_at: '2026-05-01',
+                updated_at: '2026-05-01',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            count: 1,
+            generated: [
+              {
+                recurringId: 9,
+                title: 'Monthly DevOps Retainer',
+                invoiceId: 101,
+                invoiceNumber: 'DRAFT-2026-27-0001',
+                runDate: '2026-06-01',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ recurringInvoices: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+    const onDraftsGenerated = vi.fn();
+    const { container } = renderWithProviders(
+      <RecurringSection
+        businessId={1}
+        onNewScheduleInBuilder={() => {}}
+        onDraftsGenerated={onDraftsGenerated}
+      />
+    );
+
+    await screen.findByText('Monthly DevOps Retainer');
+    await assertAccessible(container);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate due drafts now/i }));
+    await waitFor(() => expect(onDraftsGenerated).toHaveBeenCalledWith(1));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/businesses/1/recurring-invoices/run-due',
       expect.objectContaining({ method: 'POST' })
     );
   });

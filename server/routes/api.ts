@@ -14,6 +14,7 @@ import { createPlatformRouter } from './platformRoutes.js';
 import type { WebAuthnServerConfig } from '../services/webauthnService.js';
 import { registerReportRoutes } from './reportRoutes.js';
 import { registerTaxRoutes } from './taxRoutes.js';
+import { registerWorkflowRoutes } from './workflowRoutes.js';
 
 export function createApiRouter(
   dbOrCtx: DatabaseSync | DbContext,
@@ -59,6 +60,7 @@ export function createApiRouter(
   registerTaxRoutes(router, ctx);
   registerCatalogRoutes(router, ctx);
   registerInvoiceRoutes(router, ctx);
+  registerWorkflowRoutes(router, ctx);
   registerReportRoutes(router, ctx);
 
   router.use((_req, _res, next) => {

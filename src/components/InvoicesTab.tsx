@@ -10,6 +10,8 @@ import type {
   InvoiceDocumentType,
   InvoiceTemplate,
   PricingMode,
+  QuoteType,
+  RecurringFrequency,
   RoundingMode,
   ServiceItem,
   TdsRule,
@@ -20,6 +22,7 @@ import { Alert } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
 import { Input, Label, Select, Textarea } from './ui/input';
 import { InvoiceListSection, type InvoiceSummaryRow } from './InvoiceListSection';
 import { TenantServicesModal } from './TenantServicesModal';
@@ -36,6 +39,35 @@ import {
 } from './invoices/invoiceBuilderReducer';
 import { InvoiceCalculationSidebar } from './invoices/InvoiceCalculationSidebar';
 import { InvoiceLineItemsSection } from './invoices/InvoiceLineItemsSection';
+import { QuotesSection } from './invoices/QuotesSection';
+import { RecurringSection } from './invoices/RecurringSection';
+
+function shiftIsoMonths(iso: string, monthsToAdd: number): string {
+  const [yStr, mStr, dStr] = iso.slice(0, 10).split('-');
+  const y = Number(yStr);
+  const m = Number(mStr) - 1;
+  const d = Number(dStr);
+  const first = new Date(Date.UTC(y, m + monthsToAdd, 1));
+  const lastDay = new Date(
+    Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  return new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(d, lastDay)))
+    .toISOString()
+    .slice(0, 10);
+}
+
+function addDaysToIso(iso: string, days: number): string {
+  const dt = new Date(`${iso.slice(0, 10)}T00:00:00.000Z`);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function diffDaysIso(fromIso: string, toIso: string): number {
+  const a = Date.parse(`${fromIso.slice(0, 10)}T00:00:00.000Z`);
+  const b = Date.parse(`${toIso.slice(0, 10)}T00:00:00.000Z`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.max(0, Math.round((b - a) / 86_400_000));
+}
 
 interface Props {
   businessId: number;
@@ -49,7 +81,11 @@ interface Props {
   onRefresh: () => void;
   onOpenInvoice?: (invoiceId: number) => void;
   refreshTrigger?: number;
-  reviseRequest?: { invoiceId: number; nonce: number } | null;
+  reviseRequest?: {
+    invoiceId: number;
+    mode?: 'revise' | 'duplicate' | 'next_month' | 'credit_note';
+    nonce: number;
+  } | null;
   newInvoiceTrigger?: number;
 }
 
@@ -69,6 +105,9 @@ export const InvoicesTab: React.FC<Props> = ({
   newInvoiceTrigger,
 }) => {
   const [invoices, setInvoices] = useState<InvoiceSummaryRow[]>([]);
+  const [subTab, setSubTab] = useState<'invoices' | 'quotes' | 'recurring'>('invoices');
+  const [workflowRefreshKey, setWorkflowRefreshKey] = useState(0);
+  const [builderGoal, setBuilderGoal] = useState<'invoice' | 'quote' | 'recurring'>('invoice');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [showBuilder, setShowBuilder] = useState(false);
@@ -77,6 +116,21 @@ export const InvoicesTab: React.FC<Props> = ({
   const [busyPreview, setBusyPreview] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
   const [showRatesModal, setShowRatesModal] = useState(false);
+
+  // Save as Quote / Proforma modal (F3)
+  const [quoteModalOpen, setQuoteModalOpen] = useState(false);
+  const [quoteType, setQuoteType] = useState<QuoteType>('QUOTE');
+  const [quoteValidUntil, setQuoteValidUntil] = useState('');
+  const [savingWorkflow, setSavingWorkflow] = useState(false);
+
+  // Save as Recurring Schedule modal (F2)
+  const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+  const [recTitle, setRecTitle] = useState('');
+  const [recFrequency, setRecFrequency] = useState<RecurringFrequency>('MONTHLY');
+  const [recStartDate, setRecStartDate] = useState(new Date().toISOString().slice(0, 10));
+  const [recDueDays, setRecDueDays] = useState('15');
+  const [recEndDate, setRecEndDate] = useState('');
+  const [recAutoIssue, setRecAutoIssue] = useState(false);
 
   const [builder, dispatch] = useReducer(invoiceBuilderReducer, undefined, () =>
     createInitialBuilderState()
@@ -155,7 +209,7 @@ export const InvoicesTab: React.FC<Props> = ({
 
   useEffect(() => {
     if (reviseRequest?.invoiceId) {
-      void startModifyInvoice(reviseRequest.invoiceId);
+      void startModifyInvoice(reviseRequest.invoiceId, reviseRequest.mode || 'revise');
     }
   }, [reviseRequest?.nonce]);
 
@@ -320,15 +374,19 @@ export const InvoicesTab: React.FC<Props> = ({
     }
   };
 
-  const openNewBuilder = () => {
+  const openNewBuilder = (goal: 'invoice' | 'quote' | 'recurring' = 'invoice') => {
     setMsg(null);
     setFieldErrors({});
+    setBuilderGoal(goal);
     dispatch({ type: 'RESET_FOR_NEW' });
     setPreview(null);
     setShowBuilder(true);
   };
 
-  const startModifyInvoice = async (invoiceId: number) => {
+  const startModifyInvoice = async (
+    invoiceId: number,
+    mode: 'revise' | 'duplicate' | 'next_month' | 'credit_note' = 'revise'
+  ) => {
     setMsg(null);
     try {
       const detail = await apiRequest<{
@@ -338,8 +396,15 @@ export const InvoicesTab: React.FC<Props> = ({
         tdsDetails: any;
       }>(`/businesses/${businessId}/invoices/${invoiceId}`);
       const inv = detail.invoice;
-      if (inv.status === 'CANCELLED') {
+      if (mode === 'revise' && inv.status === 'CANCELLED') {
         setMsg({ type: 'error', text: 'Cancelled invoices cannot be modified.' });
+        return;
+      }
+      if (mode === 'credit_note' && (inv.status === 'DRAFT' || inv.status === 'CANCELLED')) {
+        setMsg({
+          type: 'error',
+          text: 'Credit Notes can only be created against an issued invoice.',
+        });
         return;
       }
 
@@ -375,33 +440,81 @@ export const InvoicesTab: React.FC<Props> = ({
       const tds = detail.tdsDetails;
       const hasMonths = Boolean(inv.duration_months && inv.billing_period_from);
       const hasCustom = !hasMonths && Boolean(inv.billing_period_from || inv.billing_period_to);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const origDueGap = inv.due_date ? diffDaysIso(inv.invoice_date, inv.due_date) : 15;
+
+      let targetInvoiceDate = inv.invoice_date;
+      let targetDueDate = inv.due_date || '';
+      let targetStartMonth = hasMonths
+        ? String(inv.billing_period_from).slice(0, 7)
+        : builder.startMonth;
+      let targetCustomFrom = hasCustom ? inv.billing_period_from || '' : '';
+      let targetCustomTo = hasCustom ? inv.billing_period_to || '' : '';
+
+      if (mode === 'duplicate') {
+        targetInvoiceDate = todayIso;
+        targetDueDate = inv.due_date ? addDaysToIso(todayIso, origDueGap) : '';
+      } else if (mode === 'next_month') {
+        targetInvoiceDate = shiftIsoMonths(inv.invoice_date, 1);
+        targetDueDate = inv.due_date ? addDaysToIso(targetInvoiceDate, origDueGap) : '';
+        if (hasMonths) {
+          const stepMonths = Math.max(1, Number(inv.duration_months || 1));
+          const shiftedFrom = shiftIsoMonths(inv.billing_period_from, stepMonths);
+          targetStartMonth = shiftedFrom.slice(0, 7);
+        } else if (hasCustom) {
+          targetCustomFrom = inv.billing_period_from
+            ? shiftIsoMonths(inv.billing_period_from, 1)
+            : '';
+          targetCustomTo = inv.billing_period_to ? shiftIsoMonths(inv.billing_period_to, 1) : '';
+        }
+      } else if (mode === 'credit_note') {
+        targetInvoiceDate = todayIso >= inv.invoice_date ? todayIso : inv.invoice_date;
+        targetDueDate = '';
+      }
+
+      const isRevise = mode === 'revise';
+      const isCreditNote = mode === 'credit_note';
 
       dispatch({
         type: 'PATCH',
         patch: {
-          editingInvoice: {
-            id: inv.id,
-            invoice_number: inv.invoice_number,
-            revision_number: Number(inv.revision_number || 0),
-            status: inv.status,
-            digitally_signed: Number(inv.digitally_signed || 0),
-          },
+          editingInvoice: isRevise
+            ? {
+                id: inv.id,
+                invoice_number: inv.invoice_number,
+                revision_number: Number(inv.revision_number || 0),
+                status: inv.status,
+                digitally_signed: Number(inv.digitally_signed || 0),
+              }
+            : null,
           revisionReason: '',
-          documentType: (inv.document_type as InvoiceDocumentType) || 'INVOICE',
-          originalInvoiceId: inv.original_invoice_id ? String(inv.original_invoice_id) : '',
+          documentType: isCreditNote
+            ? 'CREDIT_NOTE'
+            : (inv.document_type as InvoiceDocumentType) || 'INVOICE',
+          originalInvoiceId: isCreditNote
+            ? String(inv.id)
+            : isRevise && inv.original_invoice_id
+              ? String(inv.original_invoice_id)
+              : '',
           reverseCharge: inv.reverse_charge === 1,
           isPureAgentReimbursement: inv.is_pure_agent_reimbursement === 1,
-          invoiceNumber: inv.status === 'DRAFT' ? '' : inv.invoice_number || '',
+          invoiceNumber: isRevise && inv.status !== 'DRAFT' ? inv.invoice_number || '' : '',
           clientId: String(inv.client_id),
           templateId: inv.template_id ? String(inv.template_id) : '',
           bankAccountId: inv.bank_account_id ? String(inv.bank_account_id) : '',
-          invoiceDate: inv.invoice_date,
-          dueDate: inv.due_date || '',
-          durationMode: hasMonths ? 'MONTHS' : hasCustom ? 'CUSTOM_DATES' : 'ONE_TIME',
-          startMonth: hasMonths ? String(inv.billing_period_from).slice(0, 7) : builder.startMonth,
+          invoiceDate: targetInvoiceDate,
+          dueDate: targetDueDate,
+          durationMode: isCreditNote
+            ? 'ONE_TIME'
+            : hasMonths
+              ? 'MONTHS'
+              : hasCustom
+                ? 'CUSTOM_DATES'
+                : 'ONE_TIME',
+          startMonth: targetStartMonth,
           durationMonths: hasMonths ? String(inv.duration_months) : builder.durationMonths,
-          customFromDate: hasCustom ? inv.billing_period_from || '' : '',
-          customToDate: hasCustom ? inv.billing_period_to || '' : '',
+          customFromDate: targetCustomFrom,
+          customToDate: targetCustomTo,
           posStateCode: inv.place_of_supply_state_code || '',
           supplyOverride: tax?.is_supply_type_overridden === 1 ? tax.supply_type || '' : '',
           supplyAuthBy: tax?.is_supply_type_overridden === 1 ? tax.authorized_by || '' : '',
@@ -425,13 +538,121 @@ export const InvoicesTab: React.FC<Props> = ({
           tdsReason: tds?.override_reason || '',
           enforceThreshold: false,
           notes: inv.notes || '',
-          digitallySign: inv.digitally_signed === 1,
+          digitallySign: isRevise ? inv.digitally_signed === 1 : false,
         },
       });
+      setBuilderGoal('invoice');
       setPreview(null);
       setShowBuilder(true);
+      if (mode === 'duplicate') {
+        setMsg({
+          type: 'success',
+          text: `Prefilled duplicate of ${inv.invoice_number}. Review dates and save as draft or issue.`,
+        });
+      } else if (mode === 'next_month') {
+        setMsg({
+          type: 'success',
+          text: `Prefilled next month's bill from ${inv.invoice_number} (${targetInvoiceDate}).`,
+        });
+      } else if (mode === 'credit_note') {
+        setMsg({
+          type: 'success',
+          text: `Creating Credit Note against ${inv.invoice_number} (${inv.invoice_date}). Adjust quantities or rates if partial.`,
+        });
+      }
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const openSaveQuoteDialog = () => {
+    setQuoteType('QUOTE');
+    setQuoteValidUntil(builder.dueDate || addDaysToIso(builder.invoiceDate, 15));
+    setQuoteModalOpen(true);
+  };
+
+  const submitQuoteWithStatus = async (quoteStatus: 'DRAFT' | 'SENT') => {
+    setSavingWorkflow(true);
+    setMsg(null);
+    const payload = buildInvoicePayload(builder);
+    try {
+      const res = await apiRequest<{ quote: { quote_number: string } }>(
+        `/businesses/${businessId}/quotes`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...payload,
+            quoteType,
+            validUntil: quoteValidUntil || null,
+            status: quoteStatus,
+          }),
+        }
+      );
+      setQuoteModalOpen(false);
+      setShowBuilder(false);
+      setBuilderGoal('invoice');
+      setSubTab('quotes');
+      setWorkflowRefreshKey((k) => k + 1);
+      setMsg({
+        type: 'success',
+        text: `${quoteStatus === 'SENT' ? 'Issued' : 'Saved draft'} ${quoteType.toLowerCase()} ${res.quote.quote_number} outside statutory GST/TDS ledgers.`,
+      });
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.message });
+    } finally {
+      setSavingWorkflow(false);
+    }
+  };
+
+  const handleConfirmSaveQuote = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitQuoteWithStatus('SENT');
+  };
+
+  const openSaveRecurringDialog = () => {
+    const client = clients.find((c) => String(c.id) === builder.clientId);
+    setRecTitle(client ? `Retainer — ${client.name}` : 'Monthly Retainer');
+    setRecFrequency('MONTHLY');
+    setRecStartDate(builder.invoiceDate || new Date().toISOString().slice(0, 10));
+    setRecDueDays('15');
+    setRecEndDate('');
+    setRecAutoIssue(false);
+    setRecurringModalOpen(true);
+  };
+
+  const handleConfirmSaveRecurring = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWorkflow(true);
+    setMsg(null);
+    const payload = buildInvoicePayload(builder);
+    try {
+      const res = await apiRequest<{ recurring: { title: string; next_run_date: string } }>(
+        `/businesses/${businessId}/recurring-invoices`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...payload,
+            title: recTitle.trim() || 'Recurring Invoice',
+            frequency: recFrequency,
+            startDate: recStartDate,
+            endDate: recEndDate || null,
+            dueDays: Math.max(0, Math.min(365, Number(recDueDays) || 0)),
+            autoIssue: recAutoIssue,
+          }),
+        }
+      );
+      setRecurringModalOpen(false);
+      setShowBuilder(false);
+      setSubTab('recurring');
+      setWorkflowRefreshKey((k) => k + 1);
+      setMsg({
+        type: 'success',
+        text: `Scheduled "${res.recurring.title}" (next run ${res.recurring.next_run_date}).`,
+      });
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.message });
+    } finally {
+      setSavingWorkflow(false);
     }
   };
 
@@ -583,14 +804,22 @@ export const InvoicesTab: React.FC<Props> = ({
                   ? builder.editingInvoice.status === 'DRAFT'
                     ? `Edit Draft ${builder.editingInvoice.invoice_number}`
                     : `Internal Revision: ${builder.editingInvoice.invoice_number} (Creates Internal Rev ${builder.editingInvoice.revision_number + 1})`
-                  : 'New Tax Invoice'}
+                  : builderGoal === 'quote'
+                    ? 'New Quote / Estimate / Proforma'
+                    : builderGoal === 'recurring'
+                      ? 'New Recurring Invoice Schedule'
+                      : 'New Tax Invoice'}
               </h1>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 {builder.editingInvoice
                   ? builder.editingInvoice.status === 'DRAFT'
                     ? 'Drafts do not consume an invoice sequence number or create revisions until issued.'
                     : 'Internal correction log only (not a statutory GST Credit/Debit Note). Cancelled invoices cannot be modified.'
-                  : 'Configure billing duration, GST place-of-supply, line items, and save as draft or issue'}
+                  : builderGoal === 'quote'
+                    ? 'Build a non-tax quotation, estimate, or proforma invoice and issue it or save as draft'
+                    : builderGoal === 'recurring'
+                      ? 'Configure items & GST/TDS defaults once and schedule automatic recurring drafts'
+                      : 'Configure billing duration, GST place-of-supply, line items, and save as draft or issue'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1311,6 +1540,8 @@ export const InvoicesTab: React.FC<Props> = ({
               previewStatus={previewStatus}
               previewError={previewError}
               editingInvoice={builder.editingInvoice}
+              builderGoal={builderGoal}
+              documentType={builder.documentType}
               revisionReason={builder.revisionReason}
               onRevisionReasonChange={(val) => setField('revisionReason', val)}
               digitallySign={builder.digitallySign}
@@ -1322,38 +1553,252 @@ export const InvoicesTab: React.FC<Props> = ({
               onRecalculate={() => void runPreview()}
               onPdfPreview={() => void runPdfPreview()}
               onSaveDraft={() => void submitInvoice('DRAFT')}
+              onSaveAsQuote={openSaveQuoteDialog}
+              onSaveAsRecurring={openSaveRecurringDialog}
             />
           </form>
         </div>
       ) : (
-        <InvoiceListSection
-          businessId={businessId}
-          invoices={invoices}
-          bankAccounts={bankAccounts}
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
-          onNewInvoice={openNewBuilder}
-          onOpenInvoice={onOpenInvoice}
-          onModifyInvoice={(id) => void startModifyInvoice(id)}
-          onError={(text) => setMsg({ type: 'error', text })}
-          payInvoice={payInvoice}
-          payAmount={payAmount}
-          payDate={payDate}
-          payBankId={payBankId}
-          payMode={payMode}
-          payRef={payRef}
-          onOpenPaymentModal={openPaymentModal}
-          onClosePaymentModal={() => setPayInvoice(null)}
-          onPayAmountChange={setPayAmount}
-          onPayDateChange={setPayDate}
-          onPayBankIdChange={setPayBankId}
-          onPayModeChange={setPayMode}
-          onPayRefChange={setPayRef}
-          onSubmitPayment={submitPayment}
-        />
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-default)] pb-2.5">
+            <Button
+              size="sm"
+              variant={subTab === 'invoices' ? 'primary' : 'outline'}
+              onClick={() => setSubTab('invoices')}
+            >
+              Tax Invoices ({invoices.length})
+            </Button>
+            <Button
+              size="sm"
+              variant={subTab === 'quotes' ? 'primary' : 'outline'}
+              onClick={() => setSubTab('quotes')}
+            >
+              Quotes &amp; Proformas
+            </Button>
+            <Button
+              size="sm"
+              variant={subTab === 'recurring' ? 'primary' : 'outline'}
+              onClick={() => setSubTab('recurring')}
+            >
+              Recurring Schedules
+            </Button>
+          </div>
+
+          {subTab === 'invoices' && (
+            <InvoiceListSection
+              businessId={businessId}
+              invoices={invoices}
+              bankAccounts={bankAccounts}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              onNewInvoice={() => openNewBuilder('invoice')}
+              onOpenInvoice={onOpenInvoice}
+              onModifyInvoice={(id) => void startModifyInvoice(id, 'revise')}
+              onDuplicateInvoice={(id) => void startModifyInvoice(id, 'duplicate')}
+              onBillNextMonth={(id) => void startModifyInvoice(id, 'next_month')}
+              onCreateCreditNote={(id) => void startModifyInvoice(id, 'credit_note')}
+              onError={(text) => setMsg({ type: 'error', text })}
+              payInvoice={payInvoice}
+              payAmount={payAmount}
+              payDate={payDate}
+              payBankId={payBankId}
+              payMode={payMode}
+              payRef={payRef}
+              onOpenPaymentModal={openPaymentModal}
+              onClosePaymentModal={() => setPayInvoice(null)}
+              onPayAmountChange={setPayAmount}
+              onPayDateChange={setPayDate}
+              onPayBankIdChange={setPayBankId}
+              onPayModeChange={setPayMode}
+              onPayRefChange={setPayRef}
+              onSubmitPayment={submitPayment}
+            />
+          )}
+
+          {subTab === 'quotes' && (
+            <QuotesSection
+              businessId={businessId}
+              refreshTrigger={workflowRefreshKey}
+              onNewQuoteInBuilder={() => openNewBuilder('quote')}
+              onOpenInvoice={onOpenInvoice}
+              onConvertedToInvoice={(invId, invNum, status) => {
+                void loadInvoices();
+                onRefresh();
+                setSubTab('invoices');
+                setMsg({
+                  type: 'success',
+                  text: `Converted quote into ${status === 'DRAFT' ? 'draft' : 'issued'} invoice ${invNum}.`,
+                });
+                if (onOpenInvoice) onOpenInvoice(invId);
+              }}
+            />
+          )}
+
+          {subTab === 'recurring' && (
+            <RecurringSection
+              businessId={businessId}
+              refreshTrigger={workflowRefreshKey}
+              onNewScheduleInBuilder={() => openNewBuilder('recurring')}
+              onDraftsGenerated={() => {
+                void loadInvoices();
+                onRefresh();
+                setSubTab('invoices');
+              }}
+            />
+          )}
+        </div>
       )}
+
+      <Dialog
+        open={quoteModalOpen}
+        onOpenChange={(open) => {
+          if (!open) setQuoteModalOpen(false);
+        }}
+        labelledBy="save-quote-title"
+        maxWidthClassName="max-w-md"
+      >
+        <DialogHeader
+          titleId="save-quote-title"
+          title="Save as Quote / Proforma"
+          subtitle="Creates a non-tax proposal without entering GST/TDS ledgers"
+          onClose={() => setQuoteModalOpen(false)}
+        />
+        <form onSubmit={(e) => void handleConfirmSaveQuote(e)}>
+          <DialogBody className="space-y-3">
+            <div>
+              <Label htmlFor="quote-doc-type">Document Type</Label>
+              <Select
+                id="quote-doc-type"
+                value={quoteType}
+                onChange={(e) => setQuoteType(e.target.value as QuoteType)}
+              >
+                <option value="QUOTE">Quotation (QT)</option>
+                <option value="ESTIMATE">Estimate (EST)</option>
+                <option value="PROFORMA">Proforma Invoice (PI)</option>
+              </Select>
+            </div>
+            <div>
+              <Label htmlFor="quote-valid-until">Valid Until Date (Optional)</Label>
+              <Input
+                id="quote-valid-until"
+                type="date"
+                value={quoteValidUntil}
+                onChange={(e) => setQuoteValidUntil(e.target.value)}
+              />
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setQuoteModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={savingWorkflow}
+              onClick={() => void submitQuoteWithStatus('DRAFT')}
+            >
+              Save as Draft
+            </Button>
+            <Button type="submit" variant="primary" disabled={savingWorkflow}>
+              {savingWorkflow ? 'Issuing...' : 'Issue Quote / Proforma'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={recurringModalOpen}
+        onOpenChange={(open) => {
+          if (!open) setRecurringModalOpen(false);
+        }}
+        labelledBy="save-recurring-title"
+        maxWidthClassName="max-w-md"
+      >
+        <DialogHeader
+          titleId="save-recurring-title"
+          title="Save Recurring Invoice Schedule"
+          subtitle="Automatically prepares invoice drafts when due on app open"
+          onClose={() => setRecurringModalOpen(false)}
+        />
+        <form onSubmit={(e) => void handleConfirmSaveRecurring(e)}>
+          <DialogBody className="space-y-3">
+            <div>
+              <Label htmlFor="rec-title">Schedule Title *</Label>
+              <Input
+                id="rec-title"
+                value={recTitle}
+                onChange={(e) => setRecTitle(e.target.value)}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="rec-frequency">Frequency</Label>
+                <Select
+                  id="rec-frequency"
+                  value={recFrequency}
+                  onChange={(e) => setRecFrequency(e.target.value as RecurringFrequency)}
+                >
+                  <option value="WEEKLY">Weekly</option>
+                  <option value="MONTHLY">Monthly</option>
+                  <option value="QUARTERLY">Quarterly</option>
+                  <option value="YEARLY">Yearly</option>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="rec-start-date">Next Run Date *</Label>
+                <Input
+                  id="rec-start-date"
+                  type="date"
+                  value={recStartDate}
+                  onChange={(e) => setRecStartDate(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="rec-due-days">Payment Terms (Days)</Label>
+                <Input
+                  id="rec-due-days"
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={recDueDays}
+                  onChange={(e) => setRecDueDays(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="rec-end-date">End Date (Optional)</Label>
+                <Input
+                  id="rec-end-date"
+                  type="date"
+                  value={recEndDate}
+                  onChange={(e) => setRecEndDate(e.target.value)}
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={recAutoIssue}
+                onChange={(e) => setRecAutoIssue(e.target.checked)}
+              />
+              <span>Auto-issue generated invoices (unchecked creates drafts for review)</span>
+            </label>
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setRecurringModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={savingWorkflow}>
+              {savingWorkflow ? 'Saving...' : 'Create Schedule'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
 
       <TenantServicesModal
         open={showRatesModal}

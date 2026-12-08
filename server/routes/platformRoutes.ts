@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   authenticateUser,
   changeOwnPassword,
+  clearUserPin,
   createFirstAdmin,
   createUser,
   deleteUserAccount,
@@ -15,10 +16,13 @@ import {
   needsFirstRunSetup,
   PASSWORD_MIN_LENGTH,
   PASSWORD_MAX_LENGTH,
+  PIN_REGEX,
   pruneExpiredSessions,
   revokeUserSessions,
+  setUserPin,
   setUserTenantAccess,
   updateUser,
+  verifySessionUnlock,
 } from '../services/authService.js';
 import { seedDemoDataIfEmpty } from '../db/seedDemo.js';
 import {
@@ -282,6 +286,39 @@ export function createPlatformRouter(
     res.json({ user });
   });
 
+  const setPinSchema = z.object({
+    currentPassword: z.string().min(1).max(PASSWORD_MAX_LENGTH),
+    pin: z.string().regex(PIN_REGEX, 'Quick PIN must be 4 to 8 digits.'),
+  });
+
+  router.post('/auth/pin', requireAuth, (req, res) => {
+    const data = setPinSchema.parse(req.body ?? {});
+    const user = setUserPin(ctx.db, req.authUser!.id, data.currentPassword, data.pin);
+    res.json({ user });
+  });
+
+  const clearPinSchema = z.object({
+    currentPassword: z.string().min(1).max(PASSWORD_MAX_LENGTH),
+  });
+
+  router.delete('/auth/pin', requireAuth, (req, res) => {
+    const data = clearPinSchema.parse(req.body ?? {});
+    const user = clearUserPin(ctx.db, req.authUser!.id, data.currentPassword);
+    res.json({ user });
+  });
+
+  const unlockSchema = z.object({
+    pin: z.string().regex(PIN_REGEX, 'PIN must be 4 to 8 digits.').optional(),
+    password: z.string().min(1).max(PASSWORD_MAX_LENGTH).optional(),
+  });
+
+  router.post('/auth/unlock', requireAuth, (req, res) => {
+    const data = unlockSchema.parse(req.body ?? {});
+    const clientIp = normalizeClientIp(req.socket.remoteAddress);
+    const user = verifySessionUnlock(ctx.db, req.authUser!.id, data, clientIp);
+    res.json({ ok: true, user });
+  });
+
   const enforcePasskeyLimit = (req: express.Request, endpointTag: string) => {
     const clientIp = normalizeClientIp(req.socket.remoteAddress);
     const check = checkPasskeyEndpointRateLimit(ctx.db, clientIp, endpointTag);
@@ -482,6 +519,7 @@ export function createPlatformRouter(
     autoBackupFrequency: z.enum(['daily', 'weekly', 'on_close']).optional(),
     maxBackupsToKeep: z.number().int().min(1).max(100).optional(),
     includeKeyInBackup: z.boolean().optional(),
+    autoLockMinutes: z.number().int().min(0).max(480).optional(),
   });
 
   router.put('/settings', requireAdmin, (req, res) => {

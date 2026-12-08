@@ -10,6 +10,10 @@ import { FUEL_TYPE_LABELS, formatQuantityMilli, parseSubItemsJson } from '../../
 export interface InvoicePdfOptions {
   templateIdOverride?: number | null;
   printerFriendly?: boolean;
+  documentTitleOverride?: string;
+  documentNumberLabelOverride?: string;
+  documentDateLabelOverride?: string;
+  dueDateLabelOverride?: string;
 }
 
 export interface PreviewInvoicePdfParams {
@@ -18,6 +22,7 @@ export interface PreviewInvoicePdfParams {
   bankAccountId?: number | null;
   invoiceNumber?: string | null;
   dueDate?: string | null;
+  statusOverride?: string;
   billingPeriodFrom?: string | null;
   billingPeriodTo?: string | null;
   durationMonths?: number | null;
@@ -223,7 +228,7 @@ export function buildPreviewInvoicePdfPayload(
     billing_period_to: params.billingPeriodTo ?? null,
     duration_months: params.durationMonths ?? null,
     billing_period_label: params.billingPeriodLabel ?? null,
-    status: 'PREVIEW',
+    status: params.statusOverride ?? 'PREVIEW',
     revision_number: params.revisionNumber ?? 0,
     template_id: params.templateId ?? null,
     bank_account_id: resolvedBankId,

@@ -134,7 +134,8 @@ function renderInvoicePdfFromRecords(
       items.every((it) => it.gst_taxability === 'EXEMPT' || it.gst_taxability === 'NON_GST');
 
     const invoiceHeading =
-      docType === 'CREDIT_NOTE'
+      options?.documentTitleOverride ||
+      (docType === 'CREDIT_NOTE'
         ? 'CREDIT NOTE'
         : docType === 'DEBIT_NOTE'
           ? 'DEBIT NOTE'
@@ -144,7 +145,7 @@ function renderInvoicePdfFromRecords(
               ? 'BILL OF SUPPLY'
               : showTax
                 ? 'TAX INVOICE'
-                : 'INVOICE';
+                : 'INVOICE');
 
     const drawPageChrome = () => {
       if (palette.inkSaver) {
@@ -167,11 +168,12 @@ function renderInvoicePdfFromRecords(
     const showStatus = statusText !== '' && statusText !== 'ISSUED';
     const metaLines: Array<[string, string]> = [
       [
-        docType === 'CREDIT_NOTE'
-          ? 'Credit Note:'
-          : docType === 'DEBIT_NOTE'
-            ? 'Debit Note:'
-            : 'Invoice No:',
+        options?.documentNumberLabelOverride ||
+          (docType === 'CREDIT_NOTE'
+            ? 'Credit Note:'
+            : docType === 'DEBIT_NOTE'
+              ? 'Debit Note:'
+              : 'Invoice No:'),
         String(invoice.invoice_number),
       ],
       ...(invoice.original_invoice_number
@@ -185,8 +187,8 @@ function renderInvoicePdfFromRecords(
       ...(revisionNum > 0
         ? ([['Revision:', `Internal Rev ${revisionNum}`]] as Array<[string, string]>)
         : []),
-      ['Invoice Date:', String(invoice.invoice_date)],
-      ['Due Date:', String(invoice.due_date || 'On Receipt')],
+      [options?.documentDateLabelOverride || 'Invoice Date:', String(invoice.invoice_date)],
+      [options?.dueDateLabelOverride || 'Due Date:', String(invoice.due_date || 'On Receipt')],
       ...(showStatus ? ([['Status:', statusText]] as Array<[string, string]>) : []),
     ];
 

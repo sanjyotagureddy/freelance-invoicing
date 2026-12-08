@@ -738,6 +738,122 @@ const MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    version: 13,
+    name: 'customer_contacts_notes_tags_and_autolock_v1',
+    up: (db) => {
+      const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+      const userColNames = new Set(userCols.map((c) => c.name));
+      if (!userColNames.has('pin_hash')) {
+        db.exec('ALTER TABLE users ADD COLUMN pin_hash TEXT');
+      }
+      if (!userColNames.has('pin_updated_at')) {
+        db.exec('ALTER TABLE users ADD COLUMN pin_updated_at TEXT');
+      }
+
+      const settingsCols = db.prepare('PRAGMA table_info(app_settings)').all() as Array<{
+        name: string;
+      }>;
+      const settingsColNames = new Set(settingsCols.map((c) => c.name));
+      if (!settingsColNames.has('auto_lock_minutes')) {
+        db.exec('ALTER TABLE app_settings ADD COLUMN auto_lock_minutes INTEGER NOT NULL DEFAULT 0');
+      }
+
+      const clientCols = db.prepare('PRAGMA table_info(clients)').all() as Array<{ name: string }>;
+      const clientColNames = new Set(clientCols.map((c) => c.name));
+      if (!clientColNames.has('notes')) {
+        db.exec('ALTER TABLE clients ADD COLUMN notes TEXT');
+      }
+      if (!clientColNames.has('tags_json')) {
+        db.exec("ALTER TABLE clients ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS client_contacts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          client_id INTEGER NOT NULL,
+          business_id INTEGER NOT NULL,
+          name TEXT NOT NULL,
+          role_title TEXT,
+          email TEXT,
+          phone TEXT,
+          is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE,
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_client_contacts_client ON client_contacts(business_id, client_id);
+      `);
+    },
+  },
+  {
+    version: 14,
+    name: 'quotes_and_recurring_invoices_v1',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS quotes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          business_id INTEGER NOT NULL,
+          client_id INTEGER NOT NULL,
+          template_id INTEGER,
+          bank_account_id INTEGER,
+          quote_number TEXT NOT NULL,
+          quote_type TEXT NOT NULL DEFAULT 'QUOTE' CHECK (quote_type IN ('QUOTE', 'ESTIMATE', 'PROFORMA')),
+          status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'SENT', 'ACCEPTED', 'DECLINED', 'CONVERTED')),
+          quote_date TEXT NOT NULL,
+          valid_until TEXT,
+          place_of_supply_state_code TEXT NOT NULL,
+          place_of_supply_state_name TEXT NOT NULL,
+          taxable_value_paise INTEGER NOT NULL DEFAULT 0,
+          gst_amount_paise INTEGER NOT NULL DEFAULT 0,
+          gross_amount_paise INTEGER NOT NULL DEFAULT 0,
+          tds_amount_paise INTEGER NOT NULL DEFAULT 0,
+          net_payable_paise INTEGER NOT NULL DEFAULT 0,
+          payload_json TEXT NOT NULL,
+          notes TEXT,
+          converted_invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+          converted_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+          FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+          FOREIGN KEY (template_id) REFERENCES invoice_templates(id) ON DELETE SET NULL,
+          FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL,
+          UNIQUE (business_id, quote_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS recurring_invoices (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          business_id INTEGER NOT NULL,
+          client_id INTEGER NOT NULL,
+          template_id INTEGER,
+          bank_account_id INTEGER,
+          title TEXT NOT NULL,
+          frequency TEXT NOT NULL CHECK (frequency IN ('WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY')),
+          start_date TEXT NOT NULL,
+          next_run_date TEXT NOT NULL,
+          last_run_date TEXT,
+          end_date TEXT,
+          due_days INTEGER NOT NULL DEFAULT 15,
+          auto_issue INTEGER NOT NULL DEFAULT 0 CHECK (auto_issue IN (0, 1)),
+          payload_json TEXT NOT NULL,
+          estimated_gross_paise INTEGER NOT NULL DEFAULT 0,
+          notes TEXT,
+          is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+          FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+          FOREIGN KEY (template_id) REFERENCES invoice_templates(id) ON DELETE SET NULL,
+          FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_quotes_business_date ON quotes(business_id, quote_date, status);
+        CREATE INDEX IF NOT EXISTS idx_recurring_invoices_due ON recurring_invoices(business_id, is_active, next_run_date);
+      `);
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -927,19 +1043,46 @@ export function openDatabase(dbPath?: string): DatabaseSync {
   return db;
 }
 
+const txDepthByDb = new WeakMap<DatabaseSync, number>();
+
 export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
+  const depth = txDepthByDb.get(db) ?? 0;
+  if (depth === 0) {
+    db.exec('BEGIN IMMEDIATE');
+    txDepthByDb.set(db, 1);
+    try {
+      const result = fn();
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback errors if already rolled back
+      }
+      throw err;
+    } finally {
+      txDepthByDb.delete(db);
+    }
+  }
+
+  const sp = `sp_${depth}`;
+  db.exec(`SAVEPOINT ${sp}`);
+  txDepthByDb.set(db, depth + 1);
   try {
     const result = fn();
-    db.exec('COMMIT');
+    db.exec(`RELEASE SAVEPOINT ${sp}`);
     return result;
   } catch (err) {
     try {
-      db.exec('ROLLBACK');
+      db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+      db.exec(`RELEASE SAVEPOINT ${sp}`);
     } catch {
-      // ignore rollback errors if already rolled back
+      // ignore rollback errors
     }
     throw err;
+  } finally {
+    txDepthByDb.set(db, depth);
   }
 }
 

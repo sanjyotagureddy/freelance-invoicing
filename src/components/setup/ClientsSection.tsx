@@ -1,9 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Check, PencilSimple, PlusCircle, Power, Trash, Users } from '@phosphor-icons/react';
+import {
+  Check,
+  MagnifyingGlass,
+  PencilSimple,
+  PlusCircle,
+  Power,
+  Tag,
+  Trash,
+  Users,
+  X,
+} from '@phosphor-icons/react';
 import { INDIAN_STATES } from '../../../shared/indianStates';
 import type {
   BankAccountPublic,
   Client,
+  ClientContactDTO,
   GstRate,
   TdsDeductionMode,
   TdsRule,
@@ -16,7 +27,7 @@ import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
 import { EmptyState } from '../ui/empty-state';
-import { Input, Label, Select, Switch } from '../ui/input';
+import { Input, Label, Select, Switch, Textarea } from '../ui/input';
 
 interface ClientsSectionProps {
   businessId: number;
@@ -53,10 +64,26 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
   const [cTdsMode, setCTdsMode] = useState<string>('');
   const [cBankId, setCBankId] = useState('');
   const [cIsActive, setCIsActive] = useState(true);
+  const [cNotes, setCNotes] = useState('');
+  const [cTags, setCTags] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState('');
+  const [cContacts, setCContacts] = useState<
+    Array<{
+      name: string;
+      role_title: string;
+      email: string;
+      phone: string;
+      is_primary: boolean;
+    }>
+  >([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTagFilter, setSelectedTagFilter] = useState('');
 
   useEffect(() => {
     setEditingClient(null);
     setDeletingClient(null);
+    setSearchQuery('');
+    setSelectedTagFilter('');
   }, [businessId]);
 
   const startEditClient = (c: Client) => {
@@ -74,6 +101,18 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
     setCTdsMode(c.tds_override_mode || '');
     setCBankId(c.preferred_bank_account_id ? String(c.preferred_bank_account_id) : '');
     setCIsActive(c.is_active === 1);
+    setCNotes(c.notes || '');
+    setCTags(c.tags ? [...c.tags] : []);
+    setTagInput('');
+    setCContacts(
+      (c.contacts || []).map((ct) => ({
+        name: ct.name || '',
+        role_title: ct.role_title || '',
+        email: ct.email || '',
+        phone: ct.phone || '',
+        is_primary: Boolean(ct.is_primary),
+      }))
+    );
     onMessage(null);
   };
 
@@ -92,11 +131,87 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
     setCTdsMode('');
     setCBankId('');
     setCIsActive(true);
+    setCNotes('');
+    setCTags([]);
+    setTagInput('');
+    setCContacts([]);
+  };
+
+  const parseTagsInput = (raw: string, existing: string[]): string[] => {
+    const next = [...existing];
+    const seen = new Set(existing.map((t) => t.toLowerCase()));
+    for (const part of raw.split(',')) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const lower = cleaned.toLowerCase();
+      if (!seen.has(lower) && next.length < 20) {
+        seen.add(lower);
+        next.push(cleaned.slice(0, 40));
+      }
+    }
+    return next;
+  };
+
+  const handleAddTags = () => {
+    if (!tagInput.trim()) return;
+    setCTags((prev) => parseTagsInput(tagInput, prev));
+    setTagInput('');
+  };
+
+  const handleRemoveTag = (tagToRemove: string) => {
+    setCTags((prev) => prev.filter((t) => t !== tagToRemove));
+  };
+
+  const addContactRow = () => {
+    setCContacts((prev) => [
+      ...prev,
+      { name: '', role_title: '', email: '', phone: '', is_primary: prev.length === 0 },
+    ]);
+  };
+
+  const updateContactRow = (
+    idx: number,
+    patch: Partial<{
+      name: string;
+      role_title: string;
+      email: string;
+      phone: string;
+      is_primary: boolean;
+    }>
+  ) => {
+    setCContacts((prev) =>
+      prev.map((row, i) => {
+        if (patch.is_primary === true) {
+          return i === idx ? { ...row, ...patch, is_primary: true } : { ...row, is_primary: false };
+        }
+        return i === idx ? { ...row, ...patch } : row;
+      })
+    );
+  };
+
+  const removeContactRow = (idx: number) => {
+    setCContacts((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      if (next.length > 0 && !next.some((c) => c.is_primary)) {
+        next[0] = { ...next[0], is_primary: true };
+      }
+      return next;
+    });
   };
 
   const saveClient = async (e: React.FormEvent) => {
     e.preventDefault();
     onMessage(null);
+    const mergedTags = tagInput.trim() ? parseTagsInput(tagInput, cTags) : cTags;
+    const cleanedContacts: ClientContactDTO[] = cContacts
+      .filter((ct) => ct.name.trim().length > 0)
+      .map((ct) => ({
+        name: ct.name.trim(),
+        role_title: ct.role_title.trim() || null,
+        email: ct.email.trim() || null,
+        phone: ct.phone.trim() || null,
+        is_primary: ct.is_primary,
+      }));
     const payload = {
       name: cName.trim(),
       email: cEmail.trim() || null,
@@ -110,6 +225,9 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
       default_tds_rule_id: cTdsRuleId ? Number(cTdsRuleId) : null,
       tds_override_mode: (cTdsMode as TdsDeductionMode) || null,
       preferred_bank_account_id: cBankId ? Number(cBankId) : null,
+      notes: cNotes.trim() || null,
+      tags: mergedTags,
+      contacts: cleanedContacts,
       is_active: cIsActive,
     };
     try {
@@ -342,6 +460,149 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
                 </div>
               </div>
 
+              <div className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)]/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      Additional Contacts
+                    </span>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Add billing, finance, or project stakeholders for this customer.
+                    </p>
+                  </div>
+                  <Button type="button" size="sm" variant="outline" onClick={addContactRow}>
+                    <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add Contact</span>
+                  </Button>
+                </div>
+
+                {cContacts.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {cContacts.map((ct, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 space-y-2"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <Label htmlFor={`c-contact-name-${idx}`}>Contact Name *</Label>
+                            <Input
+                              id={`c-contact-name-${idx}`}
+                              value={ct.name}
+                              onChange={(e) => updateContactRow(idx, { name: e.target.value })}
+                              placeholder="e.g. Priya Sharma"
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={`c-contact-role-${idx}`}>Role / Department</Label>
+                            <Input
+                              id={`c-contact-role-${idx}`}
+                              value={ct.role_title}
+                              onChange={(e) =>
+                                updateContactRow(idx, { role_title: e.target.value })
+                              }
+                              placeholder="e.g. Accounts Payable"
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={`c-contact-email-${idx}`}>Email</Label>
+                            <Input
+                              id={`c-contact-email-${idx}`}
+                              type="email"
+                              value={ct.email}
+                              onChange={(e) => updateContactRow(idx, { email: e.target.value })}
+                              placeholder="ap@client.com"
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={`c-contact-phone-${idx}`}>Phone</Label>
+                            <Input
+                              id={`c-contact-phone-${idx}`}
+                              value={ct.phone}
+                              onChange={(e) => updateContactRow(idx, { phone: e.target.value })}
+                              placeholder="+91 98..."
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <label className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                            <input
+                              type="radio"
+                              name="primary-client-contact"
+                              checked={ct.is_primary}
+                              onChange={() => updateContactRow(idx, { is_primary: true })}
+                            />
+                            <span>Primary contact</span>
+                          </label>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => removeContactRow(idx)}
+                          >
+                            <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Remove Contact</span>
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="c-tag-input">Customer Tags</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="c-tag-input"
+                    value={tagInput}
+                    onChange={(e) => setTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ',') {
+                        e.preventDefault();
+                        handleAddTags();
+                      }
+                    }}
+                    placeholder="Type tag (e.g. Retainer, Enterprise) and press Enter"
+                  />
+                  <Button type="button" size="sm" variant="outline" onClick={handleAddTags}>
+                    <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add Tag</span>
+                  </Button>
+                </div>
+                {cTags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {cTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-primary)]"
+                      >
+                        <span>{tag}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTag(tag)}
+                          aria-label={`Remove tag ${tag}`}
+                          className="rounded-full p-0.5 hover:bg-[var(--border-default)]/60"
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <Label htmlFor="c-notes">Internal Notes</Label>
+                <Textarea
+                  id="c-notes"
+                  rows={2}
+                  value={cNotes}
+                  onChange={(e) => setCNotes(e.target.value)}
+                  placeholder="Private payment preferences, contract reminders, or billing instructions (not shown on invoices)"
+                />
+              </div>
+
               {editingClient && (
                 <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
                   <Switch checked={cIsActive} onCheckedChange={setCIsActive} />
@@ -372,10 +633,61 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
           <CardHeader>
             <CardTitle>Clients ({clients.length})</CardTitle>
             <CardDescription>
-              Manage client billing details, GST/TDS defaults, or active status
+              Manage client billing details, contacts, tags, GST/TDS defaults, or active status
             </CardDescription>
           </CardHeader>
-          <CardContent className="pt-0">
+          <CardContent className="pt-0 space-y-3">
+            {clients.length > 0 && (
+              <div className="space-y-2">
+                <div className="relative">
+                  <MagnifyingGlass
+                    className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    id="client-directory-search"
+                    aria-label="Search clients"
+                    className="pl-9"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search by client name, GSTIN, PAN, contact, note, or tag..."
+                  />
+                </div>
+                {(() => {
+                  const allTags = Array.from(new Set(clients.flatMap((c) => c.tags || []))).sort(
+                    (a, b) => a.localeCompare(b)
+                  );
+                  if (allTags.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-[var(--text-muted)] mr-1">
+                        Filter by tag:
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={selectedTagFilter === '' ? 'primary' : 'outline'}
+                        onClick={() => setSelectedTagFilter('')}
+                      >
+                        All
+                      </Button>
+                      {allTags.map((tag) => (
+                        <Button
+                          key={tag}
+                          type="button"
+                          size="sm"
+                          variant={selectedTagFilter === tag ? 'primary' : 'outline'}
+                          onClick={() => setSelectedTagFilter((prev) => (prev === tag ? '' : tag))}
+                        >
+                          {tag}
+                        </Button>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
             {clients.length === 0 ? (
               <EmptyState
                 icon={<Users className="h-6 w-6" weight="duotone" aria-hidden="true" />}
@@ -383,58 +695,119 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
                 description="Add your first client on the left to speed up invoicing."
               />
             ) : (
-              <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
-                {clients.map((c) => (
-                  <div
-                    key={c.id}
-                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <strong className="text-sm text-[var(--text-primary)]">{c.name}</strong>
-                        <Badge variant={c.is_active === 1 ? 'success' : 'neutral'}>
-                          {c.is_active === 1 ? 'Active' : 'Inactive'}
-                        </Badge>
-                        <Badge variant="neutral">{c.gst_treatment}</Badge>
-                      </div>
-                      <div className="text-xs text-[var(--text-secondary)] truncate">
-                        {c.billing_address} &bull; {c.state_code} ({c.state_name})
-                      </div>
-                      <div className="text-xs font-mono text-[var(--text-muted)]">
-                        PAN: {c.pan || '-'} &bull; GSTIN: {c.gstin || 'Unregistered'}
-                        {c.email ? ` • ${c.email}` : ''}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <Button
-                        size="sm"
-                        variant={editingClient?.id === c.id ? 'primary' : 'outline'}
-                        onClick={() => startEditClient(c)}
+              (() => {
+                const q = searchQuery.trim().toLowerCase();
+                const filteredClients = clients.filter((c) => {
+                  if (selectedTagFilter && !(c.tags || []).includes(selectedTagFilter)) {
+                    return false;
+                  }
+                  if (!q) return true;
+                  const haystack = [
+                    c.name,
+                    c.email || '',
+                    c.phone || '',
+                    c.gstin || '',
+                    c.pan || '',
+                    c.notes || '',
+                    ...(c.tags || []),
+                    ...(c.contacts || []).flatMap((ct) => [
+                      ct.name,
+                      ct.role_title || '',
+                      ct.email || '',
+                      ct.phone || '',
+                    ]),
+                  ]
+                    .join(' ')
+                    .toLowerCase();
+                  return haystack.includes(q);
+                });
+
+                if (filteredClients.length === 0) {
+                  return (
+                    <EmptyState
+                      icon={<Users className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+                      title="No matching clients"
+                      description="Try clearing your search query or selected tag filter."
+                    />
+                  );
+                }
+
+                return (
+                  <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                    {filteredClients.map((c) => (
+                      <div
+                        key={c.id}
+                        className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
-                        <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Edit</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void toggleClientActive(c)}
-                      >
-                        <Power className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{c.is_active === 1 ? 'Deactivate' : 'Activate'}</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => setDeletingClient(c)}
-                        title={`Delete ${c.name}`}
-                      >
-                        <Trash className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Delete</span>
-                      </Button>
-                    </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong className="text-sm text-[var(--text-primary)]">{c.name}</strong>
+                            <Badge variant={c.is_active === 1 ? 'success' : 'neutral'}>
+                              {c.is_active === 1 ? 'Active' : 'Inactive'}
+                            </Badge>
+                            <Badge variant="neutral">{c.gst_treatment}</Badge>
+                            {(c.tags || []).map((tag) => (
+                              <Badge key={tag} variant="info">
+                                {tag}
+                              </Badge>
+                            ))}
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] truncate">
+                            {c.billing_address} &bull; {c.state_code} ({c.state_name})
+                          </div>
+                          <div className="text-xs font-mono text-[var(--text-muted)]">
+                            PAN: {c.pan || '-'} &bull; GSTIN: {c.gstin || 'Unregistered'}
+                            {c.email ? ` • ${c.email}` : ''}
+                          </div>
+                          {c.contacts && c.contacts.length > 0 && (
+                            <div className="text-xs text-[var(--text-secondary)]">
+                              Contacts:{' '}
+                              {c.contacts
+                                .map(
+                                  (ct) =>
+                                    `${ct.name}${ct.role_title ? ` (${ct.role_title})` : ''}${ct.is_primary ? ' ★' : ''}`
+                                )
+                                .join(', ')}
+                            </div>
+                          )}
+                          {c.notes && (
+                            <div className="text-xs text-[var(--text-muted)] italic truncate">
+                              Note: {c.notes}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <Button
+                            size="sm"
+                            variant={editingClient?.id === c.id ? 'primary' : 'outline'}
+                            onClick={() => startEditClient(c)}
+                          >
+                            <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void toggleClientActive(c)}
+                          >
+                            <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{c.is_active === 1 ? 'Deactivate' : 'Activate'}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => setDeletingClient(c)}
+                            title={`Delete ${c.name}`}
+                          >
+                            <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Delete</span>
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                );
+              })()
             )}
           </CardContent>
         </Card>

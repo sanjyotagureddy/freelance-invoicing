@@ -47,6 +47,7 @@ export default defineConfig({
   server: {
     host: 'localhost',
     port: 5173,
+    allowedHosts: ['lekhyra.com', 'www.lekhyra.com', '.lekhyra.com', 'localhost', '127.0.0.1'],
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:3001',

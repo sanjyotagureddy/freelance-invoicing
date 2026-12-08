@@ -108,6 +108,9 @@ interface Props {
   onNewInvoice: () => void;
   onOpenInvoice?: (invoiceId: number) => void;
   onModifyInvoice: (invoiceId: number) => void;
+  onDuplicateInvoice?: (invoiceId: number) => void;
+  onBillNextMonth?: (invoiceId: number) => void;
+  onCreateCreditNote?: (invoiceId: number) => void;
   onError: (msg: string) => void;
   // Payment modal props
   payInvoice: InvoiceSummaryRow | null;
@@ -137,6 +140,9 @@ export const InvoiceListSection: React.FC<Props> = ({
   onNewInvoice,
   onOpenInvoice,
   onModifyInvoice,
+  onDuplicateInvoice,
+  onBillNextMonth,
+  onCreateCreditNote,
   onError,
   payInvoice,
   payAmount,
@@ -501,8 +507,8 @@ export const InvoiceListSection: React.FC<Props> = ({
                                     return;
                                   }
                                   const rect = e.currentTarget.getBoundingClientRect();
-                                  const menuWidth = 156;
-                                  const openUp = rect.bottom + 110 > window.innerHeight;
+                                  const menuWidth = 192;
+                                  const openUp = rect.bottom + 190 > window.innerHeight;
                                   setActionMenu({
                                     inv,
                                     top: openUp ? rect.top - 4 : rect.bottom + 4,
@@ -660,7 +666,7 @@ export const InvoiceListSection: React.FC<Props> = ({
             left: actionMenu.left,
             transform: actionMenu.openUp ? 'translateY(-100%)' : undefined,
           }}
-          className="fixed z-50 w-40 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg text-xs"
+          className="fixed z-50 w-48 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg text-xs"
         >
           {onOpenInvoice && (
             <button
@@ -690,6 +696,53 @@ export const InvoiceListSection: React.FC<Props> = ({
               {actionMenu.inv.status === 'DRAFT' ? 'Edit / Issue Draft' : 'Modify / Revise'}
             </button>
           )}
+          {(!actionMenu.inv.document_type || actionMenu.inv.document_type === 'INVOICE') &&
+            onDuplicateInvoice && (
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full px-3 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+                onClick={() => {
+                  const id = actionMenu.inv.id;
+                  setActionMenu(null);
+                  onDuplicateInvoice(id);
+                }}
+              >
+                Duplicate Invoice
+              </button>
+            )}
+          {(!actionMenu.inv.document_type || actionMenu.inv.document_type === 'INVOICE') &&
+            onBillNextMonth && (
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full px-3 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+                onClick={() => {
+                  const id = actionMenu.inv.id;
+                  setActionMenu(null);
+                  onBillNextMonth(id);
+                }}
+              >
+                Bill Again Next Month
+              </button>
+            )}
+          {(!actionMenu.inv.document_type || actionMenu.inv.document_type === 'INVOICE') &&
+            actionMenu.inv.status !== 'DRAFT' &&
+            actionMenu.inv.status !== 'CANCELLED' &&
+            onCreateCreditNote && (
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full px-3 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+                onClick={() => {
+                  const id = actionMenu.inv.id;
+                  setActionMenu(null);
+                  onCreateCreditNote(id);
+                }}
+              >
+                Create Credit Note
+              </button>
+            )}
         </div>
       )}
     </>

@@ -6,6 +6,7 @@ import { Alert } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input, Label } from '../ui/input';
+import type { InvoiceDocumentType } from '../../../shared/types';
 import type { EditingInvoiceMeta } from './invoiceBuilderReducer';
 
 interface InvoiceCalculationSidebarProps {
@@ -13,6 +14,8 @@ interface InvoiceCalculationSidebarProps {
   previewStatus: 'idle' | 'calculating' | 'stale' | 'ready' | 'error';
   previewError: string | null;
   editingInvoice: EditingInvoiceMeta | null;
+  builderGoal?: 'invoice' | 'quote' | 'recurring';
+  documentType?: InvoiceDocumentType;
   revisionReason: string;
   onRevisionReasonChange: (val: string) => void;
   digitallySign: boolean;
@@ -24,6 +27,8 @@ interface InvoiceCalculationSidebarProps {
   onRecalculate: () => void;
   onPdfPreview: () => void;
   onSaveDraft: () => void;
+  onSaveAsQuote?: () => void;
+  onSaveAsRecurring?: () => void;
 }
 
 export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps> = ({
@@ -31,6 +36,8 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
   previewStatus,
   previewError,
   editingInvoice,
+  builderGoal = 'invoice',
+  documentType = 'INVOICE',
   revisionReason,
   onRevisionReasonChange,
   digitallySign,
@@ -42,6 +49,8 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
   onRecalculate,
   onPdfPreview,
   onSaveDraft,
+  onSaveAsQuote,
+  onSaveAsRecurring,
 }) => {
   return (
     <div className="xl:col-span-4 xl:sticky xl:top-4 space-y-4">
@@ -193,51 +202,113 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
               </span>
             </span>
           </label>
-          {(!editingInvoice || editingInvoice.status === 'DRAFT') && (
+          {!editingInvoice && builderGoal === 'quote' && onSaveAsQuote ? (
             <Button
               type="button"
-              variant="outline"
+              variant="primary"
               className="w-full"
               disabled={busyCreate || !clientId}
               onClick={(e) => {
                 const form = e.currentTarget.form;
                 if (form && !form.reportValidity()) return;
-                onSaveDraft();
+                onSaveAsQuote();
               }}
             >
-              <PencilSimple className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {busyCreate
-                  ? 'Saving Draft...'
-                  : editingInvoice
-                    ? 'Save Draft Changes'
-                    : 'Save as Draft'}
-              </span>
-            </Button>
-          )}
-          <Button
-            type="submit"
-            variant="primary"
-            className="w-full"
-            disabled={busyCreate || !clientId}
-          >
-            {editingInvoice ? (
-              <PencilSimple className="h-4 w-4" aria-hidden="true" />
-            ) : (
               <PlusCircle className="h-4 w-4" aria-hidden="true" />
-            )}
-            <span>
-              {busyCreate
-                ? editingInvoice && editingInvoice.status !== 'DRAFT'
-                  ? 'Saving Revision...'
-                  : 'Issuing...'
-                : editingInvoice
-                  ? editingInvoice.status === 'DRAFT'
-                    ? 'Issue Invoice Now'
-                    : `Save Revision (Rev ${editingInvoice.revision_number + 1})`
-                  : 'Create & Issue Invoice'}
-            </span>
-          </Button>
+              <span>Save / Issue Quote or Proforma</span>
+            </Button>
+          ) : !editingInvoice && builderGoal === 'recurring' && onSaveAsRecurring ? (
+            <Button
+              type="button"
+              variant="primary"
+              className="w-full"
+              disabled={busyCreate || !clientId}
+              onClick={(e) => {
+                const form = e.currentTarget.form;
+                if (form && !form.reportValidity()) return;
+                onSaveAsRecurring();
+              }}
+            >
+              <PlusCircle className="h-4 w-4" aria-hidden="true" />
+              <span>Save Recurring Schedule</span>
+            </Button>
+          ) : (
+            <>
+              {(!editingInvoice || editingInvoice.status === 'DRAFT') && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={busyCreate || !clientId}
+                  onClick={(e) => {
+                    const form = e.currentTarget.form;
+                    if (form && !form.reportValidity()) return;
+                    onSaveDraft();
+                  }}
+                >
+                  <PencilSimple className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {busyCreate
+                      ? 'Saving Draft...'
+                      : editingInvoice
+                        ? 'Save Draft Changes'
+                        : 'Save as Draft'}
+                  </span>
+                </Button>
+              )}
+              <Button
+                type="submit"
+                variant="primary"
+                className="w-full"
+                disabled={busyCreate || !clientId}
+              >
+                {editingInvoice ? (
+                  <PencilSimple className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>
+                  {busyCreate
+                    ? editingInvoice && editingInvoice.status !== 'DRAFT'
+                      ? 'Saving Revision...'
+                      : 'Issuing...'
+                    : editingInvoice
+                      ? editingInvoice.status === 'DRAFT'
+                        ? 'Issue Invoice Now'
+                        : `Save Revision (Rev ${editingInvoice.revision_number + 1})`
+                      : 'Create & Issue Invoice'}
+                </span>
+              </Button>
+              {!editingInvoice &&
+                documentType === 'INVOICE' &&
+                (onSaveAsQuote || onSaveAsRecurring) && (
+                  <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border-default)]">
+                    {onSaveAsQuote && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busyCreate || !clientId}
+                        onClick={onSaveAsQuote}
+                      >
+                        Save as Quote / PI
+                      </Button>
+                    )}
+                    {onSaveAsRecurring && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busyCreate || !clientId}
+                        onClick={onSaveAsRecurring}
+                      >
+                        Make Recurring
+                      </Button>
+                    )}
+                  </div>
+                )}
+            </>
+          )}
         </div>
       </div>
     </div>

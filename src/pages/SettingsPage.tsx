@@ -18,9 +18,15 @@ interface Props {
   currentUser: UserDTO;
   settings: AppSettingsDTO;
   onSettingsUpdated: (next: AppSettingsDTO) => void;
+  onUserUpdated?: (next: UserDTO) => void;
 }
 
-export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSettingsUpdated }) => {
+export const SettingsPage: React.FC<Props> = ({
+  currentUser,
+  settings,
+  onSettingsUpdated,
+  onUserUpdated,
+}) => {
   const { notify } = useToast();
   const tabsId = useId();
   const isAdmin = currentUser.role === 'admin';
@@ -140,7 +146,7 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
     },
     {
       id: 'biometrics' as const,
-      label: 'Fingerprint & Biometrics',
+      label: 'PIN, Auto-Lock & Biometrics',
       icon: <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />,
       badge: passkeys.length,
     },
@@ -216,6 +222,9 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
             hwSupported={hwSupported}
             passkeys={passkeys}
             onReload={loadBiometrics}
+            settings={settings}
+            onUserUpdated={onUserUpdated}
+            onSettingsUpdated={onSettingsUpdated}
           />
         </TabsPanel>
       )}
