@@ -5,7 +5,7 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
   return (
     <div
       className={cn(
-        'rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm',
+        'rounded-[var(--card-radius)] border border-[var(--card-border)] bg-[var(--card-bg)] text-[var(--text-primary)] shadow-pastel-sm',
         className
       )}
       {...props}
@@ -14,7 +14,12 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
 }
 
 export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('flex flex-col space-y-1 p-5 pb-3', className)} {...props} />;
+  return (
+    <div
+      className={cn('flex flex-col space-y-1 p-[var(--density-card-padding)] pb-3', className)}
+      {...props}
+    />
+  );
 }
 
 export function CardTitle({
@@ -41,14 +46,14 @@ export function CardDescription({
 }
 
 export function CardContent({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('p-5 pt-2', className)} {...props} />;
+  return <div className={cn('p-[var(--density-card-padding)] pt-2', className)} {...props} />;
 }
 
 export function CardFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-3 border-t border-[var(--border-default)] px-5 py-3.5',
+        'flex items-center justify-between gap-3 border-t border-[var(--border-default)] px-[var(--density-card-padding)] py-2.5',
         className
       )}
       {...props}

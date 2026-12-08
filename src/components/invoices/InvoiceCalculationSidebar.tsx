@@ -53,9 +53,9 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
   onSaveAsRecurring,
 }) => {
   return (
-    <div className="xl:col-span-4 xl:sticky xl:top-4 space-y-4">
-      <div className="summary-box p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] pb-3">
+    <div className="min-w-0 space-y-3 xl:sticky xl:top-3">
+      <div className="summary-box space-y-2.5 p-3.5">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] pb-2">
           <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
             9-Step Live Breakdown
           </span>
@@ -96,17 +96,30 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
               <span className="text-[var(--text-secondary)]">3. Taxable Value</span>
               <strong className="tabular-nums">{formatInr(preview.taxableValuePaise)}</strong>
             </div>
-            <div className="summary-row">
-              <span className="text-[var(--text-secondary)]">
-                4. GST {preview.isSupplyTypeOverridden ? '(Overridden)' : ''}
-              </span>
-              <span className="tabular-nums text-right">
-                {preview.supplyType === 'INTRA_STATE'
-                  ? `CGST ${formatInr(preview.cgstPaise)} + SGST ${formatInr(preview.sgstPaise)}`
-                  : preview.supplyType === 'INTER_STATE'
-                    ? `IGST ${formatInr(preview.igstPaise)}`
-                    : formatInr(preview.gstAmountPaise)}
-              </span>
+            <div>
+              <div className="flex items-center justify-between gap-3 py-0.5">
+                <span className="text-[var(--text-secondary)]">
+                  4. GST {preview.isSupplyTypeOverridden ? '(Overridden)' : ''}
+                </span>
+                <strong className="tabular-nums">{formatInr(preview.gstAmountPaise)}</strong>
+              </div>
+              {preview.supplyType === 'INTRA_STATE' ? (
+                <div className="mt-1 space-y-1 pl-4 text-[11px]">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[var(--text-muted)]">CGST</span>
+                    <span className="tabular-nums">{formatInr(preview.cgstPaise)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[var(--text-muted)]">SGST</span>
+                    <span className="tabular-nums">{formatInr(preview.sgstPaise)}</span>
+                  </div>
+                </div>
+              ) : preview.supplyType === 'INTER_STATE' ? (
+                <div className="mt-1.5 flex items-center justify-between pl-4 text-[11px]">
+                  <span className="text-[var(--text-muted)]">IGST</span>
+                  <span className="tabular-nums">{formatInr(preview.igstPaise)}</span>
+                </div>
+              ) : null}
             </div>
             {preview.roundingAdjustmentPaise !== 0 && (
               <div className="summary-row">
@@ -143,9 +156,9 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
           </div>
         )}
 
-        <div className="flex flex-col gap-2.5 pt-2">
+        <div className="flex flex-col gap-2 pt-1">
           {editingInvoice && editingInvoice.status !== 'DRAFT' && (
-            <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 dark:bg-amber-950/20 p-2.5 space-y-1.5">
+            <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 p-2.5 space-y-1.5">
               <Label htmlFor="rev-reason" className="text-xs font-semibold">
                 Revision Reason (for Rev {editingInvoice.revision_number + 1}) *
               </Label>

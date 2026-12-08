@@ -225,7 +225,7 @@ export const DashboardPage: React.FC<Props> = ({
             </div>
             <div className="text-xs text-[var(--text-secondary)] mt-1">CGST + SGST + IGST</div>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+          <div className="h-11 w-11 rounded-xl bg-sky-500/10 text-sky-600 flex items-center justify-center shrink-0">
             <Percent className="h-5 w-5" weight="duotone" aria-hidden="true" />
           </div>
         </div>

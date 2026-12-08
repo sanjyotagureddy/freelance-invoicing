@@ -1,121 +1,107 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 
-export type Theme = 'light' | 'dark' | 'emerald' | 'warm-paper' | 'ocean' | 'forest';
+export type Theme = 'sage' | 'sky' | 'peach';
 
 export interface ThemeMeta {
   id: Theme;
   label: string;
-  mode: 'light' | 'dark';
   canvasSwatch: string;
   accentSwatch: string;
   sidebarSwatch: string;
 }
 
+export type Density = 'compact' | 'comfortable' | 'spacious';
+const DENSITY_KEY = 'lekhyra_density';
+
 export const THEME_OPTIONS: ThemeMeta[] = [
   {
-    id: 'light',
-    label: 'Crisp Slate',
-    mode: 'light',
-    canvasSwatch: '#f8fafc',
-    accentSwatch: '#1d4ed8',
-    sidebarSwatch: '#0b1120',
+    id: 'sage',
+    label: 'Soft Sage',
+    canvasSwatch: '#f7faf8',
+    accentSwatch: '#49765e',
+    sidebarSwatch: '#e6f1ea',
   },
   {
-    id: 'emerald',
-    label: 'Ledger Mint',
-    mode: 'light',
-    canvasSwatch: '#f2faf6',
-    accentSwatch: '#047857',
-    sidebarSwatch: '#063326',
+    id: 'sky',
+    label: 'Soft Sky',
+    canvasSwatch: '#f7fbfd',
+    accentSwatch: '#557d95',
+    sidebarSwatch: '#e5f1f6',
   },
   {
-    id: 'warm-paper',
-    label: 'Warm Paper',
-    mode: 'light',
-    canvasSwatch: '#faf5eb',
-    accentSwatch: '#b45309',
-    sidebarSwatch: '#231710',
-  },
-  {
-    id: 'dark',
-    label: 'Midnight Navy',
-    mode: 'dark',
-    canvasSwatch: '#090e1a',
-    accentSwatch: '#3b82f6',
-    sidebarSwatch: '#050811',
-  },
-  {
-    id: 'ocean',
-    label: 'Deep Nebula',
-    mode: 'dark',
-    canvasSwatch: '#0b0c1e',
-    accentSwatch: '#0ea5e9',
-    sidebarSwatch: '#060714',
-  },
-  {
-    id: 'forest',
-    label: 'Pine Night',
-    mode: 'dark',
-    canvasSwatch: '#07140f',
-    accentSwatch: '#10b981',
-    sidebarSwatch: '#040b08',
+    id: 'peach',
+    label: 'Soft Peach',
+    canvasSwatch: '#fffaf6',
+    accentSwatch: '#a36c4f',
+    sidebarSwatch: '#f8e9dd',
   },
 ];
 
-const THEME_MAP = new Map<string, ThemeMeta>(THEME_OPTIONS.map((t) => [t.id, t]));
+const THEME_MAP = new Map<string, ThemeMeta>(THEME_OPTIONS.map((theme) => [theme.id, theme]));
 
 const THEME_KEY = 'lekhyra_theme';
 const LEGACY_THEME_KEY = 'bharatledger_theme';
 
 const ThemeContext = createContext<{
   theme: Theme;
-  isDark: boolean;
   themeMeta: ThemeMeta;
-  toggleTheme: () => void;
-  setTheme: (t: Theme) => void;
+  density: Density;
+  setTheme: (theme: Theme) => void;
+  setDensity: (density: Density) => void;
 }>({
-  theme: 'light',
-  isDark: false,
+  theme: 'sage',
   themeMeta: THEME_OPTIONS[0],
-  toggleTheme: () => {},
+  density: 'compact',
   setTheme: () => {},
+  setDensity: () => {},
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const [density, setDensity] = useState<Density>(() => {
+    try {
+      const saved = localStorage.getItem(DENSITY_KEY);
+      if (saved === 'comfortable' || saved === 'spacious') return saved;
+    } catch {
+      // ignore
+    }
+    return 'compact';
+  });
   const [theme, setThemeState] = useState<Theme>(() => {
     try {
       const saved = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY);
       if (saved && THEME_MAP.has(saved)) return saved as Theme;
+      if (saved) localStorage.setItem(THEME_KEY, 'sage');
     } catch {
       // ignore storage errors
     }
-    return 'light';
+    return 'sage';
   });
 
   const themeMeta = THEME_MAP.get(theme) || THEME_OPTIONS[0];
-  const isDark = themeMeta.mode === 'dark';
 
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = theme;
-    if (isDark) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+    root.classList.remove('dark');
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch {
       // ignore
     }
-  }, [theme, isDark]);
+  }, [theme]);
 
-  const toggleTheme = () =>
-    setThemeState((t) => (THEME_MAP.get(t)?.mode === 'dark' ? 'light' : 'dark'));
+  useEffect(() => {
+    document.documentElement.dataset.density = density;
+    try {
+      localStorage.setItem(DENSITY_KEY, density);
+    } catch {
+      // ignore
+    }
+  }, [density]);
 
   return (
     <ThemeContext.Provider
-      value={{ theme, isDark, themeMeta, toggleTheme, setTheme: setThemeState }}
+      value={{ theme, themeMeta, density, setTheme: setThemeState, setDensity }}
     >
       {children}
     </ThemeContext.Provider>

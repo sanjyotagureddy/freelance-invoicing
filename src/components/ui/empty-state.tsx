@@ -24,7 +24,7 @@ export function EmptyState({
       <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]">
         {icon}
       </div>
-      <h4 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h4>
+      <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
       {description && (
         <p className="mt-1 max-w-md text-xs text-[var(--text-secondary)]">{description}</p>
       )}

@@ -22,8 +22,11 @@ import {
   type InvoiceSummaryRow,
 } from '../../src/components/InvoiceListSection';
 import { AboutLegalSection } from '../../src/pages/settings/AboutLegalSection';
+import { DesignSystemPage } from '../../src/pages/DesignSystemPage';
+import { DensitySwitcher } from '../../src/components/DensitySwitcher';
 import { ThemeSwitcher } from '../../src/components/ThemeSwitcher';
 import { Dialog, DialogBody, DialogHeader } from '../../src/components/ui/dialog';
+import { Input } from '../../src/components/ui/input';
 import { TabsList, TabsPanel } from '../../src/components/ui/tabs';
 import type {
   BankAccountPublic,
@@ -142,11 +145,13 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     );
     await assertAccessible(container);
 
+    fireEvent.click(screen.getByRole('button', { name: /start new workspace/i }));
     fireEvent.change(screen.getByLabelText(/admin username/i), { target: { value: 'owner' } });
     fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'Owner Lead' } });
     fireEvent.change(screen.getByLabelText(/password \(min 10 characters\)/i), {
       target: { value: 'StrongAdminPass123!' },
     });
+
     fireEvent.change(screen.getByLabelText(/confirm password/i), {
       target: { value: 'StrongAdminPass123!' },
     });
@@ -173,6 +178,41 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
       '/api/settings',
       expect.objectContaining({ method: 'PUT' })
     );
+  });
+
+  it('First-run setup resumes non-sensitive draft fields after a restart without storing secrets', async () => {
+    const first = renderWithProviders(
+      <FirstRunSetupPage
+        hasExistingBusinesses={false}
+        requiresSetupCode={false}
+        onComplete={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /start new workspace/i }));
+    fireEvent.change(screen.getByLabelText(/admin username/i), {
+      target: { value: 'resume-owner' },
+    });
+    fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'Resume Owner' } });
+    fireEvent.change(screen.getByLabelText(/password \(min 10 characters\)/i), {
+      target: { value: 'DoNotPersist123!' },
+    });
+    await waitFor(() =>
+      expect(window.localStorage.getItem('lekhyra_setup_draft')).toContain('resume-owner')
+    );
+    expect(window.localStorage.getItem('lekhyra_setup_draft')).not.toContain('DoNotPersist123!');
+    first.unmount();
+
+    renderWithProviders(
+      <FirstRunSetupPage
+        hasExistingBusinesses={false}
+        requiresSetupCode={false}
+        onComplete={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /start new workspace/i }));
+    expect(screen.getByLabelText(/admin username/i)).toHaveValue('resume-owner');
+    expect(screen.getByLabelText(/full name/i)).toHaveValue('Resume Owner');
+    expect(screen.getByLabelText(/password \(min 10 characters\)/i)).toHaveValue('');
   });
 
   it('InvoicesTab creates and issues an invoice and passes axe check', async () => {
@@ -341,6 +381,7 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     await assertAccessible(container);
 
     fireEvent.click(screen.getByRole('button', { name: /create & issue invoice/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Create & issue' }));
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/businesses/1/invoices',
@@ -645,7 +686,7 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     );
   });
 
-  it('ThemeSwitcher switches across light and dark themes and updates DOM attributes', async () => {
+  it('ThemeSwitcher keeps all themes light and updates DOM attributes', async () => {
     const { container } = renderWithProviders(<ThemeSwitcher />);
     const trigger = screen.getByRole('button', { name: /change color theme/i });
     await assertAccessible(container);
@@ -653,16 +694,57 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     fireEvent.click(trigger);
     await assertAccessible(container);
 
-    fireEvent.click(screen.getByRole('button', { name: /ledger mint/i }));
-    expect(document.documentElement.dataset.theme).toBe('emerald');
+    fireEvent.click(screen.getByRole('button', { name: /soft sky/i }));
+    expect(document.documentElement.dataset.theme).toBe('sky');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
-    expect(window.localStorage.getItem('lekhyra_theme')).toBe('emerald');
+    expect(window.localStorage.getItem('lekhyra_theme')).toBe('sky');
 
     fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('button', { name: /deep nebula/i }));
-    expect(document.documentElement.dataset.theme).toBe('ocean');
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(window.localStorage.getItem('lekhyra_theme')).toBe('ocean');
+    fireEvent.click(screen.getByRole('button', { name: /soft peach/i }));
+    expect(document.documentElement.dataset.theme).toBe('peach');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(window.localStorage.getItem('lekhyra_theme')).toBe('peach');
+  });
+
+  it('DensitySwitcher defaults to compact and persists a larger density', async () => {
+    renderWithProviders(<DensitySwitcher />);
+    expect(document.documentElement.dataset.density).toBe('compact');
+    fireEvent.click(screen.getByRole('button', { name: 'Comfortable display density' }));
+    expect(document.documentElement.dataset.density).toBe('comfortable');
+    expect(window.localStorage.getItem('lekhyra_density')).toBe('comfortable');
+  });
+
+  it('Design system showcase renders the shared light components accessibly', async () => {
+    const { container } = renderWithProviders(<DesignSystemPage />);
+
+    expect(screen.getByRole('heading', { name: 'Lekhyra Design System' })).toBeInTheDocument();
+    expect(screen.getByRole('search', { name: 'Filters' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Choose invoice date calendar' })
+    ).toBeInTheDocument();
+    const monthTrigger = screen.getByRole('button', { name: 'Choose billing month' });
+    expect(monthTrigger).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open confirmation' })).toBeInTheDocument();
+    expect(screen.getAllByRole('status', { name: 'Loading' })).toHaveLength(1);
+    await assertAccessible(container);
+
+    fireEvent.click(monthTrigger);
+    expect(screen.getByRole('dialog', { name: 'Choose month' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Mar' }));
+    expect(monthTrigger).toHaveTextContent(/Mar \d{4}/);
+
+    const onMonthChange = vi.fn();
+    renderWithProviders(
+      <Input
+        type="month"
+        aria-label="Input month wrapper"
+        value="2026-04"
+        onChange={onMonthChange}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Input month wrapper' })).toHaveTextContent(
+      'Apr 2026'
+    );
   });
 
   it('FirstRunSetupPage supports restoring an existing backup directly and passes axe check', async () => {

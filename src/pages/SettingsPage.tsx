@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
 import { browserSupportsWebAuthn, platformAuthenticatorIsAvailable } from '@simplewebauthn/browser';
-import { Clock, Fingerprint, HardDrive, Info, Users } from '@phosphor-icons/react';
+import { Clock, Fingerprint, HardDrive, Info, Palette, Users } from '@phosphor-icons/react';
 import type { LegalDocId } from '../../shared/legal';
 import type { AppSettingsDTO, AuditChainStatusDTO, UserDTO } from '../../shared/types';
 import { apiRequest } from '../api';
@@ -13,6 +13,7 @@ import { AuditTrailSection, type AuditRow } from './settings/AuditTrailSection';
 import { BackupPreferencesSection } from './settings/BackupPreferencesSection';
 import { BiometricsSection, type PasskeyItem } from './settings/BiometricsSection';
 import { UsersManagementSection } from './settings/UsersManagementSection';
+import { DisplayPreferencesSection } from './settings/DisplayPreferencesSection';
 
 interface Props {
   currentUser: UserDTO;
@@ -30,9 +31,9 @@ export const SettingsPage: React.FC<Props> = ({
   const { notify } = useToast();
   const tabsId = useId();
   const isAdmin = currentUser.role === 'admin';
-  const [subTab, setSubTab] = useState<'backup' | 'biometrics' | 'users' | 'audit' | 'about'>(
-    'backup'
-  );
+  const [subTab, setSubTab] = useState<
+    'display' | 'backup' | 'biometrics' | 'users' | 'audit' | 'about'
+  >('display');
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
 
   const [hwSupported, setHwSupported] = useState(false);
@@ -140,6 +141,11 @@ export const SettingsPage: React.FC<Props> = ({
 
   const tabItems = [
     {
+      id: 'display' as const,
+      label: 'Display Preferences',
+      icon: <Palette className="h-3.5 w-3.5" aria-hidden="true" />,
+    },
+    {
       id: 'backup' as const,
       label: 'Auto-Backup Preferences',
       icon: <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />,
@@ -204,6 +210,12 @@ export const SettingsPage: React.FC<Props> = ({
         onChange={setSubTab}
         items={tabItems}
       />
+
+      {subTab === 'display' && (
+        <TabsPanel baseId={tabsId} id="display">
+          <DisplayPreferencesSection />
+        </TabsPanel>
+      )}
 
       {subTab === 'backup' && (
         <TabsPanel baseId={tabsId} id="backup">

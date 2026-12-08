@@ -46,7 +46,7 @@ export const AboutLegalSection: React.FC<{
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
-              <img src="/logo.png" alt={APP_NAME} className="h-12 w-12 rounded-xl shadow-sm" />
+              <img src="/logo.svg" alt={APP_NAME} className="h-12 w-12 rounded-xl shadow-sm" />
               <div>
                 <div className="text-base font-bold text-[var(--text-primary)]">
                   {APP_NAME}{' '}

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { ArrowLeft, CalendarBlank, FilePdf } from '@phosphor-icons/react';
+import { ArrowLeft, FilePdf, PlusCircle } from '@phosphor-icons/react';
 import { INDIAN_STATES } from '../../shared/indianStates';
 import type {
   BankAccountPublic,
@@ -17,12 +17,18 @@ import type {
   TdsRule,
 } from '../../shared/types';
 import { apiRequest, getFieldErrorMap, openAuthenticatedPdf } from '../api';
-import { bpsToInput, formatBps, paiseToInput, parseRupeesToPaise } from '../utils/format';
+import {
+  bpsToInput,
+  formatBps,
+  formatInr,
+  paiseToInput,
+  parseRupeesToPaise,
+} from '../utils/format';
 import { Alert } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
-import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
+import { ConfirmDialog, Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
 import { Input, Label, Select, Textarea } from './ui/input';
 import { InvoiceListSection, type InvoiceSummaryRow } from './InvoiceListSection';
 import { TenantServicesModal } from './TenantServicesModal';
@@ -41,6 +47,8 @@ import { InvoiceCalculationSidebar } from './invoices/InvoiceCalculationSidebar'
 import { InvoiceLineItemsSection } from './invoices/InvoiceLineItemsSection';
 import { QuotesSection } from './invoices/QuotesSection';
 import { RecurringSection } from './invoices/RecurringSection';
+import { PageContainer, PageHeader } from './ui/layout';
+import { DatePicker } from './ui/date-picker';
 
 function shiftIsoMonths(iso: string, monthsToAdd: number): string {
   const [yStr, mStr, dStr] = iso.slice(0, 10).split('-');
@@ -72,6 +80,9 @@ function diffDaysIso(fromIso: string, toIso: string): number {
 interface Props {
   businessId: number;
   businessName?: string;
+  invoicePrefix?: string;
+  nextInvoiceSeq?: number;
+  seqPadding?: number;
   clients: Client[];
   services: ServiceItem[];
   gstRates: GstRate[];
@@ -87,11 +98,16 @@ interface Props {
     nonce: number;
   } | null;
   newInvoiceTrigger?: number;
+  readOnly?: boolean;
+  onNavigate?: (path: string) => void;
 }
 
 export const InvoicesTab: React.FC<Props> = ({
   businessId,
   businessName,
+  invoicePrefix = 'INV',
+  nextInvoiceSeq = 1,
+  seqPadding = 4,
   clients,
   services,
   gstRates,
@@ -103,6 +119,8 @@ export const InvoicesTab: React.FC<Props> = ({
   refreshTrigger,
   reviseRequest,
   newInvoiceTrigger,
+  readOnly = false,
+  onNavigate,
 }) => {
   const [invoices, setInvoices] = useState<InvoiceSummaryRow[]>([]);
   const [subTab, setSubTab] = useState<'invoices' | 'quotes' | 'recurring'>('invoices');
@@ -111,10 +129,23 @@ export const InvoicesTab: React.FC<Props> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [showBuilder, setShowBuilder] = useState(false);
+  const [builderStep, setBuilderStep] = useState(1);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
+  const [inlineClientOpen, setInlineClientOpen] = useState(false);
+  const [inlineClientBusy, setInlineClientBusy] = useState(false);
+  const [inlineClientError, setInlineClientError] = useState<string | null>(null);
+  const [inlineClientName, setInlineClientName] = useState('');
+  const [inlineClientAddress, setInlineClientAddress] = useState('');
+  const [inlineClientState, setInlineClientState] = useState('27');
+  const [inlineClientGstTreatment, setInlineClientGstTreatment] = useState('REGISTERED');
+  const [inlineClientGstin, setInlineClientGstin] = useState('');
+  const [editingInvoiceNumber, setEditingInvoiceNumber] = useState(false);
+  const [editingPlaceOfSupply, setEditingPlaceOfSupply] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busyPreview, setBusyPreview] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
+  const [issueConfirmationOpen, setIssueConfirmationOpen] = useState(false);
   const [showRatesModal, setShowRatesModal] = useState(false);
 
   // Save as Quote / Proforma modal (F3)
@@ -186,6 +217,7 @@ export const InvoicesTab: React.FC<Props> = ({
   }, [showBuilder, builder.editingInvoice, services]);
 
   const loadInvoices = async () => {
+    setLoadingInvoices(true);
     try {
       const res = await apiRequest<{ invoices: InvoiceSummaryRow[] }>(
         `/businesses/${businessId}/invoices`
@@ -193,6 +225,8 @@ export const InvoicesTab: React.FC<Props> = ({
       setInvoices(res.invoices);
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message });
+    } finally {
+      setLoadingInvoices(false);
     }
   };
 
@@ -274,7 +308,7 @@ export const InvoicesTab: React.FC<Props> = ({
   const isDateEarlierThanLatest = Boolean(
     builder.invoiceDate && latestIssuedInvoiceDate && builder.invoiceDate < latestIssuedInvoiceDate
   );
-  const resolvedPeriod =
+  const _resolvedPeriod =
     builder.durationMode === 'MONTHS'
       ? {
           ...computeMonthPeriod(builder.startMonth, computedDurationMonths),
@@ -381,6 +415,8 @@ export const InvoicesTab: React.FC<Props> = ({
     dispatch({ type: 'RESET_FOR_NEW' });
     setPreview(null);
     setShowBuilder(true);
+    setBuilderStep(1);
+    if (goal === 'invoice') onNavigate?.('/invoices/new');
   };
 
   const startModifyInvoice = async (
@@ -544,6 +580,9 @@ export const InvoicesTab: React.FC<Props> = ({
       setBuilderGoal('invoice');
       setPreview(null);
       setShowBuilder(true);
+      onNavigate?.(
+        mode === 'revise' ? `/invoices/${invoiceId}/edit` : `/invoices/new?source=${invoiceId}`
+      );
       if (mode === 'duplicate') {
         setMsg({
           type: 'success',
@@ -757,8 +796,30 @@ export const InvoicesTab: React.FC<Props> = ({
 
   const createInvoice = (e: React.FormEvent) => {
     e.preventDefault();
-    void submitInvoice('ISSUED');
+    setIssueConfirmationOpen(true);
   };
+
+  const selectedClient = clients.find((client) => String(client.id) === builder.clientId);
+  const selectedClientTds = tdsRules.find(
+    (rule) => String(rule.id) === String(selectedClient?.default_tds_rule_id)
+  );
+  const selectedClientInvoices = invoices.filter(
+    (invoice) => String(invoice.client_id) === builder.clientId
+  );
+  const selectedClientOutstanding = selectedClientInvoices.reduce(
+    (sum, invoice) => sum + Math.max(0, invoice.remaining_balance_paise || 0),
+    0
+  );
+  const invoiceYear = Number((builder.invoiceDate || '').slice(0, 4));
+  const invoiceMonth = Number((builder.invoiceDate || '').slice(5, 7));
+  const financialYearStart =
+    Number.isFinite(invoiceYear) && invoiceMonth > 0
+      ? invoiceMonth >= 4
+        ? invoiceYear
+        : invoiceYear - 1
+      : new Date().getFullYear();
+  const financialYearLabel = `${financialYearStart}-${String((financialYearStart + 1) % 100).padStart(2, '0')}`;
+  const predictedInvoiceNumber = `${invoicePrefix}-${financialYearLabel}-${String(nextInvoiceSeq).padStart(seqPadding, '0')}`;
 
   const openPaymentModal = (inv: InvoiceSummaryRow) => {
     setPayInvoice(inv);
@@ -792,14 +853,18 @@ export const InvoicesTab: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <PageContainer>
       {msg && <Alert variant={msg.type === 'success' ? 'success' : 'danger'}>{msg.text}</Alert>}
+      {loadingInvoices && (
+        <div className="text-xs text-[var(--text-muted)]">Loading invoices...</div>
+      )}
 
       {showBuilder ? (
-        <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+        <div className="space-y-3">
+          <PageHeader
+            eyebrow="Invoice workflow"
+            title={
+              <>
                 {builder.editingInvoice
                   ? builder.editingInvoice.status === 'DRAFT'
                     ? `Edit Draft ${builder.editingInvoice.invoice_number}`
@@ -809,8 +874,10 @@ export const InvoicesTab: React.FC<Props> = ({
                     : builderGoal === 'recurring'
                       ? 'New Recurring Invoice Schedule'
                       : 'New Tax Invoice'}
-              </h1>
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              </>
+            }
+            description={
+              <>
                 {builder.editingInvoice
                   ? builder.editingInvoice.status === 'DRAFT'
                     ? 'Drafts do not consume an invoice sequence number or create revisions until issued.'
@@ -820,127 +887,248 @@ export const InvoicesTab: React.FC<Props> = ({
                     : builderGoal === 'recurring'
                       ? 'Configure items & GST/TDS defaults once and schedule automatic recurring drafts'
                       : 'Configure billing duration, GST place-of-supply, line items, and save as draft or issue'}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void runPdfPreview()}
-                disabled={busyPdfPreview || !builder.clientId}
-              >
-                <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
-                <span>{busyPdfPreview ? 'Rendering PDF...' : 'Preview PDF'}</span>
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setShowBuilder(false);
-                  dispatch({
-                    type: 'PATCH',
-                    patch: { editingInvoice: null, revisionReason: '' },
-                  });
-                }}
-              >
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                <span>Back to Invoices List</span>
-              </Button>
-            </div>
-          </div>
+              </>
+            }
+            actions={
+              <>
+                <div className="w-44">
+                  <Select
+                    aria-label="Document type"
+                    value={builder.documentType}
+                    disabled={Boolean(
+                      builder.editingInvoice && builder.editingInvoice.status !== 'DRAFT'
+                    )}
+                    onChange={(event) => {
+                      const nextType = event.target.value as InvoiceDocumentType;
+                      dispatch({
+                        type: 'PATCH',
+                        patch: {
+                          documentType: nextType,
+                          ...(nextType === 'INVOICE' ? { originalInvoiceId: '' } : {}),
+                        },
+                      });
+                    }}
+                  >
+                    <option value="INVOICE">Tax Invoice</option>
+                    <option value="CREDIT_NOTE">Credit Note</option>
+                    <option value="DEBIT_NOTE">Debit Note</option>
+                  </Select>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void runPdfPreview()}
+                  disabled={busyPdfPreview || !builder.clientId}
+                >
+                  <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                  <span>{busyPdfPreview ? 'Rendering PDF...' : 'Preview PDF'}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    onNavigate?.('/invoices');
+                    setShowBuilder(false);
+                    dispatch({
+                      type: 'PATCH',
+                      patch: { editingInvoice: null, revisionReason: '' },
+                    });
+                  }}
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <span>Back to Invoices List</span>
+                </Button>
+              </>
+            }
+          />
+          <nav
+            className="flex items-center overflow-x-auto py-1"
+            aria-label="Jump to invoice section"
+          >
+            {[
+              { label: 'Client & dates', target: 'invoice-step-client' },
+              { label: 'Items & quantities', target: 'invoice-step-items' },
+              { label: 'Review & save', target: 'invoice-step-review' },
+            ].map(({ label, target }, index) => (
+              <div key={label} className="flex min-w-0 items-center">
+                {index > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className={`mx-2 h-px w-8 shrink-0 ${
+                      index < builderStep
+                        ? 'bg-[var(--accent-primary)]'
+                        : 'bg-[var(--border-strong)]'
+                    }`}
+                  />
+                )}
+                <button
+                  type="button"
+                  aria-current={builderStep === index + 1 ? 'location' : undefined}
+                  onClick={() => {
+                    setBuilderStep(index + 1);
+                    document.getElementById(target)?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    });
+                  }}
+                  className={`group flex items-center gap-2 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold ${
+                    builderStep === index + 1
+                      ? 'text-[var(--accent-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span
+                    className={`flex h-5 w-5 items-center justify-center rounded-full border text-[10px] ${
+                      builderStep === index + 1
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
+                        : index + 1 < builderStep
+                          ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {index + 1}
+                  </span>
+                  {label}
+                </button>
+              </div>
+            ))}
+          </nav>
 
           <form
             onSubmit={createInvoice}
-            className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start"
+            className="grid grid-cols-1 items-start gap-3 xl:grid-cols-[minmax(0,1fr)_clamp(320px,28%,440px)]"
           >
-            <div className="xl:col-span-8 space-y-5">
-              {/* Section 1: Client, Dates & Billing Period */}
-              <Card>
-                <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-2.5">
-                  <CardTitle as="h2" className="flex items-center gap-2 text-sm font-semibold">
-                    <CalendarBlank
-                      className="h-4 w-4 text-[var(--accent-primary)]"
-                      weight="duotone"
-                      aria-hidden="true"
-                    />
-                    <span>1. Client, Dates &amp; Billing Period</span>
-                  </CardTitle>
-                  {resolvedPeriod.label && (
-                    <Badge variant="info">
-                      {resolvedPeriod.label}
-                      {resolvedPeriod.from && resolvedPeriod.to
-                        ? ` • ${resolvedPeriod.from} to ${resolvedPeriod.to}`
-                        : ''}
-                    </Badge>
-                  )}
-                </CardHeader>
-                <CardContent className="pt-0 space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                    <div
-                      className={
-                        builder.documentType === 'INVOICE' ? 'md:col-span-4' : 'md:col-span-4'
-                      }
-                    >
-                      <Label htmlFor="inv-doc-type" className="text-xs mb-1">
-                        Document Type
-                      </Label>
-                      <Select
-                        id="inv-doc-type"
-                        className="h-8 py-1 text-xs"
-                        value={builder.documentType}
-                        disabled={Boolean(
-                          builder.editingInvoice && builder.editingInvoice.status !== 'DRAFT'
-                        )}
-                        onChange={(e) => {
-                          const nextType = e.target.value as InvoiceDocumentType;
-                          dispatch({
-                            type: 'PATCH',
-                            patch: {
-                              documentType: nextType,
-                              ...(nextType === 'INVOICE' ? { originalInvoiceId: '' } : {}),
-                            },
-                          });
-                        }}
-                      >
-                        <option value="INVOICE">Invoice / Bill (Regular)</option>
-                        <option value="CREDIT_NOTE">Credit Note (CGST Sec 34)</option>
-                        <option value="DEBIT_NOTE">Debit Note (CGST Sec 34)</option>
-                      </Select>
-                    </div>
-                    {builder.documentType !== 'INVOICE' && (
-                      <div className="md:col-span-8">
-                        <Label htmlFor="inv-orig-invoice" className="text-xs mb-1">
-                          Original Issued Invoice
+            <div className="min-w-0 space-y-3">
+              <div
+                id="invoice-step-client"
+                className="grid scroll-mt-4 items-stretch gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
+              >
+                <Card className="flex h-full flex-col">
+                  <CardHeader className="py-3">
+                    <CardTitle as="h2" className="text-sm font-semibold">
+                      Bill to
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex flex-1 flex-col space-y-3 px-4 pb-4 pt-0">
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <Label htmlFor="inv-client" className="mb-0 text-xs">
+                          Client
                         </Label>
+                        <button
+                          type="button"
+                          className="text-[11px] font-semibold text-[var(--accent-primary)] hover:underline"
+                          onClick={() => {
+                            setInlineClientError(null);
+                            setInlineClientOpen(true);
+                          }}
+                        >
+                          + Add client
+                        </button>
+                      </div>
+                      <Select
+                        id="inv-client"
+                        aria-invalid={Boolean(fieldErrors.clientId)}
+                        value={builder.clientId}
+                        onChange={(e) => handleClientChange(e.target.value)}
+                        required
+                      >
+                        <option value="">Select a client</option>
+                        {clients
+                          .filter((c) => c.is_active === 1 || String(c.id) === builder.clientId)
+                          .map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                      </Select>
+                      {fieldErrors.clientId && (
+                        <p className="mt-1 text-xs text-[var(--status-danger)]">
+                          {fieldErrors.clientId}
+                        </p>
+                      )}
+                    </div>
+
+                    {selectedClient && (
+                      <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/45 p-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                              {selectedClient.name}
+                            </div>
+                            <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                              {selectedClient.billing_address}
+                            </div>
+                          </div>
+                          {selectedClient.gstin && <Badge variant="success">GSTIN valid</Badge>}
+                        </div>
+                        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                          <div>
+                            <span className="text-[var(--text-muted)]">GSTIN</span>
+                            <div className="font-medium">
+                              {selectedClient.gstin || 'Not registered'}
+                            </div>
+                          </div>
+                          <div>
+                            <span className="text-[var(--text-muted)]">Default TDS</span>
+                            <div className="font-medium">
+                              {selectedClientTds
+                                ? `${selectedClientTds.section} · ${formatBps(selectedClientTds.rate_bps)}`
+                                : 'From business default'}
+                            </div>
+                          </div>
+                          <div>
+                            <span className="text-[var(--text-muted)]">Place of Supply</span>
+                            <div className="flex items-center gap-1.5 font-medium">
+                              {selectedClient.state_name}{' '}
+                              <button
+                                type="button"
+                                className="text-[var(--accent-primary)] hover:underline"
+                                onClick={() => setEditingPlaceOfSupply((v) => !v)}
+                              >
+                                change
+                              </button>
+                            </div>
+                          </div>
+                          <div>
+                            <span className="text-[var(--text-muted)]">Outstanding</span>
+                            <div className="font-medium tabular-nums">
+                              {formatInr(selectedClientOutstanding)}
+                            </div>
+                          </div>
+                        </div>
+                        {editingPlaceOfSupply && (
+                          <div className="mt-3">
+                            <Label htmlFor="inv-pos" className="text-xs">
+                              Override Place of Supply
+                            </Label>
+                            <Select
+                              id="inv-pos"
+                              value={builder.posStateCode}
+                              onChange={(e) => setField('posStateCode', e.target.value)}
+                            >
+                              {INDIAN_STATES.map((s) => (
+                                <option key={s.code} value={s.code}>
+                                  {s.code} — {s.name}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {builder.documentType !== 'INVOICE' && (
+                      <div>
+                        <Label htmlFor="inv-orig-invoice">Original issued invoice</Label>
                         <Select
                           id="inv-orig-invoice"
-                          aria-invalid={Boolean(fieldErrors.originalInvoiceId)}
-                          className="h-8 py-1 text-xs"
                           value={builder.originalInvoiceId}
-                          disabled={Boolean(
-                            builder.editingInvoice && builder.editingInvoice.status !== 'DRAFT'
-                          )}
-                          onChange={(e) => {
-                            const origId = e.target.value;
-                            const orig = invoices.find((i) => String(i.id) === origId);
-                            dispatch({
-                              type: 'PATCH',
-                              patch: {
-                                originalInvoiceId: origId,
-                                ...(orig?.client_id ? { clientId: String(orig.client_id) } : {}),
-                                ...(orig?.place_of_supply_state_code
-                                  ? { posStateCode: orig.place_of_supply_state_code }
-                                  : {}),
-                              },
-                            });
-                            if (fieldErrors.originalInvoiceId) {
-                              setFieldErrors((p) => ({ ...p, originalInvoiceId: '' }));
-                            }
-                          }}
+                          onChange={(e) => setField('originalInvoiceId', e.target.value)}
                           required
                         >
-                          <option value="">-- Select Original Invoice --</option>
+                          <option value="">Select original invoice</option>
                           {invoices
                             .filter(
                               (i) =>
@@ -950,293 +1138,131 @@ export const InvoicesTab: React.FC<Props> = ({
                             )
                             .map((i) => (
                               <option key={i.id} value={i.id}>
-                                {i.invoice_number} — {i.client_name} ({i.invoice_date})
+                                {i.invoice_number} — {i.client_name}
                               </option>
                             ))}
                         </Select>
-                        {fieldErrors.originalInvoiceId && (
-                          <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
-                            {fieldErrors.originalInvoiceId}
-                          </p>
-                        )}
                       </div>
                     )}
-                  </div>
+                  </CardContent>
+                </Card>
 
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                    <div className="md:col-span-7">
-                      <Label htmlFor="inv-client" className="text-xs mb-1">
-                        Client
-                      </Label>
-                      <Select
-                        id="inv-client"
-                        aria-invalid={Boolean(fieldErrors.clientId)}
-                        className="h-8 py-1 text-xs"
-                        value={builder.clientId}
-                        onChange={(e) => {
-                          handleClientChange(e.target.value);
-                          if (fieldErrors.clientId) setFieldErrors((p) => ({ ...p, clientId: '' }));
-                        }}
-                        required
-                      >
-                        <option value="">-- Select Client --</option>
-                        {clients
-                          .filter((c) => c.is_active === 1 || String(c.id) === builder.clientId)
-                          .map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name} ({c.state_name}){c.is_active === 0 ? ' [Inactive]' : ''}
-                            </option>
-                          ))}
-                      </Select>
-                      {fieldErrors.clientId && (
-                        <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
-                          {fieldErrors.clientId}
-                        </p>
-                      )}
-                    </div>
-                    <div className="md:col-span-5">
-                      <Label htmlFor="inv-pos" className="text-xs mb-1">
-                        Place of Supply (GST State)
-                      </Label>
-                      <Select
-                        id="inv-pos"
-                        className="h-8 py-1 text-xs"
-                        value={builder.posStateCode}
-                        onChange={(e) => setField('posStateCode', e.target.value)}
-                      >
-                        {INDIAN_STATES.map((s) => (
-                          <option key={s.code} value={s.code}>
-                            {s.code} - {s.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </div>
-                  </div>
-
-                  {(!builder.editingInvoice || builder.editingInvoice.status === 'DRAFT') && (
+                <Card>
+                  <CardHeader className="py-3">
+                    <CardTitle as="h2" className="text-sm font-semibold">
+                      Invoice details
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-3 px-4 pb-4 pt-0">
                     <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                        <Label htmlFor="inv-custom-number" className="text-xs">
-                          Custom Invoice Number (Optional — leave blank to auto-number)
-                        </Label>
-                        <span
-                          className={`text-xs font-mono tabular-nums ${
-                            builder.invoiceNumber.length > 16 ||
-                            (builder.invoiceNumber.length > 0 &&
-                              !/^[A-Za-z0-9-/]+$/.test(builder.invoiceNumber))
-                              ? 'text-[var(--status-danger)] font-semibold'
-                              : 'text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {builder.invoiceNumber.length}/16 chars
-                        </span>
-                      </div>
-                      <Input
-                        id="inv-custom-number"
-                        className="h-8 py-1 text-xs font-mono"
-                        value={builder.invoiceNumber}
-                        aria-invalid={Boolean(
-                          fieldErrors.invoiceNumber ||
-                          builder.invoiceNumber.length > 16 ||
-                          (builder.invoiceNumber.length > 0 &&
-                            !/^[A-Za-z0-9-/]+$/.test(builder.invoiceNumber))
-                        )}
-                        onChange={(e) => {
-                          setField('invoiceNumber', e.target.value.toUpperCase());
-                          if (fieldErrors.invoiceNumber) {
-                            setFieldErrors((p) => ({ ...p, invoiceNumber: '' }));
-                          }
-                        }}
-                        placeholder="e.g. INV-2026-27-0001"
-                      />
-                      <p className="text-xs text-[var(--text-secondary)] mt-1">
-                        GST Rule 46(b): max 16 characters, using only letters (A–Z), digits (0–9),
-                        hyphen (<code className="font-mono">-</code>), or slash (
-                        <code className="font-mono">/</code>).
-                      </p>
-                      {builder.invoiceNumber.length > 0 &&
-                        !/^[A-Za-z0-9-/]+$/.test(builder.invoiceNumber) && (
-                          <p className="text-xs text-[var(--status-danger)] mt-0.5" role="alert">
-                            Only letters, digits, hyphen (-), and slash (/) are permitted.
-                          </p>
-                        )}
-                      {builder.invoiceNumber.length > 16 && (
-                        <p className="text-xs text-[var(--status-danger)] mt-0.5" role="alert">
-                          Exceeds the 16-character GST Rule 46(b) limit.
-                        </p>
-                      )}
-                      {fieldErrors.invoiceNumber && (
-                        <p className="text-xs text-[var(--status-danger)] mt-0.5" role="alert">
-                          {fieldErrors.invoiceNumber}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-end gap-2.5">
-                    <div className="w-36">
-                      <Label htmlFor="inv-date" className="text-xs mb-1">
-                        Invoice Date
-                      </Label>
-                      <Input
-                        id="inv-date"
-                        type="date"
-                        aria-invalid={Boolean(fieldErrors.invoiceDate)}
-                        className="h-8 py-1 text-xs"
-                        value={builder.invoiceDate}
-                        onChange={(e) => {
-                          setField('invoiceDate', e.target.value);
-                          if (fieldErrors.invoiceDate) {
-                            setFieldErrors((p) => ({ ...p, invoiceDate: '' }));
-                          }
-                        }}
-                        required
-                      />
-                      {fieldErrors.invoiceDate && (
-                        <p className="text-xs text-[var(--status-danger)] mt-1" role="alert">
-                          {fieldErrors.invoiceDate}
-                        </p>
-                      )}
-                    </div>
-                    <div className="w-36">
-                      <Label htmlFor="inv-due-date" className="text-xs mb-1">
-                        Due Date (Opt.)
-                      </Label>
-                      <Input
-                        id="inv-due-date"
-                        type="date"
-                        className="h-8 py-1 text-xs"
-                        value={builder.dueDate}
-                        onChange={(e) => setField('dueDate', e.target.value)}
-                      />
-                    </div>
-                    <div className="w-40">
-                      <Label htmlFor="inv-dur-mode" className="text-xs mb-1">
-                        Billing Period
-                      </Label>
-                      <Select
-                        id="inv-dur-mode"
-                        className="h-8 py-1 text-xs"
-                        value={builder.durationMode}
-                        onChange={(e) =>
-                          setField(
-                            'durationMode',
-                            e.target.value as 'MONTHS' | 'CUSTOM_DATES' | 'ONE_TIME'
-                          )
-                        }
-                      >
-                        <option value="MONTHS">Monthly / Months</option>
-                        <option value="CUSTOM_DATES">Custom Dates</option>
-                        <option value="ONE_TIME">One-Time / Milestone</option>
-                      </Select>
-                    </div>
-
-                    {builder.durationMode === 'MONTHS' && (
-                      <>
-                        <div className="w-40">
-                          <Label htmlFor="inv-start-month" className="text-xs mb-1">
-                            Start Month
-                          </Label>
-                          <Input
-                            id="inv-start-month"
-                            type="month"
-                            className="h-8 py-1 text-xs"
-                            value={builder.startMonth}
-                            onChange={(e) => setField('startMonth', e.target.value)}
-                            required
-                          />
-                        </div>
-                        <div className="w-20">
-                          <Label htmlFor="inv-months-num" className="text-xs mb-1">
-                            Months
-                          </Label>
-                          <Input
-                            id="inv-months-num"
-                            type="number"
-                            min={1}
-                            max={60}
-                            className="h-8 py-1 text-xs"
-                            value={builder.durationMonths}
-                            onChange={(e) => setField('durationMonths', e.target.value)}
-                          />
-                        </div>
-                        {computedDurationMonths > 1 && (
-                          <Button
+                      <Label className="text-xs">Invoice Number</Label>
+                      {editingInvoiceNumber || builder.invoiceNumber ? (
+                        <Input
+                          id="inv-custom-number"
+                          maxLength={16}
+                          className="font-mono text-xs"
+                          value={builder.invoiceNumber}
+                          onChange={(e) => setField('invoiceNumber', e.target.value.toUpperCase())}
+                          placeholder={predictedInvoiceNumber}
+                        />
+                      ) : (
+                        <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)] px-3 py-2">
+                          <span className="font-mono text-xs font-semibold">
+                            {predictedInvoiceNumber}
+                          </span>
+                          <button
                             type="button"
-                            size="sm"
-                            variant="outline"
-                            className="h-8 text-xs"
-                            title="Set all line item quantities to match selected months"
-                            onClick={() =>
-                              setLines((prev) =>
-                                prev.map((l) => ({ ...l, qty: String(computedDurationMonths) }))
-                              )
-                            }
+                            className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
+                            onClick={() => setEditingInvoiceNumber(true)}
                           >
-                            Sync Qty ({computedDurationMonths}m)
-                          </Button>
-                        )}
-                      </>
-                    )}
-
-                    {builder.durationMode === 'CUSTOM_DATES' && (
-                      <>
-                        <div className="w-36">
-                          <Label htmlFor="inv-period-from" className="text-xs mb-1">
-                            Period From
-                          </Label>
-                          <Input
-                            id="inv-period-from"
-                            type="date"
-                            className="h-8 py-1 text-xs"
-                            value={builder.customFromDate}
-                            onChange={(e) => setField('customFromDate', e.target.value)}
-                          />
+                            Edit
+                          </button>
                         </div>
-                        <div className="w-36">
-                          <Label htmlFor="inv-period-to" className="text-xs mb-1">
-                            Period To
-                          </Label>
-                          <Input
-                            id="inv-period-to"
-                            type="date"
-                            className="h-8 py-1 text-xs"
-                            value={builder.customToDate}
-                            onChange={(e) => setField('customToDate', e.target.value)}
-                          />
-                        </div>
-                      </>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label htmlFor="inv-date" className="text-xs">
+                          Invoice Date
+                        </Label>
+                        <DatePicker
+                          id="inv-date"
+                          aria-label="Invoice Date"
+                          value={builder.invoiceDate}
+                          onChange={(value) => setField('invoiceDate', value)}
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor="inv-due-date" className="text-xs">
+                          Due
+                        </Label>
+                        <DatePicker
+                          id="inv-due-date"
+                          aria-label="Due Date"
+                          value={builder.dueDate}
+                          onChange={(value) => setField('dueDate', value)}
+                          min={builder.invoiceDate || undefined}
+                          placeholder="Choose due date"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <div className="min-w-0 flex-1">
+                        <Label htmlFor="inv-start-month" className="text-xs">
+                          Billing Period
+                        </Label>
+                        <Input
+                          id="inv-start-month"
+                          type="month"
+                          value={builder.startMonth}
+                          onChange={(e) => setField('startMonth', e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="w-20">
+                        <Label htmlFor="inv-months-num" className="text-xs">
+                          Months
+                        </Label>
+                        <Input
+                          id="inv-months-num"
+                          type="number"
+                          min={1}
+                          max={60}
+                          value={builder.durationMonths}
+                          onChange={(e) => setField('durationMonths', e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    {isDateEarlierThanLatest && (
+                      <Alert variant="warning" title="Date sequence warning">
+                        Invoice date is earlier than the latest issued invoice.
+                      </Alert>
                     )}
-                  </div>
-                  {isDateEarlierThanLatest && (
-                    <Alert variant="warning" title="Chronological Date Warning">
-                      Invoice date (<strong>{builder.invoiceDate}</strong>) is earlier than your
-                      latest issued invoice date (<strong>{latestIssuedInvoiceDate}</strong>).
-                      Verify GST chronological sequencing before issuing.
-                    </Alert>
-                  )}
-                </CardContent>
-              </Card>
+                  </CardContent>
+                </Card>
+              </div>
 
-              <InvoiceLineItemsSection
-                businessId={businessId}
-                lines={builder.lines}
-                services={services}
-                gstRates={gstRates}
-                onSetLines={setLines}
-                onOpenRatesModal={() => setShowRatesModal(true)}
-                onRefresh={onRefresh}
-                onMessage={setMsg}
-              />
+              <div id="invoice-step-items" className="scroll-mt-4">
+                <InvoiceLineItemsSection
+                  businessId={businessId}
+                  lines={builder.lines}
+                  services={services}
+                  gstRates={gstRates}
+                  onSetLines={setLines}
+                  onOpenRatesModal={() => setShowRatesModal(true)}
+                  onRefresh={onRefresh}
+                  onMessage={setMsg}
+                />
+              </div>
 
               {/* Section 3: Bank Account, Template & Pricing Options */}
-              <Card>
-                <CardHeader className="pb-2.5">
+              <Card id="invoice-step-review" className="scroll-mt-4">
+                <CardHeader className="py-3">
                   <CardTitle as="h2" className="text-sm font-semibold">
                     3. Receiving Bank, PDF Template &amp; Pricing Options
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="pt-0 space-y-3">
+                <CardContent className="space-y-3 px-4 pb-4 pt-0">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <Label htmlFor="inv-bank" className="text-xs mb-1">
@@ -1344,195 +1370,201 @@ export const InvoicesTab: React.FC<Props> = ({
               </Card>
 
               {/* Section 4: Audited Tax Overrides */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <Card className="p-5 space-y-3.5">
-                  <div>
-                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                      Supply Type Override (Audited)
-                    </h2>
-                  </div>
-                  <div>
-                    <Label htmlFor="supply-override">Override Supply Type</Label>
-                    <Select
-                      id="supply-override"
-                      value={builder.supplyOverride}
-                      onChange={(e) => setField('supplyOverride', e.target.value)}
-                    >
-                      <option value="">Auto-Determine from POS</option>
-                      <option value="INTRA_STATE">Force Intra-State (CGST+SGST)</option>
-                      <option value="INTER_STATE">Force Inter-State (IGST)</option>
-                      <option value="EXEMPT">Exempt</option>
-                      <option value="ZERO_RATED">Zero-Rated</option>
-                      <option value="NON_GST">Non-GST</option>
-                    </Select>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
+              <details className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-[var(--text-primary)]">
+                  Advanced tax, TDS &amp; invoice notes
+                </summary>
+                <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-default)] p-3 md:grid-cols-2">
+                  <Card className="space-y-2.5 p-3.5">
                     <div>
-                      <Label htmlFor="supply-auth">Authorized By</Label>
-                      <Input
-                        id="supply-auth"
-                        value={builder.supplyAuthBy}
-                        onChange={(e) => setField('supplyAuthBy', e.target.value)}
-                        placeholder="Approver name"
-                        disabled={!builder.supplyOverride}
-                      />
+                      <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                        Supply Type Override (Audited)
+                      </h2>
                     </div>
                     <div>
-                      <Label htmlFor="supply-reason">Override Reason</Label>
-                      <Input
-                        id="supply-reason"
-                        value={builder.supplyReason}
-                        onChange={(e) => setField('supplyReason', e.target.value)}
-                        placeholder="Audit note"
-                        disabled={!builder.supplyOverride}
-                      />
+                      <Label htmlFor="supply-override">Override Supply Type</Label>
+                      <Select
+                        id="supply-override"
+                        value={builder.supplyOverride}
+                        onChange={(e) => setField('supplyOverride', e.target.value)}
+                      >
+                        <option value="">Auto-Determine from POS</option>
+                        <option value="INTRA_STATE">Force Intra-State (CGST+SGST)</option>
+                        <option value="INTER_STATE">Force Inter-State (IGST)</option>
+                        <option value="EXEMPT">Exempt</option>
+                        <option value="ZERO_RATED">Zero-Rated</option>
+                        <option value="NON_GST">Non-GST</option>
+                      </Select>
                     </div>
-                  </div>
-                  <div className="pt-2 border-t border-[var(--border-default)] space-y-2">
-                    <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
-                      <input
-                        id="inv-reverse-charge"
-                        type="checkbox"
-                        className="h-3.5 w-3.5 rounded border-[var(--border-default)] accent-[var(--accent-primary)]"
-                        checked={builder.reverseCharge}
-                        onChange={(e) => setField('reverseCharge', e.target.checked)}
-                      />
-                      <span>Reverse Charge Applicable (CGST Rule 46(p))</span>
-                    </label>
-                    {builder.lines.some((l) => l.itemKind === 'EXPENSE') && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label htmlFor="supply-auth">Authorized By</Label>
+                        <Input
+                          id="supply-auth"
+                          value={builder.supplyAuthBy}
+                          onChange={(e) => setField('supplyAuthBy', e.target.value)}
+                          placeholder="Approver name"
+                          disabled={!builder.supplyOverride}
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor="supply-reason">Override Reason</Label>
+                        <Input
+                          id="supply-reason"
+                          value={builder.supplyReason}
+                          onChange={(e) => setField('supplyReason', e.target.value)}
+                          placeholder="Audit note"
+                          disabled={!builder.supplyOverride}
+                        />
+                      </div>
+                    </div>
+                    <div className="pt-2 border-t border-[var(--border-default)] space-y-2">
                       <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
                         <input
-                          id="inv-pure-agent"
+                          id="inv-reverse-charge"
                           type="checkbox"
                           className="h-3.5 w-3.5 rounded border-[var(--border-default)] accent-[var(--accent-primary)]"
-                          checked={builder.isPureAgentReimbursement}
-                          onChange={(e) => setField('isPureAgentReimbursement', e.target.checked)}
+                          checked={builder.reverseCharge}
+                          onChange={(e) => setField('reverseCharge', e.target.checked)}
                         />
-                        <span>Pure Agent Reimbursement (CGST Rule 33)</span>
+                        <span>Reverse Charge Applicable (CGST Rule 46(p))</span>
                       </label>
-                    )}
-                  </div>
-                </Card>
-
-                <Card className="p-5 space-y-3.5">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                    Invoice TDS Configuration &amp; Override
-                  </h2>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <Label htmlFor="inv-tds-rule">TDS Rule</Label>
-                      <Select
-                        id="inv-tds-rule"
-                        value={builder.tdsRuleId}
-                        onChange={(e) => setField('tdsRuleId', e.target.value)}
-                      >
-                        <option value="">Client / Default</option>
-                        {tdsRules
-                          .filter((r) => r.is_active === 1)
-                          .map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.section} ({formatBps(r.rate_bps)})
-                            </option>
-                          ))}
-                      </Select>
+                      {builder.lines.some((l) => l.itemKind === 'EXPENSE') && (
+                        <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                          <input
+                            id="inv-pure-agent"
+                            type="checkbox"
+                            className="h-3.5 w-3.5 rounded border-[var(--border-default)] accent-[var(--accent-primary)]"
+                            checked={builder.isPureAgentReimbursement}
+                            onChange={(e) => setField('isPureAgentReimbursement', e.target.checked)}
+                          />
+                          <span>Pure Agent Reimbursement (CGST Rule 33)</span>
+                        </label>
+                      )}
                     </div>
-                    <div>
-                      <Label htmlFor="inv-tds-mode">Deduction Mode</Label>
-                      <Select
-                        id="inv-tds-mode"
-                        value={builder.tdsMode}
-                        onChange={(e) => setField('tdsMode', e.target.value)}
-                      >
-                        <option value="">Rule Default</option>
-                        <option value="EXCLUSIVE_OF_GST">Exclusive of GST</option>
-                        <option value="INCLUSIVE_OF_GST">Inclusive of GST</option>
-                        <option value="CUSTOM_BASE">Custom Base</option>
-                        <option value="NO_TDS">No TDS</option>
-                      </Select>
-                    </div>
-                  </div>
+                  </Card>
 
-                  {builder.tdsMode === 'CUSTOM_BASE' ? (
-                    <div>
-                      <Label htmlFor="inv-tds-custom">Custom TDS Base (INR)</Label>
-                      <Input
-                        id="inv-tds-custom"
-                        value={builder.tdsCustomBase}
-                        onChange={(e) => setField('tdsCustomBase', e.target.value)}
-                        placeholder="e.g. 25000"
-                      />
-                    </div>
-                  ) : (
-                    <div>
-                      <Label htmlFor="inv-tds-rate">Override Rate % (Optional)</Label>
-                      <Input
-                        id="inv-tds-rate"
-                        value={builder.tdsRateOverridePct}
-                        onChange={(e) =>
-                          dispatch({
-                            type: 'PATCH',
-                            patch: {
-                              tdsRateOverridePct: e.target.value,
-                              tdsIsOverridden: Boolean(e.target.value.trim()),
-                            },
-                          })
-                        }
-                        placeholder="Optional %"
-                      />
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap gap-4 text-xs text-[var(--text-secondary)] pt-1">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={builder.enforceThreshold}
-                        onChange={(e) => setField('enforceThreshold', e.target.checked)}
-                      />
-                      <span>Enforce Threshold Gate</span>
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={builder.tdsIsOverridden}
-                        onChange={(e) => setField('tdsIsOverridden', e.target.checked)}
-                      />
-                      <span>Audited TDS Override</span>
-                    </label>
-                  </div>
-
-                  {builder.tdsIsOverridden && (
+                  <Card className="space-y-2.5 p-3.5">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Invoice TDS Configuration &amp; Override
+                    </h2>
                     <div className="grid grid-cols-2 gap-3">
-                      <Input
-                        placeholder="Authorized By"
-                        aria-label="TDS Authorized By"
-                        value={builder.tdsAuthBy}
-                        onChange={(e) => setField('tdsAuthBy', e.target.value)}
-                      />
-                      <Input
-                        placeholder="Override Reason"
-                        aria-label="TDS Override Reason"
-                        value={builder.tdsReason}
-                        onChange={(e) => setField('tdsReason', e.target.value)}
-                      />
+                      <div>
+                        <Label htmlFor="inv-tds-rule">TDS Rule</Label>
+                        <Select
+                          id="inv-tds-rule"
+                          value={builder.tdsRuleId}
+                          onChange={(e) => setField('tdsRuleId', e.target.value)}
+                        >
+                          <option value="">Client / Default</option>
+                          {tdsRules
+                            .filter((r) => r.is_active === 1)
+                            .map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.section} ({formatBps(r.rate_bps)})
+                              </option>
+                            ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <Label htmlFor="inv-tds-mode">Deduction Mode</Label>
+                        <Select
+                          id="inv-tds-mode"
+                          value={builder.tdsMode}
+                          onChange={(e) => setField('tdsMode', e.target.value)}
+                        >
+                          <option value="">Rule Default</option>
+                          <option value="EXCLUSIVE_OF_GST">Exclusive of GST</option>
+                          <option value="INCLUSIVE_OF_GST">Inclusive of GST</option>
+                          <option value="CUSTOM_BASE">Custom Base</option>
+                          <option value="NO_TDS">No TDS</option>
+                        </Select>
+                      </div>
                     </div>
-                  )}
-                </Card>
 
-                <Card className="p-4 space-y-2">
-                  <Label htmlFor="inv-notes">
-                    Additional Payment Terms / Invoice Notes (Optional — appends to Template Terms)
-                  </Label>
-                  <Textarea
-                    id="inv-notes"
-                    rows={2}
-                    className="text-xs"
-                    value={builder.notes}
-                    onChange={(e) => setField('notes', e.target.value)}
-                    placeholder="e.g. PO #4501 · 30 days net payment terms · Bank charges borne by remitter."
-                  />
-                </Card>
-              </div>
+                    {builder.tdsMode === 'CUSTOM_BASE' ? (
+                      <div>
+                        <Label htmlFor="inv-tds-custom">Custom TDS Base (INR)</Label>
+                        <Input
+                          id="inv-tds-custom"
+                          value={builder.tdsCustomBase}
+                          onChange={(e) => setField('tdsCustomBase', e.target.value)}
+                          placeholder="e.g. 25000"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <Label htmlFor="inv-tds-rate">Override Rate % (Optional)</Label>
+                        <Input
+                          id="inv-tds-rate"
+                          value={builder.tdsRateOverridePct}
+                          onChange={(e) =>
+                            dispatch({
+                              type: 'PATCH',
+                              patch: {
+                                tdsRateOverridePct: e.target.value,
+                                tdsIsOverridden: Boolean(e.target.value.trim()),
+                              },
+                            })
+                          }
+                          placeholder="Optional %"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-4 text-xs text-[var(--text-secondary)] pt-1">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={builder.enforceThreshold}
+                          onChange={(e) => setField('enforceThreshold', e.target.checked)}
+                        />
+                        <span>Enforce Threshold Gate</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={builder.tdsIsOverridden}
+                          onChange={(e) => setField('tdsIsOverridden', e.target.checked)}
+                        />
+                        <span>Audited TDS Override</span>
+                      </label>
+                    </div>
+
+                    {builder.tdsIsOverridden && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <Input
+                          placeholder="Authorized By"
+                          aria-label="TDS Authorized By"
+                          value={builder.tdsAuthBy}
+                          onChange={(e) => setField('tdsAuthBy', e.target.value)}
+                        />
+                        <Input
+                          placeholder="Override Reason"
+                          aria-label="TDS Override Reason"
+                          value={builder.tdsReason}
+                          onChange={(e) => setField('tdsReason', e.target.value)}
+                        />
+                      </div>
+                    )}
+                  </Card>
+
+                  <Card className="p-4 space-y-2">
+                    <Label htmlFor="inv-notes">
+                      Additional Payment Terms / Invoice Notes (Optional — appends to Template
+                      Terms)
+                    </Label>
+                    <Textarea
+                      id="inv-notes"
+                      rows={2}
+                      className="text-xs"
+                      value={builder.notes}
+                      onChange={(e) => setField('notes', e.target.value)}
+                      placeholder="e.g. PO #4501 · 30 days net payment terms · Bank charges borne by remitter."
+                    />
+                  </Card>
+                </div>
+              </details>
             </div>
 
             <InvoiceCalculationSidebar
@@ -1560,6 +1592,25 @@ export const InvoicesTab: React.FC<Props> = ({
         </div>
       ) : (
         <div className="space-y-4">
+          <PageHeader
+            eyebrow="Workspace"
+            title="Invoices"
+            description="Manage drafts, issued invoices, quotes, recurring schedules, and collections."
+            actions={
+              !readOnly ? (
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    onNavigate?.('/invoices/new');
+                    openNewBuilder('invoice');
+                  }}
+                >
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                  New Invoice
+                </Button>
+              ) : undefined
+            }
+          />
           <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-default)] pb-2.5">
             <Button
               size="sm"
@@ -1614,6 +1665,7 @@ export const InvoicesTab: React.FC<Props> = ({
               onPayModeChange={setPayMode}
               onPayRefChange={setPayRef}
               onSubmitPayment={submitPayment}
+              readOnly={readOnly}
             />
           )}
 
@@ -1806,6 +1858,145 @@ export const InvoicesTab: React.FC<Props> = ({
         business={{ id: businessId, name: businessName || 'Current Business' }}
         onUpdated={onRefresh}
       />
-    </div>
+      <Dialog
+        open={inlineClientOpen}
+        onOpenChange={setInlineClientOpen}
+        labelledBy="inline-client-title"
+        maxWidthClassName="max-w-lg"
+        dirty={Boolean(inlineClientName || inlineClientAddress)}
+      >
+        <DialogHeader
+          titleId="inline-client-title"
+          title="Create Client"
+          subtitle="Add only the details needed to continue this invoice."
+        />
+        <form
+          onSubmit={async (event) => {
+            event.preventDefault();
+            setInlineClientBusy(true);
+            setInlineClientError(null);
+            try {
+              const res = await apiRequest<{ client: Client }>(
+                `/businesses/${businessId}/clients`,
+                {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    name: inlineClientName.trim(),
+                    billing_address: inlineClientAddress.trim(),
+                    state_code: inlineClientState,
+                    gst_treatment: inlineClientGstTreatment,
+                    gstin: inlineClientGstin.trim() || null,
+                    is_active: true,
+                  }),
+                }
+              );
+              onRefresh();
+              dispatch({
+                type: 'PATCH',
+                patch: { clientId: String(res.client.id), posStateCode: res.client.state_code },
+              });
+              setInlineClientName('');
+              setInlineClientAddress('');
+              setInlineClientGstin('');
+              setInlineClientOpen(false);
+            } catch (err) {
+              setInlineClientError(err instanceof Error ? err.message : 'Unable to create client.');
+            } finally {
+              setInlineClientBusy(false);
+            }
+          }}
+        >
+          <DialogBody className="space-y-3">
+            {inlineClientError && <Alert variant="danger">{inlineClientError}</Alert>}
+            <div>
+              <Label htmlFor="inline-client-name">Client Name</Label>
+              <Input
+                id="inline-client-name"
+                data-autofocus="true"
+                value={inlineClientName}
+                onChange={(event) => setInlineClientName(event.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="inline-client-address">Billing Address</Label>
+              <Input
+                id="inline-client-address"
+                value={inlineClientAddress}
+                onChange={(event) => setInlineClientAddress(event.target.value)}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="inline-client-state">State</Label>
+                <Select
+                  id="inline-client-state"
+                  value={inlineClientState}
+                  onChange={(event) => setInlineClientState(event.target.value)}
+                >
+                  {INDIAN_STATES.map((state) => (
+                    <option key={state.code} value={state.code}>
+                      {state.code} — {state.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="inline-client-treatment">GST Treatment</Label>
+                <Select
+                  id="inline-client-treatment"
+                  value={inlineClientGstTreatment}
+                  onChange={(event) => setInlineClientGstTreatment(event.target.value)}
+                >
+                  <option value="REGISTERED">Registered</option>
+                  <option value="UNREGISTERED">Unregistered</option>
+                  <option value="COMPOSITION">Composition</option>
+                  <option value="SEZ">SEZ</option>
+                  <option value="EXPORT">Export</option>
+                  <option value="EXEMPT">Exempt</option>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <Label htmlFor="inline-client-gstin">GSTIN (Optional)</Label>
+              <Input
+                id="inline-client-gstin"
+                value={inlineClientGstin}
+                onChange={(event) => setInlineClientGstin(event.target.value.toUpperCase())}
+                maxLength={15}
+              />
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={inlineClientBusy}
+              onClick={() => setInlineClientOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={inlineClientBusy}>
+              {inlineClientBusy ? 'Creating...' : 'Create & use client'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+      <ConfirmDialog
+        open={issueConfirmationOpen}
+        onOpenChange={setIssueConfirmationOpen}
+        title={
+          builder.editingInvoice?.status === 'DRAFT' ? 'Issue draft invoice?' : 'Issue invoice?'
+        }
+        description="Issuing allocates the permanent invoice identity and makes the financial record visible in tax and collection workflows. Review the PDF and totals before continuing."
+        confirmLabel={builder.editingInvoice?.status === 'DRAFT' ? 'Issue draft' : 'Create & issue'}
+        busy={busyCreate}
+        onConfirm={async () => {
+          setIssueConfirmationOpen(false);
+          await submitInvoice('ISSUED');
+        }}
+      />
+    </PageContainer>
   );
 };

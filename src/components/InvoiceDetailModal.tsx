@@ -491,7 +491,7 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                                                 {sub.label}
                                               </span>
                                               {fuelLabel && (
-                                                <span className="inline-block px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[10px] font-semibold">
+                                                <span className="inline-block px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
                                                   {fuelLabel}
                                                 </span>
                                               )}

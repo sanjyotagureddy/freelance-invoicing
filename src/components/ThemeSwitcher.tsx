@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Moon, Palette, Sun } from '@phosphor-icons/react';
+import { Check, Palette, Sun } from '@phosphor-icons/react';
 import { THEME_OPTIONS, useTheme, type Theme } from '../lib/theme';
 import { useToast } from '../lib/toast';
 
 export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
-  const { theme, isDark, themeMeta, setTheme } = useTheme();
+  const { theme, themeMeta, setTheme } = useTheme();
   const { notify } = useToast();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -48,13 +48,9 @@ export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
     }
   };
 
-  const lightThemes = THEME_OPTIONS.filter((t) => t.mode === 'light');
-  const darkThemes = THEME_OPTIONS.filter((t) => t.mode === 'dark');
-
   const renderThemeGroup = (items: typeof THEME_OPTIONS) =>
     items.map((opt) => {
       const active = opt.id === theme;
-      const borderClass = opt.mode === 'dark' ? 'border-white/25' : 'border-black/15';
       return (
         <button
           key={opt.id}
@@ -70,7 +66,7 @@ export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
           <span className="flex items-center gap-2 min-w-0">
             <span className="flex items-center -space-x-1 shrink-0" aria-hidden="true">
               <span
-                className={`h-3.5 w-3.5 rounded-full border ${borderClass}`}
+                className="h-3.5 w-3.5 rounded-full border border-black/10"
                 style={{ backgroundColor: opt.canvasSwatch }}
               />
               <span
@@ -95,7 +91,7 @@ export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
         title={`Theme: ${themeMeta.label}`}
         className={
           hero
-            ? 'inline-flex items-center gap-1.5 rounded-lg border border-[var(--sidebar-card-border)] bg-[var(--sidebar-card)] px-3 py-1.5 text-xs font-medium text-[var(--sidebar-text)] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
+            ? 'inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
             : 'inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
         }
       >
@@ -111,33 +107,14 @@ export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
       {open && (
         <div
           role="region"
-          aria-label="Color themes"
+          aria-label="Pastel color themes"
           className="absolute right-0 mt-2 w-56 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 shadow-xl z-50 text-[var(--text-primary)]"
         >
           <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
             <Sun className="h-3 w-3 text-amber-500" aria-hidden="true" />
-            <span>Light Themes</span>
+            <span>Pastel Themes</span>
           </div>
-          <div className="space-y-0.5 mb-2">{renderThemeGroup(lightThemes)}</div>
-
-          <div className="border-t border-[var(--border-default)] pt-1.5">
-            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
-              <Moon className="h-3 w-3 text-sky-400" aria-hidden="true" />
-              <span>Dark Themes</span>
-            </div>
-            <div className="space-y-0.5">{renderThemeGroup(darkThemes)}</div>
-          </div>
-
-          <div className="mt-1.5 pt-1.5 border-t border-[var(--border-default)] flex items-center justify-between px-2 text-[11px] text-[var(--text-muted)]">
-            <span>Quick switch</span>
-            <button
-              type="button"
-              onClick={() => handleSelect(isDark ? 'light' : 'dark')}
-              className="font-semibold text-[var(--accent-primary)] hover:underline"
-            >
-              {isDark ? 'Default Light' : 'Default Dark'}
-            </button>
-          </div>
+          <div className="space-y-0.5">{renderThemeGroup(THEME_OPTIONS)}</div>
         </div>
       )}
     </div>

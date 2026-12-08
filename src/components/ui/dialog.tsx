@@ -199,7 +199,7 @@ export function Dialog({
     <DialogContext.Provider value={{ requestClose }}>
       <div
         ref={portalRef}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-800/20 p-4 backdrop-blur-[2px]"
         onMouseDown={(e) => {
           if (closeOnBackdrop && e.target === e.currentTarget) {
             requestClose();
@@ -213,7 +213,7 @@ export function Dialog({
           aria-labelledby={labelledBy}
           tabIndex={-1}
           className={cn(
-            'w-full max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl focus:outline-none',
+            'w-full max-h-[90vh] overflow-y-auto rounded-[var(--dialog-radius)] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-pastel-md focus:outline-none',
             maxWidthClassName
           )}
         >
@@ -316,5 +316,52 @@ export function DialogFooter({ className, ...props }: React.HTMLAttributes<HTMLD
       )}
       {...props}
     />
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  confirmLabel = 'Confirm',
+  onConfirm,
+  danger = false,
+  busy = false,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: React.ReactNode;
+  confirmLabel?: string;
+  onConfirm: () => void | Promise<void>;
+  danger?: boolean;
+  busy?: boolean;
+}) {
+  const titleId = useId();
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      labelledBy={titleId}
+      maxWidthClassName="max-w-md"
+    >
+      <DialogHeader title={title} titleId={titleId} onClose={() => onOpenChange(false)} />
+      <DialogBody>
+        <div className="text-sm leading-relaxed text-[var(--text-secondary)]">{description}</div>
+      </DialogBody>
+      <DialogFooter>
+        <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
+          Cancel
+        </Button>
+        <Button
+          variant={danger ? 'danger' : 'primary'}
+          loading={busy}
+          onClick={() => void onConfirm()}
+        >
+          {confirmLabel}
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }

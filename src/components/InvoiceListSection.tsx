@@ -8,7 +8,10 @@ import { Badge, type BadgeVariant } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
+import { Combobox } from './ui/combobox';
+import { DatePicker } from './ui/date-picker';
 import { EmptyState } from './ui/empty-state';
+import { FilterBar } from './ui/filter-bar';
 import { Input, Label, Select } from './ui/input';
 import {
   PaginationBar,
@@ -28,6 +31,7 @@ export interface InvoiceSummaryRow {
   document_type?: 'INVOICE' | 'CREDIT_NOTE' | 'DEBIT_NOTE';
   original_invoice_id?: number | null;
   invoice_date: string;
+  due_date?: string | null;
   billing_period_from?: string | null;
   billing_period_to?: string | null;
   duration_months?: number | null;
@@ -127,6 +131,7 @@ interface Props {
   onPayModeChange: (v: string) => void;
   onPayRefChange: (v: string) => void;
   onSubmitPayment: (e: React.FormEvent) => void;
+  readOnly?: boolean;
 }
 
 export const InvoiceListSection: React.FC<Props> = ({
@@ -158,11 +163,15 @@ export const InvoiceListSection: React.FC<Props> = ({
   onPayModeChange,
   onPayRefChange,
   onSubmitPayment,
+  readOnly = false,
 }) => {
   const [sortBy, setSortBy] = useState<SortKey>('invoice_date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
+  const [clientFilter, setClientFilter] = useState('ALL');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [actionMenu, setActionMenu] = useState<{
     inv: InvoiceSummaryRow;
     top: number;
@@ -216,6 +225,9 @@ export const InvoiceListSection: React.FC<Props> = ({
   const sortedInvoices = useMemo(() => {
     const filtered = invoices.filter((inv) => {
       if (statusFilter !== 'ALL' && inv.status !== statusFilter) return false;
+      if (clientFilter !== 'ALL' && String(inv.client_id) !== clientFilter) return false;
+      if (fromDate && inv.invoice_date < fromDate) return false;
+      if (toDate && inv.invoice_date > toDate) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         return (
@@ -232,11 +244,11 @@ export const InvoiceListSection: React.FC<Props> = ({
           : (a[sortBy] ?? 0) - (b[sortBy] ?? 0);
       return sortDir === 'asc' ? cmp : -cmp;
     });
-  }, [invoices, statusFilter, searchQuery, sortBy, sortDir]);
+  }, [invoices, statusFilter, searchQuery, clientFilter, fromDate, toDate, sortBy, sortDir]);
 
   useEffect(() => {
     setPage(1);
-  }, [businessId, searchQuery, statusFilter]);
+  }, [businessId, searchQuery, statusFilter, clientFilter, fromDate, toDate]);
 
   const totalPages = Math.max(1, Math.ceil(sortedInvoices.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -279,44 +291,101 @@ export const InvoiceListSection: React.FC<Props> = ({
                 Issued tax invoices, billing periods, TDS credits &amp; payment allocation
               </CardDescription>
             </div>
-            <div className="relative">
-              <MagnifyingGlass
-                className="h-3.5 w-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <Input
-                data-search-input="true"
-                aria-label="Search invoices by number or client"
-                title="Search invoices (Ctrl+K or /)"
-                className="pl-8 w-56 h-8 text-xs"
-                placeholder="Search invoice # or client..."
-                value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
-              />
-            </div>
-            <Select
-              aria-label="Filter invoices by status"
-              className="w-40 h-8 text-xs py-1"
-              value={statusFilter}
-              onChange={(e) => onStatusFilterChange(e.target.value)}
-            >
-              <option value="ALL">All Statuses</option>
-              <option value="ISSUED">Issued</option>
-              <option value="PARTIALLY_PAID">Partially Paid</option>
-              <option value="PAID">Paid</option>
-              <option value="DRAFT">Draft</option>
-              <option value="CANCELLED">Cancelled</option>
-            </Select>
+            <FilterBar className="w-full border-0 p-0">
+              <div className="relative">
+                <MagnifyingGlass
+                  className="h-3.5 w-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <Input
+                  data-search-input="true"
+                  aria-label="Search invoices by number or client"
+                  title="Search invoices (Ctrl+K or /)"
+                  className="pl-8 w-56 h-8 text-xs"
+                  placeholder="Search invoice # or client..."
+                  value={searchQuery}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                />
+              </div>
+              <Select
+                aria-label="Filter invoices by status"
+                className="w-40 text-xs"
+                value={statusFilter}
+                onChange={(e) => onStatusFilterChange(e.target.value)}
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="ISSUED">Issued</option>
+                <option value="PARTIALLY_PAID">Partially Paid</option>
+                <option value="PAID">Paid</option>
+                <option value="DRAFT">Draft</option>
+                <option value="CANCELLED">Cancelled</option>
+              </Select>
+              <div className="w-52">
+                <Combobox
+                  aria-label="Filter invoices by client"
+                  value={clientFilter}
+                  onChange={setClientFilter}
+                  searchable
+                  options={[
+                    { value: 'ALL', label: 'All Clients' },
+                    ...Array.from(
+                      new Map(
+                        invoices.map((invoice) => [
+                          String(invoice.client_id),
+                          {
+                            value: String(invoice.client_id),
+                            label: invoice.client_name,
+                          },
+                        ])
+                      ).values()
+                    ),
+                  ]}
+                />
+              </div>
+              <div className="w-40">
+                <DatePicker
+                  aria-label="Invoice date from"
+                  value={fromDate}
+                  onChange={setFromDate}
+                  max={toDate || undefined}
+                  placeholder="From date"
+                />
+              </div>
+              <div className="w-40">
+                <DatePicker
+                  aria-label="Invoice date to"
+                  value={toDate}
+                  onChange={setToDate}
+                  min={fromDate || undefined}
+                  placeholder="To date"
+                />
+              </div>
+              {(clientFilter !== 'ALL' || fromDate || toDate) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setClientFilter('ALL');
+                    setFromDate('');
+                    setToDate('');
+                  }}
+                >
+                  Clear dates &amp; client
+                </Button>
+              )}
+            </FilterBar>
           </div>
-          <Button
-            variant="primary"
-            size="md"
-            onClick={onNewInvoice}
-            title="Create new invoice (N or Alt+N)"
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            <span>New Invoice</span>
-          </Button>
+          {!readOnly && (
+            <Button
+              variant="primary"
+              size="md"
+              onClick={onNewInvoice}
+              title="Create new invoice (N or Alt+N)"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>New Invoice</span>
+            </Button>
+          )}
         </CardHeader>
         <CardContent className="pt-0">
           {sortedInvoices.length === 0 ? (
@@ -429,6 +498,7 @@ export const InvoiceListSection: React.FC<Props> = ({
                         <div className="font-medium">{inv.client_name}</div>
                         <div className="text-xs text-[var(--text-muted)] tabular-nums mt-0.5">
                           Issued {inv.invoice_date}
+                          {inv.due_date ? ` · Due ${inv.due_date}` : ''}
                         </div>
                       </TableCell>
                       <TableCell className="py-3.5 align-top">
@@ -469,7 +539,8 @@ export const InvoiceListSection: React.FC<Props> = ({
                             {formatStatusLabel(inv.status)}
                           </Badge>
                           <div className="flex items-center gap-1 whitespace-nowrap">
-                            {inv.status !== 'PAID' &&
+                            {!readOnly &&
+                              inv.status !== 'PAID' &&
                               inv.status !== 'CANCELLED' &&
                               inv.status !== 'DRAFT' && (
                                 <Button
@@ -493,7 +564,7 @@ export const InvoiceListSection: React.FC<Props> = ({
                             >
                               PDF
                             </Button>
-                            {(onOpenInvoice || inv.status !== 'CANCELLED') && (
+                            {!readOnly && (onOpenInvoice || inv.status !== 'CANCELLED') && (
                               <Button
                                 size="icon"
                                 variant="outline"

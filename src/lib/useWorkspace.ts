@@ -39,9 +39,22 @@ export function useWorkspace() {
     if (bRes.status === 'fulfilled') {
       setBusinesses(bRes.value.businesses);
       if (bRes.value.businesses.length > 0) {
+        let rememberedId: number | null = null;
+        try {
+          const raw = window.localStorage.getItem('lekhyra_selected_business_id');
+          const parsed = raw ? Number(raw) : NaN;
+          if (Number.isInteger(parsed) && parsed > 0) rememberedId = parsed;
+        } catch {
+          // ignore storage errors
+        }
         setSelectedBusinessId((prev) => {
-          if (prev && bRes.value.businesses.some((b) => b.id === prev && b.is_active === 1)) {
-            return prev;
+          for (const candidate of [prev, rememberedId]) {
+            if (
+              candidate &&
+              bRes.value.businesses.some((b) => b.id === candidate && b.is_active === 1)
+            ) {
+              return candidate;
+            }
           }
           const def = bRes.value.businesses.find((b) => b.is_default === 1 && b.is_active === 1);
           const firstActive = bRes.value.businesses.find((b) => b.is_active === 1);
