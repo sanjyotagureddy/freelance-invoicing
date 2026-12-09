@@ -126,13 +126,13 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
 
       <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
         <div className="text-[var(--text-primary)] space-y-5 p-2">
-          <div className="inline-flex items-center gap-2 rounded-full bg-white/70 border border-[var(--border-default)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
             <HardDrive className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
             <span>Works offline · Local Windows Desktop</span>
           </div>
 
           <div className="flex items-center gap-4">
-            <div className="rounded-2xl bg-white/80 p-1.5 ring-1 ring-[var(--border-default)] shadow-sm shrink-0">
+            <div className="rounded-2xl bg-white/95 p-1.5 ring-1 ring-[var(--border-default)] shadow-sm shrink-0">
               <img src="/logo.svg" alt={APP_NAME} className="h-12 w-12 rounded-xl block" />
             </div>
             <div>

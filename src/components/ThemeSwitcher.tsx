@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Palette, Sun } from '@phosphor-icons/react';
+import { Check, Moon, Palette, Sun } from '@phosphor-icons/react';
 import { THEME_OPTIONS, useTheme, type Theme } from '../lib/theme';
 import { useToast } from '../lib/toast';
 
@@ -48,6 +48,9 @@ export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
     }
   };
 
+  const lightThemes = THEME_OPTIONS.filter((t) => !t.isDark);
+  const darkThemes = THEME_OPTIONS.filter((t) => t.isDark);
+
   const renderThemeGroup = (items: typeof THEME_OPTIONS) =>
     items.map((opt) => {
       const active = opt.id === theme;
@@ -66,11 +69,15 @@ export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
           <span className="flex items-center gap-2 min-w-0">
             <span className="flex items-center -space-x-1 shrink-0" aria-hidden="true">
               <span
-                className="h-3.5 w-3.5 rounded-full border border-black/10"
+                className="h-3.5 w-3.5 rounded-full border border-[var(--border-strong)]"
                 style={{ backgroundColor: opt.canvasSwatch }}
               />
               <span
-                className="h-3.5 w-3.5 rounded-full border border-white/50"
+                className="h-3.5 w-3.5 rounded-full border border-[var(--bg-surface)]"
+                style={{ backgroundColor: opt.sidebarSwatch }}
+              />
+              <span
+                className="h-3.5 w-3.5 rounded-full border border-[var(--bg-surface)]"
                 style={{ backgroundColor: opt.accentSwatch }}
               />
             </span>
@@ -96,8 +103,8 @@ export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
         }
       >
         <span
-          className="h-3 w-3 rounded-full border border-white/40 shrink-0 shadow-inner"
-          style={{ backgroundColor: themeMeta.accentSwatch }}
+          className="h-3 w-3 rounded-full border border-[var(--border-strong)] shrink-0 shadow-inner"
+          style={{ backgroundColor: themeMeta.primarySwatch }}
           aria-hidden="true"
         />
         <Palette className="h-3.5 w-3.5 shrink-0" weight="duotone" aria-hidden="true" />
@@ -107,14 +114,24 @@ export function ThemeSwitcher({ hero = false }: { hero?: boolean }) {
       {open && (
         <div
           role="region"
-          aria-label="Pastel color themes"
-          className="absolute right-0 mt-2 w-56 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 shadow-xl z-50 text-[var(--text-primary)]"
+          aria-label="Color themes"
+          className="absolute right-0 mt-2 w-60 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 shadow-[var(--bl-shadow-lg)] z-50 text-[var(--text-primary)] space-y-2"
         >
-          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
-            <Sun className="h-3 w-3 text-amber-500" aria-hidden="true" />
-            <span>Pastel Themes</span>
+          <div>
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
+              <Sun className="h-3 w-3 text-[var(--status-warning)]" aria-hidden="true" />
+              <span>Light Themes</span>
+            </div>
+            <div className="space-y-0.5">{renderThemeGroup(lightThemes)}</div>
           </div>
-          <div className="space-y-0.5">{renderThemeGroup(THEME_OPTIONS)}</div>
+
+          <div className="border-t border-[var(--border-default)] pt-1.5">
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
+              <Moon className="h-3 w-3 text-[var(--accent-primary)]" aria-hidden="true" />
+              <span>Dark Theme</span>
+            </div>
+            <div className="space-y-0.5">{renderThemeGroup(darkThemes)}</div>
+          </div>
         </div>
       )}
     </div>

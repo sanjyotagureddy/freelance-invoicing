@@ -158,7 +158,7 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
 
         <div className="flex flex-col gap-2 pt-1">
           {editingInvoice && editingInvoice.status !== 'DRAFT' && (
-            <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 p-2.5 space-y-1.5">
+            <div className="rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-2.5 space-y-1.5">
               <Label htmlFor="rev-reason" className="text-xs font-semibold">
                 Revision Reason (for Rev {editingInvoice.revision_number + 1}) *
               </Label>

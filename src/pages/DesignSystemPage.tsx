@@ -48,9 +48,64 @@ export function DesignSystemPage() {
         <PageHeader
           eyebrow="Internal reference"
           title="Lekhyra Design System"
-          description="Shared light-only pastel primitives for application pages, financial workflows and recovery states."
+          description="Structured 60–30–10 semantic tokens across Forest (default), Ocean, Plum, Sand and Graphite dark themes."
           actions={<ThemeSwitcher />}
         />
+
+        <PageSection
+          title="60–30–10 Brand Colour Hierarchy"
+          description="Main canvas (60%), secondary navigation/panels (30%), and primary/brand accent highlights (10%), kept distinct from semantic status colours."
+        >
+          <Card>
+            <CardContent className="grid gap-3 pt-5 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="rounded-xl border border-[var(--border-default)] p-3 bg-[var(--bg-canvas)]">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  60% Main Canvas
+                </div>
+                <div className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
+                  --bg-canvas
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--sidebar-border)] p-3 bg-[var(--sidebar-bg)]">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--sidebar-text-muted)]">
+                  30% Secondary
+                </div>
+                <div className="mt-1 text-sm font-semibold text-[var(--sidebar-heading)]">
+                  --sidebar-bg
+                </div>
+              </div>
+              <div className="rounded-xl border border-transparent p-3 bg-[var(--accent-primary)]">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-primary-foreground)] opacity-85">
+                  Primary Action
+                </div>
+                <div className="mt-1 text-sm font-semibold text-[var(--accent-primary-foreground)]">
+                  --accent-primary
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--brand-accent-border)] p-3 bg-[var(--brand-accent-soft)]">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{ backgroundColor: 'var(--brand-accent)' }}
+                    aria-hidden="true"
+                  />
+                  <span>10% Brand Accent</span>
+                </div>
+                <div className="mt-1 text-sm font-semibold text-[var(--brand-accent-foreground)]">
+                  --brand-accent
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--status-danger-border)] p-3 bg-[var(--status-danger-bg)]">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--status-danger)]">
+                  Semantic Error
+                </div>
+                <div className="mt-1 text-sm font-semibold text-[var(--status-danger)]">
+                  --status-danger
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </PageSection>
 
         <PageSection
           title="Actions"

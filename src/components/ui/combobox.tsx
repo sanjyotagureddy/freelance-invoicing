@@ -105,7 +105,7 @@ export function Combobox({
 
       {open && (
         <div
-          className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-pastel-md"
+          className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--bl-shadow-md)]"
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               setOpen(false);

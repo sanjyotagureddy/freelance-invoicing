@@ -94,15 +94,15 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
               key={idx}
               className={`rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-sm overflow-hidden border-l-4 ${
                 line.itemKind === 'EXPENSE'
-                  ? 'border-l-amber-500'
+                  ? 'border-l-[var(--status-warning)]'
                   : 'border-l-[var(--accent-primary)]'
               }`}
             >
               <div
                 className={`flex items-center justify-between gap-2 border-b px-3 py-2 ${
                   line.itemKind === 'EXPENSE'
-                    ? 'bg-amber-50 border-amber-200'
-                    : 'bg-blue-50 border-blue-200'
+                    ? 'bg-[var(--status-warning-bg)] border-[var(--status-warning-border)]'
+                    : 'bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)]'
                 }`}
               >
                 <div className="flex items-center gap-2">

@@ -1,46 +1,100 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 
-export type Theme = 'sage' | 'sky' | 'peach';
+export type Theme = 'forest' | 'ocean' | 'plum' | 'sand' | 'graphite';
 
 export interface ThemeMeta {
   id: Theme;
   label: string;
+  personality: string;
+  isDark: boolean;
   canvasSwatch: string;
-  accentSwatch: string;
   sidebarSwatch: string;
+  primarySwatch: string;
+  accentSwatch: string;
+  surfaceSwatch: string;
 }
 
 export type Density = 'compact' | 'comfortable' | 'spacious';
 const DENSITY_KEY = 'lekhyra_density';
 
+export const DEFAULT_THEME: Theme = 'forest';
+
 export const THEME_OPTIONS: ThemeMeta[] = [
   {
-    id: 'sage',
-    label: 'Soft Sage',
-    canvasSwatch: '#f7faf8',
-    accentSwatch: '#49765e',
-    sidebarSwatch: '#e6f1ea',
+    id: 'forest',
+    label: 'Forest',
+    personality: 'Oat Milk, Deep Forest & Tomato Red',
+    isDark: false,
+    canvasSwatch: '#F6F5EF',
+    sidebarSwatch: '#173B2F',
+    primarySwatch: '#367456',
+    accentSwatch: '#E85A45',
+    surfaceSwatch: '#FFFFFF',
   },
   {
-    id: 'sky',
-    label: 'Soft Sky',
-    canvasSwatch: '#f7fbfd',
-    accentSwatch: '#557d95',
-    sidebarSwatch: '#e5f1f6',
+    id: 'ocean',
+    label: 'Ocean',
+    personality: 'Gypsum White, Prussian Blue & Sky',
+    isDark: false,
+    canvasSwatch: '#F5F7F8',
+    sidebarSwatch: '#213A5C',
+    primarySwatch: '#416B8A',
+    accentSwatch: '#8EBDD5',
+    surfaceSwatch: '#FFFFFF',
   },
   {
-    id: 'peach',
-    label: 'Soft Peach',
-    canvasSwatch: '#fffaf6',
-    accentSwatch: '#a36c4f',
-    sidebarSwatch: '#f8e9dd',
+    id: 'plum',
+    label: 'Plum',
+    personality: 'Pavlova Cream, Rhubarb & Soft Rose',
+    isDark: false,
+    canvasSwatch: '#F2E8D8',
+    sidebarSwatch: '#A83F65',
+    primarySwatch: '#80546E',
+    accentSwatch: '#D99AA8',
+    surfaceSwatch: '#FFFFFF',
+  },
+  {
+    id: 'sand',
+    label: 'Sand',
+    personality: 'Warm Ivory, Earth Brown & Soft Amber',
+    isDark: false,
+    canvasSwatch: '#FAF7F0',
+    sidebarSwatch: '#51432E',
+    primarySwatch: '#927044',
+    accentSwatch: '#D5AD68',
+    surfaceSwatch: '#FFFFFF',
+  },
+  {
+    id: 'graphite',
+    label: 'Graphite',
+    personality: 'Deep Graphite, Charcoal & Soft Green (Dark)',
+    isDark: true,
+    canvasSwatch: '#151C19',
+    sidebarSwatch: '#26332D',
+    primarySwatch: '#82B99A',
+    accentSwatch: '#A7D2B6',
+    surfaceSwatch: '#202925',
   },
 ];
 
 const THEME_MAP = new Map<string, ThemeMeta>(THEME_OPTIONS.map((theme) => [theme.id, theme]));
 
+const LEGACY_THEME_MAP: Record<string, Theme> = {
+  sage: 'forest',
+  sky: 'ocean',
+  peach: 'plum',
+};
+
 const THEME_KEY = 'lekhyra_theme';
 const LEGACY_THEME_KEY = 'bharatledger_theme';
+
+export function normalizeThemePreference(raw: string | null | undefined): Theme {
+  if (!raw) return DEFAULT_THEME;
+  const trimmed = raw.trim().toLowerCase();
+  if (THEME_MAP.has(trimmed)) return trimmed as Theme;
+  if (trimmed in LEGACY_THEME_MAP) return LEGACY_THEME_MAP[trimmed];
+  return DEFAULT_THEME;
+}
 
 const ThemeContext = createContext<{
   theme: Theme;
@@ -49,7 +103,7 @@ const ThemeContext = createContext<{
   setTheme: (theme: Theme) => void;
   setDensity: (density: Density) => void;
 }>({
-  theme: 'sage',
+  theme: DEFAULT_THEME,
   themeMeta: THEME_OPTIONS[0],
   density: 'compact',
   setTheme: () => {},
@@ -66,23 +120,30 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
     return 'compact';
   });
+
   const [theme, setThemeState] = useState<Theme>(() => {
     try {
       const saved = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY);
-      if (saved && THEME_MAP.has(saved)) return saved as Theme;
-      if (saved) localStorage.setItem(THEME_KEY, 'sage');
+      const resolved = normalizeThemePreference(saved);
+      if (saved && saved !== resolved) {
+        localStorage.setItem(THEME_KEY, resolved);
+      }
+      return resolved;
     } catch {
-      // ignore storage errors
+      return DEFAULT_THEME;
     }
-    return 'sage';
   });
+
+  const setTheme = (nextTheme: Theme) => {
+    setThemeState(normalizeThemePreference(nextTheme));
+  };
 
   const themeMeta = THEME_MAP.get(theme) || THEME_OPTIONS[0];
 
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = theme;
-    root.classList.remove('dark');
+    root.classList.toggle('dark', theme === 'graphite');
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch {
@@ -100,9 +161,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [density]);
 
   return (
-    <ThemeContext.Provider
-      value={{ theme, themeMeta, density, setTheme: setThemeState, setDensity }}
-    >
+    <ThemeContext.Provider value={{ theme, themeMeta, density, setTheme, setDensity }}>
       {children}
     </ThemeContext.Provider>
   );

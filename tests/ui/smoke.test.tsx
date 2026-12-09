@@ -2,9 +2,10 @@ import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axe from 'axe-core';
-import { ThemeProvider } from '../../src/lib/theme';
+import { ThemeProvider, normalizeThemePreference } from '../../src/lib/theme';
 import { ToastProvider } from '../../src/lib/toast';
 import { LoginPage } from '../../src/pages/LoginPage';
+import { DisplayPreferencesSection } from '../../src/pages/settings/DisplayPreferencesSection';
 import { FirstRunSetupPage } from '../../src/pages/FirstRunSetupPage';
 import { AppLockScreen } from '../../src/components/AppLockScreen';
 import { InvoiceDetailModal } from '../../src/components/InvoiceDetailModal';
@@ -686,24 +687,58 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     );
   });
 
-  it('ThemeSwitcher keeps all themes light and updates DOM attributes', async () => {
+  it('ThemeSwitcher supports all five 60-30-10 themes, toggles dark only on Graphite, and passes axe check', async () => {
+    window.localStorage.removeItem('lekhyra_theme');
     const { container } = renderWithProviders(<ThemeSwitcher />);
+    expect(document.documentElement.dataset.theme).toBe('forest');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+
     const trigger = screen.getByRole('button', { name: /change color theme/i });
     await assertAccessible(container);
 
     fireEvent.click(trigger);
     await assertAccessible(container);
 
-    fireEvent.click(screen.getByRole('button', { name: /soft sky/i }));
-    expect(document.documentElement.dataset.theme).toBe('sky');
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-    expect(window.localStorage.getItem('lekhyra_theme')).toBe('sky');
+    for (const [labelRe, expectedId, expectedDark] of [
+      [/^Ocean$/i, 'ocean', false],
+      [/^Plum$/i, 'plum', false],
+      [/^Sand$/i, 'sand', false],
+      [/^Graphite$/i, 'graphite', true],
+      [/^Forest$/i, 'forest', false],
+    ] as const) {
+      if (!screen.queryByRole('button', { name: labelRe })) {
+        fireEvent.click(trigger);
+      }
+      fireEvent.click(screen.getByRole('button', { name: labelRe }));
+      expect(document.documentElement.dataset.theme).toBe(expectedId);
+      expect(document.documentElement.classList.contains('dark')).toBe(expectedDark);
+      expect(window.localStorage.getItem('lekhyra_theme')).toBe(expectedId);
+    }
+  });
 
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('button', { name: /soft peach/i }));
-    expect(document.documentElement.dataset.theme).toBe('peach');
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-    expect(window.localStorage.getItem('lekhyra_theme')).toBe('peach');
+  it('ThemeProvider migrates legacy sage/sky/peach/unknown preferences cleanly', () => {
+    expect(normalizeThemePreference('sage')).toBe('forest');
+    expect(normalizeThemePreference('sky')).toBe('ocean');
+    expect(normalizeThemePreference('peach')).toBe('plum');
+    expect(normalizeThemePreference('something-old')).toBe('forest');
+    expect(normalizeThemePreference(null)).toBe('forest');
+
+    window.localStorage.setItem('lekhyra_theme', 'peach');
+    renderWithProviders(<ThemeSwitcher />);
+    expect(document.documentElement.dataset.theme).toBe('plum');
+    expect(window.localStorage.getItem('lekhyra_theme')).toBe('plum');
+  });
+
+  it('DisplayPreferencesSection previews all 5 themes and switches cleanly with no axe issues', async () => {
+    window.localStorage.setItem('lekhyra_theme', 'forest');
+    const { container } = renderWithProviders(<DisplayPreferencesSection />);
+    await assertAccessible(container);
+
+    const graphiteCard = screen.getByRole('radio', { name: /Graphite/i });
+    fireEvent.click(graphiteCard);
+    expect(document.documentElement.dataset.theme).toBe('graphite');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(graphiteCard).toHaveAttribute('aria-checked', 'true');
   });
 
   it('DensitySwitcher defaults to compact and persists a larger density', async () => {

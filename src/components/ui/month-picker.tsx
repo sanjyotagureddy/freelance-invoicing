@@ -69,7 +69,7 @@ export function MonthPicker({
         <div
           role="dialog"
           aria-label="Choose month"
-          className="absolute right-0 top-[calc(100%+6px)] z-[70] w-72 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-pastel-md"
+          className="absolute right-0 top-[calc(100%+6px)] z-[70] w-72 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--bl-shadow-md)]"
         >
           <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface-muted)] px-3 py-2.5">
             <button
@@ -102,7 +102,7 @@ export function MonthPicker({
                   className={cn(
                     'rounded-lg px-2 py-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                     value === next
-                      ? 'bg-[var(--accent-primary)] text-white'
+                      ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--accent-primary-soft)] hover:text-[var(--accent-primary)]'
                   )}
                   onClick={() => {

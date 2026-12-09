@@ -548,7 +548,7 @@ function AppShell() {
         <button
           type="button"
           aria-label="Close navigation"
-          className="fixed inset-0 z-30 bg-slate-800/20 md:hidden"
+          className="fixed inset-0 z-30 bg-[var(--backdrop-scrim)] md:hidden"
           onClick={() => setMobileNavOpen(false)}
         />
       )}

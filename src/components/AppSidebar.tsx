@@ -96,15 +96,15 @@ export function AppSidebar({
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="rounded-xl bg-white/70 p-1 ring-1 ring-[var(--sidebar-card-border)] shrink-0">
+          <div className="rounded-xl bg-white/95 p-1 ring-1 ring-[var(--sidebar-card-border)] shrink-0 shadow-sm">
             <img src="/logo.svg" alt={APP_NAME} className="h-8 w-8 rounded-lg block" />
           </div>
           {!sidebarCollapsed && (
             <div className="min-w-0">
-              <div className="font-bold text-base tracking-tight leading-tight text-[var(--text-primary)]">
+              <div className="font-bold text-base tracking-tight leading-tight text-[var(--sidebar-heading)]">
                 {APP_NAME}
               </div>
-              <div className="text-xs text-[var(--sidebar-text)] truncate">
+              <div className="text-xs text-[var(--sidebar-text-muted)] truncate">
                 GST, TDS &amp; Banking Suite
               </div>
             </div>
@@ -116,7 +116,7 @@ export function AppSidebar({
           aria-expanded={!sidebarCollapsed}
           aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          className="p-1.5 rounded-lg text-[var(--sidebar-text)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-hover)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] shrink-0"
+          className="p-1.5 rounded-lg text-[var(--sidebar-text)] hover:text-[var(--sidebar-heading)] hover:bg-[var(--sidebar-hover)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] shrink-0"
         >
           {sidebarCollapsed ? (
             <CaretRight className="h-4 w-4" aria-hidden="true" />
@@ -156,8 +156,8 @@ export function AppSidebar({
                     sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
                   } rounded-lg text-[13px] font-medium transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                     active
-                      ? 'bg-[var(--accent-primary)] text-white shadow-sm'
-                      : 'text-[var(--sidebar-text)] hover:bg-[var(--sidebar-hover)] hover:text-[var(--text-primary)]'
+                      ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-sm'
+                      : 'text-[var(--sidebar-text)] hover:bg-[var(--sidebar-hover)] hover:text-[var(--sidebar-heading)]'
                   }`}
                 >
                   <Icon
@@ -165,7 +165,16 @@ export function AppSidebar({
                     weight={active ? 'duotone' : 'regular'}
                     aria-hidden="true"
                   />
-                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                  {!sidebarCollapsed && (
+                    <span className="truncate flex-1 text-left">{item.label}</span>
+                  )}
+                  {active && !sidebarCollapsed && (
+                    <span
+                      className="h-2 w-2 rounded-full shrink-0"
+                      style={{ backgroundColor: 'var(--brand-accent)' }}
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -186,7 +195,7 @@ export function AppSidebar({
             </span>
             {!sidebarCollapsed && (
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-semibold text-[var(--text-primary)]">
+                <span className="block truncate font-semibold text-[var(--sidebar-heading)]">
                   {user.fullName}
                 </span>
                 <span className="block truncate text-[var(--sidebar-text-muted)]">
@@ -196,7 +205,7 @@ export function AppSidebar({
             )}
           </summary>
           <div
-            className={`absolute bottom-[calc(100%+8px)] left-0 z-50 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-[var(--text-primary)] shadow-pastel-md ${
+            className={`absolute bottom-[calc(100%+8px)] left-0 z-50 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-[var(--text-primary)] shadow-[var(--bl-shadow-md)] ${
               sidebarCollapsed ? 'w-52' : 'w-full'
             }`}
           >

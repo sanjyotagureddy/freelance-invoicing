@@ -172,7 +172,7 @@ export function DatePicker({
         <div
           role="dialog"
           aria-label="Choose date"
-          className="absolute left-0 top-[calc(100%+6px)] z-50 w-72 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-pastel-md"
+          className="absolute left-0 top-[calc(100%+6px)] z-50 w-72 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 shadow-[var(--bl-shadow-md)]"
         >
           <div className="flex items-center justify-between">
             <button
@@ -217,7 +217,7 @@ export function DatePicker({
                     'mx-auto flex h-8 w-8 items-center justify-center rounded-lg text-xs transition-colors',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-30',
                     value === toIsoDate(date)
-                      ? 'bg-[var(--accent-primary)] font-semibold text-white'
+                      ? 'bg-[var(--accent-primary)] font-semibold text-[var(--accent-primary-foreground)]'
                       : toIsoDate(date) === toIsoDate(new Date())
                         ? 'border border-[var(--accent-primary-border)] text-[var(--accent-primary)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)]'

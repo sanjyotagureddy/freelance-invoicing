@@ -225,7 +225,7 @@ export const DashboardPage: React.FC<Props> = ({
             </div>
             <div className="text-xs text-[var(--text-secondary)] mt-1">CGST + SGST + IGST</div>
           </div>
-          <div className="h-11 w-11 rounded-xl bg-sky-500/10 text-sky-600 flex items-center justify-center shrink-0">
+          <div className="h-11 w-11 rounded-xl bg-[var(--status-info-bg)] text-[var(--status-info)] flex items-center justify-center shrink-0">
             <Percent className="h-5 w-5" weight="duotone" aria-hidden="true" />
           </div>
         </div>
@@ -346,7 +346,7 @@ export const DashboardPage: React.FC<Props> = ({
               </div>
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 p-3">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
-                  <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--status-info)]" />
                   GST Tax Component
                 </div>
                 <div className="mt-1 text-sm font-bold text-[var(--text-primary)] tabular-nums">
