@@ -13,16 +13,23 @@ export function normalizeReleaseNotes(
       .filter(Boolean)
       .join('\n\n');
   }
-  const plain = raw
+  let stripped = raw
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-    .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/<li[^>]*>/gi, '• ');
+  while (/<[^>]+>/.test(stripped)) {
+    stripped = stripped.replace(/<[^>]+>/g, '');
+  }
+  const ENTITY_MAP: Record<string, string> = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    '#39': "'",
+  };
+  const plain = stripped
+    .replace(/[<>]/g, '')
+    .replace(/&(amp|lt|gt|quot|#39);/g, (_m, key: string) => ENTITY_MAP[key] ?? '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return plain ? plain.slice(0, 800) : null;

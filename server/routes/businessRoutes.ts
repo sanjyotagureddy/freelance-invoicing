@@ -133,15 +133,16 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         throw badRequest(taxIdCheck.error.message, 'VALIDATION_ERROR', [taxIdCheck.error]);
       }
       const prefix = data.invoice_prefix.trim().toUpperCase();
+      const safePad = Math.min(10, Math.max(1, Math.trunc(Number(data.seq_padding) || 4)));
       // Sample format `<PREFIX>-2026-27-<PADDING>` has 9 fixed chars (`-YYYY-YY-`)
-      if (prefix.length + 9 + data.seq_padding > 16) {
+      if (prefix.length + 9 + safePad > 16) {
         throw badRequest(
-          `Invoice format "${prefix}-2026-27-${'0'.repeat(data.seq_padding)}" exceeds the 16-character GST Rule 46(b) limit.`,
+          `Invoice format "${prefix}-2026-27-${'0'.repeat(safePad)}" exceeds the 16-character GST Rule 46(b) limit.`,
           'VALIDATION_ERROR',
           [
             {
               field: 'invoice_prefix',
-              message: `Prefix + 9 fixed FY chars + ${data.seq_padding} sequence digits must be <= 16 characters.`,
+              message: `Prefix + 9 fixed FY chars + ${safePad} sequence digits must be <= 16 characters.`,
             },
           ]
         );
@@ -245,7 +246,10 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const nextPrefix = data.invoice_prefix
         ? data.invoice_prefix.trim().toUpperCase()
         : oldBiz.invoice_prefix;
-      const nextPad = data.seq_padding ?? oldBiz.seq_padding;
+      const nextPad = Math.min(
+        10,
+        Math.max(1, Math.trunc(Number(data.seq_padding ?? oldBiz.seq_padding) || 4))
+      );
       if (nextPrefix.length + 9 + nextPad > 16) {
         throw badRequest(
           `Invoice format "${nextPrefix}-2026-27-${'0'.repeat(nextPad)}" exceeds the 16-character GST Rule 46(b) limit.`,

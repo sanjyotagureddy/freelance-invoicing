@@ -1,4 +1,5 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
@@ -209,8 +210,14 @@ export function createApp(
 
   const distDir = candidateDirs.find((d) => fs.existsSync(path.join(d, 'index.html')));
   if (distDir) {
+    const spaLimiter = rateLimit({
+      windowMs: 60 * 1000,
+      max: 600,
+      standardHeaders: true,
+      legacyHeaders: false,
+    });
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('/{*splat}', spaLimiter, (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

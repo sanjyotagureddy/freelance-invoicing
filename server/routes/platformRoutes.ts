@@ -1,4 +1,5 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -107,6 +108,14 @@ export function createPlatformRouter(
       .min(1)
       .max(PASSWORD_MAX_LENGTH, 'Password must be at most 200 characters.'),
   });
+
+  const platformLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  router.use(platformLimiter);
 
   router.post('/auth/login', (req, res) => {
     const { username, password } = loginSchema.parse(req.body);

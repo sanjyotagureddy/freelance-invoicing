@@ -47,6 +47,7 @@
     "cors": "^2.8.5",
     "electron-updater": "^6.8.11",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.5",
     "pdfkit": "^0.21.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
