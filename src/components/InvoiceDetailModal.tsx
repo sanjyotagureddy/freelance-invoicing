@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowCounterClockwise,
+  CalendarPlus,
+  Copy,
   CurrencyInr,
   DownloadSimple,
+  FileMinus,
   FilePdf,
   PencilSimple,
   Prohibit,
+  Receipt,
   SealCheck,
 } from '@phosphor-icons/react';
 import { apiRequest, downloadAuthenticatedFile, openAuthenticatedPdf } from '../api';
@@ -34,6 +38,9 @@ interface Props {
   onUpdated: () => void;
   onRecordPayment?: (inv: any) => void;
   onModifyInvoice?: (invoiceId: number) => void;
+  onDuplicateInvoice?: (invoiceId: number) => void;
+  onBillNextMonth?: (invoiceId: number) => void;
+  onCreateCreditNote?: (invoiceId: number) => void;
 }
 
 const statusVariant = (status: string): BadgeVariant => {
@@ -51,6 +58,9 @@ export const InvoiceDetailModal: React.FC<Props> = ({
   onUpdated,
   onRecordPayment,
   onModifyInvoice,
+  onDuplicateInvoice,
+  onBillNextMonth,
+  onCreateCreditNote,
 }) => {
   const { notify } = useToast();
   const [detail, setDetail] = useState<any>(null);
@@ -481,7 +491,7 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                                                 {sub.label}
                                               </span>
                                               {fuelLabel && (
-                                                <span className="inline-block px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[10px] font-semibold">
+                                                <span className="inline-block px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
                                                   {fuelLabel}
                                                 </span>
                                               )}
@@ -758,29 +768,55 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                                   : 'text-[var(--status-success)]'
                               }`}
                             >
-                              {formatInr(p.amount_paise)}
+                              {formatInr(p.allocated_paise ?? p.amount_paise)}
+                              {p.allocated_paise && p.allocated_paise < p.amount_paise && (
+                                <div className="text-[11px] font-normal text-[var(--text-muted)]">
+                                  of {formatInr(p.amount_paise)}
+                                </div>
+                              )}
                             </TableCell>
                             <TableCell className="text-right">
                               {reversed ? (
                                 <Badge variant="danger">Reversed</Badge>
-                              ) : detail.invoice.status !== 'CANCELLED' ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => {
-                                    setReverseReason('');
-                                    setReverseTarget(p);
-                                  }}
-                                >
-                                  <ArrowCounterClockwise
-                                    className="h-3.5 w-3.5"
-                                    aria-hidden="true"
-                                  />
-                                  <span>Reverse</span>
-                                </Button>
                               ) : (
-                                <Badge variant="neutral">Recorded</Badge>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                      void openAuthenticatedPdf(
+                                        `/businesses/${businessId}/invoices/${invoiceId}/payments/${p.id}/receipt.pdf`
+                                      ).catch((err) =>
+                                        notify({
+                                          type: 'error',
+                                          title: 'Receipt PDF Failed',
+                                          description: err.message,
+                                        })
+                                      )
+                                    }
+                                  >
+                                    <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Receipt</span>
+                                  </Button>
+                                  {detail.invoice.status !== 'CANCELLED' && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => {
+                                        setReverseReason('');
+                                        setReverseTarget(p);
+                                      }}
+                                    >
+                                      <ArrowCounterClockwise
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Reverse</span>
+                                    </Button>
+                                  )}
+                                </div>
                               )}
                             </TableCell>
                           </TableRow>
@@ -849,26 +885,23 @@ export const InvoiceDetailModal: React.FC<Props> = ({
         </DialogBody>
 
         <DialogFooter className="justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {detail?.invoice && detail.invoice.status !== 'CANCELLED' && (
               <>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={Number(detail.invoice.actual_cash_received_paise || 0) > 0}
-                  title={
-                    Number(detail.invoice.actual_cash_received_paise || 0) > 0
-                      ? 'Reverse active payments before cancelling this invoice'
-                      : 'Cancel invoice'
-                  }
-                  onClick={() => {
-                    setCancelReason('');
-                    setConfirmCancelOpen(true);
-                  }}
-                >
-                  <Prohibit className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Cancel Invoice</span>
-                </Button>
+                {Number(detail.invoice.actual_cash_received_paise || 0) === 0 && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    title="Cancel invoice"
+                    onClick={() => {
+                      setCancelReason('');
+                      setConfirmCancelOpen(true);
+                    }}
+                  >
+                    <Prohibit className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Cancel Invoice</span>
+                  </Button>
+                )}
                 {onModifyInvoice && (
                   <Button
                     size="sm"
@@ -885,8 +918,46 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                 )}
               </>
             )}
+            {detail?.invoice &&
+              (!detail.invoice.document_type || detail.invoice.document_type === 'INVOICE') &&
+              detail.invoice.status !== 'DRAFT' &&
+              detail.invoice.status !== 'CANCELLED' &&
+              onCreateCreditNote && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onCreateCreditNote(detail.invoice.id)}
+                >
+                  <FileMinus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Create Credit Note</span>
+                </Button>
+              )}
+            {detail?.invoice &&
+              (!detail.invoice.document_type || detail.invoice.document_type === 'INVOICE') &&
+              onDuplicateInvoice && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onDuplicateInvoice(detail.invoice.id)}
+                >
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Duplicate</span>
+                </Button>
+              )}
+            {detail?.invoice &&
+              (!detail.invoice.document_type || detail.invoice.document_type === 'INVOICE') &&
+              onBillNextMonth && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onBillNextMonth(detail.invoice.id)}
+                >
+                  <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Bill Next Month</span>
+                </Button>
+              )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 ml-auto shrink-0">
             {detail?.invoice && (
               <Button
                 size="sm"

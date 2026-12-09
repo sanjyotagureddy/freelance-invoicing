@@ -50,8 +50,8 @@ function normalizeForCompare(p: string): string {
 export function isPathWithinRoot(candidatePath: string, rootPath: string): boolean {
   const cand = normalizeForCompare(resolveRealOrNormalized(candidatePath));
   const root = normalizeForCompare(resolveRealOrNormalized(rootPath));
-  const rel = path.relative(root, cand);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  return cand === root || cand.startsWith(rootWithSep);
 }
 
 export type OpenTargetValidation =

@@ -6,7 +6,7 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Plus Jakarta Sans', 'Inter', 'Segoe UI', 'system-ui', 'sans-serif'],
+        sans: ['Manrope', 'Segoe UI', 'system-ui', 'sans-serif'],
         mono: ['JetBrains Mono', 'Cascadia Code', 'Consolas', 'monospace'],
       },
       colors: {
@@ -18,6 +18,13 @@ const config: Config = {
           primary: 'var(--accent-primary)',
           hover: 'var(--accent-primary-hover)',
           amber: 'var(--accent-amber)',
+        },
+        maxWidth: {
+          page: 'var(--content-max-width)',
+        },
+        boxShadow: {
+          'pastel-sm': 'var(--bl-shadow-sm)',
+          'pastel-md': 'var(--bl-shadow-md)',
         },
       },
     },

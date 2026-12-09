@@ -48,15 +48,12 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
 
   return (
     <Card>
-      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-3">
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 py-3">
         <div>
-          <CardTitle as="h2" className="text-base">
+          <CardTitle as="h2" className="text-sm">
             2. Invoice Line Items ({lines.length})
           </CardTitle>
-          <CardDescription>
-            Add consulting services or reimbursable expenses; quantities and prices support exact
-            paise
-          </CardDescription>
+          <CardDescription>Add services or reimbursable expenses.</CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" onClick={onOpenRatesModal}>
@@ -90,22 +87,22 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
           </Button>
         </div>
       </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="space-y-4">
+      <CardContent className="space-y-3 px-4 pb-4 pt-0">
+        <div className="space-y-3">
           {lines.map((line, idx) => (
             <div
               key={idx}
               className={`rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-sm overflow-hidden border-l-4 ${
                 line.itemKind === 'EXPENSE'
-                  ? 'border-l-amber-500'
+                  ? 'border-l-[var(--status-warning)]'
                   : 'border-l-[var(--accent-primary)]'
               }`}
             >
               <div
-                className={`flex items-center justify-between gap-2 px-4 py-2.5 border-b ${
+                className={`flex items-center justify-between gap-2 border-b px-3 py-2 ${
                   line.itemKind === 'EXPENSE'
-                    ? 'bg-amber-50 border-amber-200 dark:bg-amber-950/35 dark:border-amber-900/60'
-                    : 'bg-blue-50 border-blue-200 dark:bg-blue-950/35 dark:border-blue-900/60'
+                    ? 'bg-[var(--status-warning-bg)] border-[var(--status-warning-border)]'
+                    : 'bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)]'
                 }`}
               >
                 <div className="flex items-center gap-2">
@@ -127,8 +124,8 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                   </Button>
                 )}
               </div>
-              <div className="p-4 space-y-3.5">
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+              <div className="space-y-2.5 p-3">
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
                   <div className="md:col-span-4">
                     <Label htmlFor={`l-srv-${idx}`}>Service / Expense Preset</Label>
                     <Select
@@ -174,12 +171,14 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                       }}
                     >
                       <option value="">Custom Item</option>
-                      {services.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.item_kind === 'EXPENSE' ? '[Expense] ' : ''}
-                          {s.name} ({formatInr(s.default_unit_price_paise)})
-                        </option>
-                      ))}
+                      {services
+                        .filter((s) => s.is_active === 1 || String(s.id) === line.serviceId)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.item_kind === 'EXPENSE' ? '[Expense] ' : ''}
+                            {s.name} ({formatInr(s.default_unit_price_paise)})
+                          </option>
+                        ))}
                     </Select>
                     {(() => {
                       const selectedSrv = services.find((s) => String(s.id) === line.serviceId);
@@ -318,7 +317,7 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                             ? line.unitPrice
                             : '');
                     return (
-                      <div className="rounded-lg border border-amber-200 dark:border-amber-900/50 bg-[var(--bg-surface)] p-3 space-y-2.5">
+                      <div className="rounded-lg border border-amber-200 bg-[var(--bg-surface)] p-3 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-2">
                             <Label htmlFor={`l-date-${idx}`} className="mb-0 text-xs">

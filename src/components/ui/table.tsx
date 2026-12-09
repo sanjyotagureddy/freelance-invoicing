@@ -2,6 +2,7 @@ import * as React from 'react';
 import { CaretDown, CaretLeft, CaretRight, CaretUp } from '@phosphor-icons/react';
 import { cn } from '../../lib/utils';
 import { Button } from './button';
+import { Select } from './input';
 
 export function Table({
   className,
@@ -46,7 +47,7 @@ export function TableRow({ className, ...props }: React.HTMLAttributes<HTMLTable
   return (
     <tr
       className={cn(
-        'transition-colors hover:bg-[var(--bg-surface-muted)]/60 motion-reduce:transition-none',
+        'h-[var(--density-row-height)] transition-colors hover:bg-[var(--bg-surface-muted)]/60 motion-reduce:transition-none',
         className
       )}
       {...props}
@@ -141,16 +142,17 @@ export function PaginationBar({
         <label htmlFor={selectId} className="sr-only">
           Rows per page
         </label>
-        <select
+        <Select
           id={selectId}
-          className="h-7 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+          aria-label="Rows per page"
+          className="w-28"
           value={pageSize}
           onChange={(e) => onPageSizeChange(Number(e.target.value))}
         >
           <option value={15}>15 / page</option>
           <option value={25}>25 / page</option>
           <option value={50}>50 / page</option>
-        </select>
+        </Select>
         <Button
           size="sm"
           variant="outline"

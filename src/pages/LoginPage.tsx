@@ -125,32 +125,34 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
       </div>
 
       <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
-        <div className="text-white space-y-5 p-2">
-          <div className="inline-flex items-center gap-2 rounded-full bg-white/10 border border-white/20 px-3 py-1 text-xs font-medium text-white">
+        <div className="text-[var(--text-primary)] space-y-5 p-2">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
             <HardDrive className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
             <span>Works offline · Local Windows Desktop</span>
           </div>
 
           <div className="flex items-center gap-4">
-            <div className="rounded-2xl bg-white/10 p-1.5 ring-1 ring-white/20 shadow-lg shrink-0">
-              <img src="/logo.png" alt={APP_NAME} className="h-12 w-12 rounded-xl block" />
+            <div className="rounded-2xl bg-white/95 p-1.5 ring-1 ring-[var(--border-default)] shadow-sm shrink-0">
+              <img src="/logo.svg" alt={APP_NAME} className="h-12 w-12 rounded-xl block" />
             </div>
             <div>
-              <h1 className="text-3xl font-bold tracking-tight text-white">{APP_NAME}</h1>
-              <p className="text-[var(--sidebar-text)] text-sm">{APP_TAGLINE}</p>
+              <h1 className="text-3xl font-bold tracking-tight text-[var(--text-primary)]">
+                {APP_NAME}
+              </h1>
+              <p className="text-[var(--text-secondary)] text-sm">{APP_TAGLINE}</p>
             </div>
           </div>
 
-          <p className="text-[var(--sidebar-text)] text-sm leading-relaxed">
+          <p className="text-[var(--text-secondary)] text-sm leading-relaxed">
             Multi-business Indian tax invoicing with exact paise arithmetic, configurable GST rates
             &amp; place-of-supply rules, TDS Section presets &amp; Form 16A reconciliation,
             encrypted bank storage, PDFs, and automated local backups.
           </p>
 
-          <div className="space-y-3 text-xs text-[var(--sidebar-text)] pt-1">
+          <div className="space-y-3 text-xs text-[var(--text-secondary)] pt-1">
             <div className="flex items-center gap-2.5">
               <ShieldCheck
-                className="h-4 w-4 text-emerald-400 shrink-0"
+                className="h-4 w-4 text-[var(--status-success)] shrink-0"
                 weight="duotone"
                 aria-hidden="true"
               />
@@ -166,7 +168,7 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
             </div>
             <div className="flex items-center gap-2.5">
               <CurrencyInr
-                className="h-4 w-4 text-amber-300 shrink-0"
+                className="h-4 w-4 text-[var(--status-warning)] shrink-0"
                 weight="duotone"
                 aria-hidden="true"
               />
@@ -174,13 +176,13 @@ export function LoginPage({ onLogin }: { onLogin: (user: UserDTO) => void }) {
             </div>
           </div>
 
-          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--sidebar-text)]">
-            <span className="text-[var(--sidebar-text-muted)]">Created by</span>
+          <div className="pt-2 border-t border-[var(--border-default)] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]">
+            <span className="text-[var(--text-muted)]">Created by</span>
             <a
               href={APP_AUTHOR_GITHUB_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="font-semibold text-white hover:opacity-85 tracking-tight underline underline-offset-2"
+              className="font-semibold text-[var(--accent-primary)] hover:opacity-85 tracking-tight underline underline-offset-2"
             >
               {APP_AUTHOR} (@{APP_AUTHOR_GITHUB_HANDLE})
             </a>

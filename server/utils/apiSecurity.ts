@@ -74,7 +74,50 @@ export function createSetupCodeGuard(options: {
   };
 }
 
-export function isAllowedHostHeader(hostHeader: unknown, localPort?: number): boolean {
+export const DEFAULT_WEB_ALLOWED_HOSTS = ['lekhyra.com', 'www.lekhyra.com'] as const;
+export const DEFAULT_WEB_ALLOWED_ORIGINS = [
+  'https://lekhyra.com',
+  'https://www.lekhyra.com',
+] as const;
+
+export function parseCommaSeparatedEnv(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function splitHostAndPort(rawHost: string): { hostname: string; port: string | null } | null {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed || /[\s@/\\]/.test(trimmed)) return null;
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx <= 1) return null;
+    const hostname = trimmed.slice(0, closeIdx + 1);
+    const rest = trimmed.slice(closeIdx + 1);
+    if (!rest) return { hostname, port: null };
+    if (!/^:\d{1,5}$/.test(rest)) return null;
+    return { hostname, port: rest.slice(1) };
+  }
+  const firstColon = trimmed.indexOf(':');
+  if (firstColon === -1) {
+    return { hostname: trimmed, port: null };
+  }
+  if (trimmed.indexOf(':', firstColon + 1) !== -1) {
+    return null;
+  }
+  const hostname = trimmed.slice(0, firstColon);
+  const port = trimmed.slice(firstColon + 1);
+  if (!hostname || !/^\d{1,5}$/.test(port)) return null;
+  return { hostname, port };
+}
+
+export function isAllowedHostHeader(
+  hostHeader: unknown,
+  localPort?: number,
+  extraAllowedHosts?: Iterable<string>
+): boolean {
   if (typeof hostHeader !== 'string') return false;
   const host = hostHeader.trim().toLowerCase();
   if (!host) return false;
@@ -85,9 +128,33 @@ export function isAllowedHostHeader(hostHeader: unknown, localPort?: number): bo
     if (localPort === 80 && (host === '127.0.0.1' || host === 'localhost')) {
       return true;
     }
-    return false;
+  } else if (/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) {
+    return true;
   }
-  return /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host);
+
+  if (extraAllowedHosts) {
+    const parsed = splitHostAndPort(host);
+    if (!parsed) return false;
+    const allowedSet = new Set<string>();
+    for (const h of extraAllowedHosts) {
+      const cleaned = h.trim().toLowerCase();
+      if (cleaned) allowedSet.add(cleaned);
+    }
+    if (allowedSet.has(parsed.hostname)) {
+      if (parsed.port === null || parsed.port === '80' || parsed.port === '443') {
+        return true;
+      }
+      if (
+        localPort !== undefined &&
+        Number.isInteger(localPort) &&
+        Number(parsed.port) === localPort
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 export function isSameLoopbackOrigin(originHeader: string, localPort?: number): boolean {
@@ -96,13 +163,47 @@ export function isSameLoopbackOrigin(originHeader: string, localPort?: number): 
   try {
     const parsed = new URL(trimmed);
     if (parsed.origin !== trimmed) return false;
-    if (parsed.protocol !== 'http:') return false;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false;
     if (localPort !== undefined && Number.isInteger(localPort) && localPort > 0) {
-      const originPort = parsed.port ? Number(parsed.port) : 80;
+      const originPort = parsed.port
+        ? Number(parsed.port)
+        : parsed.protocol === 'https:'
+          ? 443
+          : 80;
       return originPort === localPort;
     }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isSameAllowedHostOrigin(
+  originHeader: string,
+  localPort: number | undefined,
+  extraAllowedHosts: Iterable<string>
+): boolean {
+  const trimmed = originHeader.trim();
+  if (!trimmed || trimmed === 'null') return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.origin !== trimmed) return false;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const hostname = parsed.hostname.toLowerCase();
+    const allowedSet = new Set<string>();
+    for (const h of extraAllowedHosts) {
+      const cleaned = h.trim().toLowerCase();
+      if (cleaned) allowedSet.add(cleaned);
+    }
+    if (!allowedSet.has(hostname)) return false;
+    if (!parsed.port) return true;
+    const originPort = Number(parsed.port);
+    if (originPort === 80 || originPort === 443) return true;
+    if (localPort !== undefined && Number.isInteger(localPort) && originPort === localPort) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }

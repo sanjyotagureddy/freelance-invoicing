@@ -10,6 +10,10 @@ import { FUEL_TYPE_LABELS, formatQuantityMilli, parseSubItemsJson } from '../../
 export interface InvoicePdfOptions {
   templateIdOverride?: number | null;
   printerFriendly?: boolean;
+  documentTitleOverride?: string;
+  documentNumberLabelOverride?: string;
+  documentDateLabelOverride?: string;
+  dueDateLabelOverride?: string;
 }
 
 export interface PreviewInvoicePdfParams {
@@ -18,6 +22,7 @@ export interface PreviewInvoicePdfParams {
   bankAccountId?: number | null;
   invoiceNumber?: string | null;
   dueDate?: string | null;
+  statusOverride?: string;
   billingPeriodFrom?: string | null;
   billingPeriodTo?: string | null;
   durationMonths?: number | null;
@@ -153,10 +158,11 @@ export function loadInvoicePdfPayload(
 
   const payments = db
     .prepare(
-      `SELECT id, payment_date, amount_paise, payment_mode, reference_number, notes
-       FROM payments
-       WHERE invoice_id = ? AND business_id = ? AND COALESCE(is_reversed, 0) = 0
-       ORDER BY payment_date ASC, id ASC`
+      `SELECT p.id, p.payment_date, pa.allocated_paise AS amount_paise, p.payment_mode, p.reference_number, p.notes
+       FROM payment_allocations pa
+       JOIN payments p ON p.id = pa.payment_id AND p.business_id = pa.business_id
+       WHERE pa.invoice_id = ? AND pa.business_id = ? AND COALESCE(p.is_reversed, 0) = 0
+       ORDER BY p.payment_date ASC, p.id ASC`
     )
     .all(invoiceId, businessId) as DbRow[];
 
@@ -223,7 +229,7 @@ export function buildPreviewInvoicePdfPayload(
     billing_period_to: params.billingPeriodTo ?? null,
     duration_months: params.durationMonths ?? null,
     billing_period_label: params.billingPeriodLabel ?? null,
-    status: 'PREVIEW',
+    status: params.statusOverride ?? 'PREVIEW',
     revision_number: params.revisionNumber ?? 0,
     template_id: params.templateId ?? null,
     bank_account_id: resolvedBankId,

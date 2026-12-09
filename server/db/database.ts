@@ -738,6 +738,241 @@ const MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    version: 13,
+    name: 'customer_contacts_notes_tags_and_autolock_v1',
+    up: (db) => {
+      const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+      const userColNames = new Set(userCols.map((c) => c.name));
+      if (!userColNames.has('pin_hash')) {
+        db.exec('ALTER TABLE users ADD COLUMN pin_hash TEXT');
+      }
+      if (!userColNames.has('pin_updated_at')) {
+        db.exec('ALTER TABLE users ADD COLUMN pin_updated_at TEXT');
+      }
+
+      const settingsCols = db.prepare('PRAGMA table_info(app_settings)').all() as Array<{
+        name: string;
+      }>;
+      const settingsColNames = new Set(settingsCols.map((c) => c.name));
+      if (!settingsColNames.has('auto_lock_minutes')) {
+        db.exec('ALTER TABLE app_settings ADD COLUMN auto_lock_minutes INTEGER NOT NULL DEFAULT 0');
+      }
+
+      const clientCols = db.prepare('PRAGMA table_info(clients)').all() as Array<{ name: string }>;
+      const clientColNames = new Set(clientCols.map((c) => c.name));
+      if (!clientColNames.has('notes')) {
+        db.exec('ALTER TABLE clients ADD COLUMN notes TEXT');
+      }
+      if (!clientColNames.has('tags_json')) {
+        db.exec("ALTER TABLE clients ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS client_contacts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          client_id INTEGER NOT NULL,
+          business_id INTEGER NOT NULL,
+          name TEXT NOT NULL,
+          role_title TEXT,
+          email TEXT,
+          phone TEXT,
+          is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE,
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_client_contacts_client ON client_contacts(business_id, client_id);
+      `);
+    },
+  },
+  {
+    version: 14,
+    name: 'quotes_and_recurring_invoices_v1',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS quotes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          business_id INTEGER NOT NULL,
+          client_id INTEGER NOT NULL,
+          template_id INTEGER,
+          bank_account_id INTEGER,
+          quote_number TEXT NOT NULL,
+          quote_type TEXT NOT NULL DEFAULT 'QUOTE' CHECK (quote_type IN ('QUOTE', 'ESTIMATE', 'PROFORMA')),
+          status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'SENT', 'ACCEPTED', 'DECLINED', 'CONVERTED')),
+          quote_date TEXT NOT NULL,
+          valid_until TEXT,
+          place_of_supply_state_code TEXT NOT NULL,
+          place_of_supply_state_name TEXT NOT NULL,
+          taxable_value_paise INTEGER NOT NULL DEFAULT 0,
+          gst_amount_paise INTEGER NOT NULL DEFAULT 0,
+          gross_amount_paise INTEGER NOT NULL DEFAULT 0,
+          tds_amount_paise INTEGER NOT NULL DEFAULT 0,
+          net_payable_paise INTEGER NOT NULL DEFAULT 0,
+          payload_json TEXT NOT NULL,
+          notes TEXT,
+          converted_invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+          converted_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+          FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+          FOREIGN KEY (template_id) REFERENCES invoice_templates(id) ON DELETE SET NULL,
+          FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL,
+          UNIQUE (business_id, quote_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS recurring_invoices (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          business_id INTEGER NOT NULL,
+          client_id INTEGER NOT NULL,
+          template_id INTEGER,
+          bank_account_id INTEGER,
+          title TEXT NOT NULL,
+          frequency TEXT NOT NULL CHECK (frequency IN ('WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY')),
+          start_date TEXT NOT NULL,
+          next_run_date TEXT NOT NULL,
+          last_run_date TEXT,
+          end_date TEXT,
+          due_days INTEGER NOT NULL DEFAULT 15,
+          auto_issue INTEGER NOT NULL DEFAULT 0 CHECK (auto_issue IN (0, 1)),
+          payload_json TEXT NOT NULL,
+          estimated_gross_paise INTEGER NOT NULL DEFAULT 0,
+          notes TEXT,
+          is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+          FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+          FOREIGN KEY (template_id) REFERENCES invoice_templates(id) ON DELETE SET NULL,
+          FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_quotes_business_date ON quotes(business_id, quote_date, status);
+        CREATE INDEX IF NOT EXISTS idx_recurring_invoices_due ON recurring_invoices(business_id, is_active, next_run_date);
+      `);
+    },
+  },
+  {
+    version: 15,
+    name: 'payments_allocations_and_followups_v1',
+    disableForeignKeys: true,
+    up: (db) => {
+      const invCols = db.prepare('PRAGMA table_info(invoices)').all() as Array<{ name: string }>;
+      const invColNames = new Set(invCols.map((c) => c.name));
+      if (!invColNames.has('follow_up_status')) {
+        db.exec(
+          "ALTER TABLE invoices ADD COLUMN follow_up_status TEXT NOT NULL DEFAULT 'NONE' CHECK (follow_up_status IN ('NONE', 'REMINDED', 'PROMISED', 'DISPUTED', 'ESCALATED'))"
+        );
+      }
+      if (!invColNames.has('follow_up_notes')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN follow_up_notes TEXT');
+      }
+      if (!invColNames.has('next_follow_up_date')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN next_follow_up_date TEXT');
+      }
+      if (!invColNames.has('follow_up_updated_at')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN follow_up_updated_at TEXT');
+      }
+      if (!invColNames.has('follow_up_updated_by')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN follow_up_updated_by TEXT');
+      }
+
+      const payCols = db.prepare('PRAGMA table_info(payments)').all() as Array<{
+        name: string;
+        notnull: number;
+      }>;
+      const payColMap = new Map(payCols.map((c) => [c.name, c]));
+      const invoiceIdCol = payColMap.get('invoice_id');
+      const needsPaymentRebuild =
+        (invoiceIdCol && invoiceIdCol.notnull === 1) ||
+        !payColMap.has('unapplied_paise') ||
+        !payColMap.has('idempotency_key');
+
+      if (needsPaymentRebuild) {
+        db.exec(`
+          CREATE TABLE payments_v14_mig (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER NOT NULL,
+            invoice_id INTEGER,
+            client_id INTEGER NOT NULL,
+            bank_account_id INTEGER,
+            payment_date TEXT NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            unapplied_paise INTEGER NOT NULL DEFAULT 0 CHECK (unapplied_paise >= 0),
+            payment_mode TEXT NOT NULL DEFAULT 'NEFT' CHECK (payment_mode IN ('NEFT', 'RTGS', 'IMPS', 'UPI', 'CHEQUE', 'WIRE', 'CASH', 'OTHER')),
+            reference_number TEXT,
+            notes TEXT,
+            idempotency_key TEXT,
+            is_reversed INTEGER NOT NULL DEFAULT 0 CHECK (is_reversed IN (0, 1)),
+            reversed_at TEXT,
+            reversed_by TEXT,
+            reversal_reason TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+            FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE SET NULL,
+            FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+            FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+          );
+
+          INSERT INTO payments_v14_mig (
+            id, business_id, invoice_id, client_id, bank_account_id, payment_date,
+            amount_paise, unapplied_paise, payment_mode, reference_number, notes,
+            idempotency_key, is_reversed, reversed_at, reversed_by, reversal_reason, created_at
+          )
+          SELECT
+            id, business_id, invoice_id, client_id, bank_account_id, payment_date,
+            amount_paise, 0, payment_mode, reference_number, notes,
+            NULL, is_reversed, reversed_at, reversed_by, reversal_reason, created_at
+          FROM payments;
+
+          DROP TABLE payments;
+          ALTER TABLE payments_v14_mig RENAME TO payments;
+
+          CREATE INDEX IF NOT EXISTS idx_payments_business_bank ON payments(business_id, bank_account_id, payment_date);
+          CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(business_id, invoice_id);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(business_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+        `);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS payment_allocations (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          business_id INTEGER NOT NULL,
+          payment_id INTEGER NOT NULL,
+          invoice_id INTEGER NOT NULL,
+          allocated_paise INTEGER NOT NULL CHECK (allocated_paise > 0),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+          FOREIGN KEY (payment_id) REFERENCES payments(id) ON DELETE CASCADE,
+          FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+          UNIQUE (payment_id, invoice_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_payment_allocations_payment ON payment_allocations(business_id, payment_id);
+        CREATE INDEX IF NOT EXISTS idx_payment_allocations_invoice ON payment_allocations(business_id, invoice_id);
+
+        INSERT OR IGNORE INTO payment_allocations (
+          business_id, payment_id, invoice_id, allocated_paise, created_at
+        )
+        SELECT business_id, id, invoice_id, amount_paise, created_at
+        FROM payments
+        WHERE invoice_id IS NOT NULL;
+      `);
+    },
+  },
+  {
+    version: 16,
+    name: 'user_avatar_data_v1',
+    up: (db) => {
+      const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+      const userColNames = new Set(userCols.map((c) => c.name));
+      if (!userColNames.has('avatar_data')) {
+        db.exec('ALTER TABLE users ADD COLUMN avatar_data TEXT');
+      }
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -887,6 +1122,9 @@ export function openDatabase(dbPath?: string): DatabaseSync {
 
     db.exec(SCHEMA_SQL);
     runVersionedMigrations(db, { snapshotDir, isExistingDatabase });
+    db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(business_id, idempotency_key) WHERE idempotency_key IS NOT NULL;'
+    );
     ensureSystemDefaults(db, paths);
     // Purge any expired session rows on every startup
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
@@ -927,19 +1165,46 @@ export function openDatabase(dbPath?: string): DatabaseSync {
   return db;
 }
 
+const txDepthByDb = new WeakMap<DatabaseSync, number>();
+
 export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
+  const depth = txDepthByDb.get(db) ?? 0;
+  if (depth === 0) {
+    db.exec('BEGIN IMMEDIATE');
+    txDepthByDb.set(db, 1);
+    try {
+      const result = fn();
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback errors if already rolled back
+      }
+      throw err;
+    } finally {
+      txDepthByDb.delete(db);
+    }
+  }
+
+  const sp = `sp_${depth}`;
+  db.exec(`SAVEPOINT ${sp}`);
+  txDepthByDb.set(db, depth + 1);
   try {
     const result = fn();
-    db.exec('COMMIT');
+    db.exec(`RELEASE SAVEPOINT ${sp}`);
     return result;
   } catch (err) {
     try {
-      db.exec('ROLLBACK');
+      db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+      db.exec(`RELEASE SAVEPOINT ${sp}`);
     } catch {
-      // ignore rollback errors if already rolled back
+      // ignore rollback errors
     }
     throw err;
+  } finally {
+    txDepthByDb.set(db, depth);
   }
 }
 

@@ -1,32 +1,47 @@
 import React, { useEffect, useId, useState } from 'react';
 import { browserSupportsWebAuthn, platformAuthenticatorIsAvailable } from '@simplewebauthn/browser';
-import { Clock, Fingerprint, HardDrive, Info, Users } from '@phosphor-icons/react';
+import {
+  Clock,
+  Fingerprint,
+  HardDrive,
+  Info,
+  Palette,
+  UserCircle,
+  Users,
+} from '@phosphor-icons/react';
 import type { LegalDocId } from '../../shared/legal';
 import type { AppSettingsDTO, AuditChainStatusDTO, UserDTO } from '../../shared/types';
 import { apiRequest } from '../api';
 import { LegalModal } from '../components/LegalModal';
 import { Alert } from '../components/ui/alert';
-import { TabsList, TabsPanel } from '../components/ui/tabs';
 import { useToast } from '../lib/toast';
 import { AboutLegalSection } from './settings/AboutLegalSection';
 import { AuditTrailSection, type AuditRow } from './settings/AuditTrailSection';
 import { BackupPreferencesSection } from './settings/BackupPreferencesSection';
 import { BiometricsSection, type PasskeyItem } from './settings/BiometricsSection';
+import { ProfileSection } from './settings/ProfileSection';
 import { UsersManagementSection } from './settings/UsersManagementSection';
+import { DisplayPreferencesSection } from './settings/DisplayPreferencesSection';
 
 interface Props {
   currentUser: UserDTO;
   settings: AppSettingsDTO;
   onSettingsUpdated: (next: AppSettingsDTO) => void;
+  onUserUpdated?: (next: UserDTO) => void;
 }
 
-export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSettingsUpdated }) => {
+export const SettingsPage: React.FC<Props> = ({
+  currentUser,
+  settings,
+  onSettingsUpdated,
+  onUserUpdated,
+}) => {
   const { notify } = useToast();
   const tabsId = useId();
   const isAdmin = currentUser.role === 'admin';
-  const [subTab, setSubTab] = useState<'backup' | 'biometrics' | 'users' | 'audit' | 'about'>(
-    'backup'
-  );
+  const [subTab, setSubTab] = useState<
+    'profile' | 'display' | 'backup' | 'biometrics' | 'users' | 'audit' | 'about'
+  >('profile');
   const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
 
   const [hwSupported, setHwSupported] = useState(false);
@@ -132,38 +147,76 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
     void loadBiometrics();
   }, [currentUser.id]);
 
-  const tabItems = [
+  const settingsGroups: Array<{
+    group: string;
+    items: Array<{
+      id: typeof subTab;
+      label: string;
+      icon: React.ReactNode;
+      badge?: number;
+    }>;
+  }> = [
     {
-      id: 'backup' as const,
-      label: 'Auto-Backup Preferences',
-      icon: <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />,
+      group: 'Account',
+      items: [
+        {
+          id: 'profile',
+          label: 'Profile & Picture',
+          icon: <UserCircle className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        },
+      ],
     },
     {
-      id: 'biometrics' as const,
-      label: 'Fingerprint & Biometrics',
-      icon: <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />,
-      badge: passkeys.length,
+      group: 'Preferences',
+      items: [
+        {
+          id: 'display',
+          label: 'Display & Theme',
+          icon: <Palette className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        },
+        {
+          id: 'backup',
+          label: 'Auto-Backup',
+          icon: <HardDrive className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        },
+      ],
     },
-    ...(isAdmin
-      ? [
-          {
-            id: 'users' as const,
-            label: 'Users & Roles',
-            icon: <Users className="h-3.5 w-3.5" aria-hidden="true" />,
-            badge: users.length,
-          },
-          {
-            id: 'audit' as const,
-            label: 'Security & Audit Trail',
-            icon: <Clock className="h-3.5 w-3.5" aria-hidden="true" />,
-            badge: auditLogs.length,
-          },
-        ]
-      : []),
     {
-      id: 'about' as const,
-      label: 'About & Legal',
-      icon: <Info className="h-3.5 w-3.5" aria-hidden="true" />,
+      group: 'Security & Access',
+      items: [
+        {
+          id: 'biometrics',
+          label: 'PIN, Lock & Biometrics',
+          icon: <Fingerprint className="h-4 w-4 shrink-0" aria-hidden="true" />,
+          badge: passkeys.length,
+        },
+        ...(isAdmin
+          ? [
+              {
+                id: 'users' as const,
+                label: 'Users & Roles',
+                icon: <Users className="h-4 w-4 shrink-0" aria-hidden="true" />,
+                badge: users.length,
+              },
+              {
+                id: 'audit' as const,
+                label: 'Audit Trail',
+                icon: <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />,
+                badge: auditTotal || auditLogs.length,
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      group: 'System',
+      items: [
+        {
+          id: 'about',
+          label: 'About & Legal',
+          icon: <Info className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        },
+      ],
     },
   ];
 
@@ -191,73 +244,108 @@ export const SettingsPage: React.FC<Props> = ({ currentUser, settings, onSetting
         </Alert>
       )}
 
-      <TabsList
-        baseId={tabsId}
-        ariaLabel="Settings Categories"
-        value={subTab}
-        onChange={setSubTab}
-        items={tabItems}
-      />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <nav
+          aria-label="Settings Categories"
+          className="lg:col-span-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 space-y-4"
+        >
+          {settingsGroups.map((group) => (
+            <div key={group.group} className="space-y-1">
+              <div className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                {group.group}
+              </div>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const active = subTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => setSubTab(item.id)}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
+                        active
+                          ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] font-semibold'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {item.icon}
+                      <span className="flex-1 truncate">{item.label}</span>
+                      {item.badge !== undefined && item.badge > 0 && (
+                        <span className="rounded-full bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
 
-      {subTab === 'backup' && (
-        <TabsPanel baseId={tabsId} id="backup">
-          <BackupPreferencesSection
-            isAdmin={isAdmin}
-            settings={settings}
-            onSettingsUpdated={onSettingsUpdated}
-          />
-        </TabsPanel>
-      )}
+        <div id={tabsId} className="lg:col-span-9 min-w-0">
+          {subTab === 'profile' && (
+            <ProfileSection
+              currentUser={currentUser}
+              onUserUpdated={(next) => onUserUpdated?.(next)}
+            />
+          )}
 
-      {subTab === 'biometrics' && (
-        <TabsPanel baseId={tabsId} id="biometrics">
-          <BiometricsSection
-            currentUser={currentUser}
-            hwSupported={hwSupported}
-            passkeys={passkeys}
-            onReload={loadBiometrics}
-          />
-        </TabsPanel>
-      )}
+          {subTab === 'display' && <DisplayPreferencesSection />}
 
-      {subTab === 'about' && (
-        <TabsPanel baseId={tabsId} id="about">
-          <AboutLegalSection onOpenLegalDoc={setLegalDoc} />
-        </TabsPanel>
-      )}
+          {subTab === 'backup' && (
+            <BackupPreferencesSection
+              isAdmin={isAdmin}
+              settings={settings}
+              onSettingsUpdated={onSettingsUpdated}
+            />
+          )}
 
-      {subTab === 'users' && isAdmin && (
-        <TabsPanel baseId={tabsId} id="users">
-          <UsersManagementSection
-            currentUser={currentUser}
-            users={users}
-            onReload={loadAdminData}
-          />
-        </TabsPanel>
-      )}
+          {subTab === 'biometrics' && (
+            <BiometricsSection
+              currentUser={currentUser}
+              hwSupported={hwSupported}
+              passkeys={passkeys}
+              onReload={loadBiometrics}
+              settings={settings}
+              onUserUpdated={onUserUpdated}
+              onSettingsUpdated={onSettingsUpdated}
+            />
+          )}
 
-      {subTab === 'audit' && isAdmin && (
-        <TabsPanel baseId={tabsId} id="audit">
-          <AuditTrailSection
-            logs={auditLogs}
-            total={auditTotal}
-            page={auditPage}
-            pageSize={auditPageSize}
-            search={auditSearch}
-            chainStatus={auditChainStatus}
-            onSearchChange={(nextQ) => {
-              setAuditSearch(nextQ);
-              void loadAuditLogs(1, auditPageSize, nextQ);
-            }}
-            onPageChange={(next) => void loadAuditLogs(next, auditPageSize, auditSearch)}
-            onPageSizeChange={(nextSize) => {
-              setAuditPageSize(nextSize);
-              void loadAuditLogs(1, nextSize, auditSearch);
-            }}
-            onRefresh={() => void loadAuditLogs()}
-          />
-        </TabsPanel>
-      )}
+          {subTab === 'about' && <AboutLegalSection onOpenLegalDoc={setLegalDoc} />}
+
+          {subTab === 'users' && isAdmin && (
+            <UsersManagementSection
+              currentUser={currentUser}
+              users={users}
+              onReload={loadAdminData}
+            />
+          )}
+
+          {subTab === 'audit' && isAdmin && (
+            <AuditTrailSection
+              logs={auditLogs}
+              total={auditTotal}
+              page={auditPage}
+              pageSize={auditPageSize}
+              search={auditSearch}
+              chainStatus={auditChainStatus}
+              onSearchChange={(nextQ) => {
+                setAuditSearch(nextQ);
+                void loadAuditLogs(1, auditPageSize, nextQ);
+              }}
+              onPageChange={(next) => void loadAuditLogs(next, auditPageSize, auditSearch)}
+              onPageSizeChange={(nextSize) => {
+                setAuditPageSize(nextSize);
+                void loadAuditLogs(1, nextSize, auditSearch);
+              }}
+              onRefresh={() => void loadAuditLogs()}
+            />
+          )}
+        </div>
+      </div>
 
       <LegalModal
         open={Boolean(legalDoc)}

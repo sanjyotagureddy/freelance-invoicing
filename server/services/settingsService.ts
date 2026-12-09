@@ -12,6 +12,7 @@ export function getAppSettings(db: DatabaseSync, paths: DataPathsDTO): AppSettin
     autoBackupFrequency: row.auto_backup_frequency,
     maxBackupsToKeep: row.max_backups_to_keep,
     includeKeyInBackup: row.include_key_in_backup === 1,
+    autoLockMinutes: Math.max(0, Number(row.auto_lock_minutes ?? 0)),
     updatedAt: row.updated_at,
   };
 }
@@ -23,6 +24,8 @@ export function updateAppSettings(
   actorUsername: string
 ): AppSettingsDTO {
   const current = getAppSettings(db, paths);
+  const rawAutoLock = patch.autoLockMinutes ?? current.autoLockMinutes ?? 0;
+  const clampedAutoLock = Math.min(480, Math.max(0, Math.trunc(rawAutoLock)));
   const next: AppSettingsDTO = {
     backupDirectory: patch.backupDirectory?.trim() || current.backupDirectory,
     backupFolderConfigured:
@@ -40,6 +43,7 @@ export function updateAppSettings(
       patch.includeKeyInBackup !== undefined
         ? patch.includeKeyInBackup
         : current.includeKeyInBackup,
+    autoLockMinutes: clampedAutoLock,
     updatedAt: new Date().toISOString(),
   };
 
@@ -47,7 +51,7 @@ export function updateAppSettings(
     `UPDATE app_settings
      SET backup_directory = ?, backup_folder_configured = ?, auto_backup_enabled = ?,
          auto_backup_frequency = ?, max_backups_to_keep = ?, include_key_in_backup = ?,
-         updated_at = ?
+         auto_lock_minutes = ?, updated_at = ?
      WHERE id = 1`
   ).run(
     next.backupDirectory,
@@ -56,6 +60,7 @@ export function updateAppSettings(
     next.autoBackupFrequency,
     next.maxBackupsToKeep,
     next.includeKeyInBackup ? 1 : 0,
+    next.autoLockMinutes ?? 0,
     next.updatedAt
   );
 

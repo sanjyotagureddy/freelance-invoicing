@@ -133,15 +133,16 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         throw badRequest(taxIdCheck.error.message, 'VALIDATION_ERROR', [taxIdCheck.error]);
       }
       const prefix = data.invoice_prefix.trim().toUpperCase();
+      const safePad = Math.min(10, Math.max(1, Math.trunc(Number(data.seq_padding) || 4)));
       // Sample format `<PREFIX>-2026-27-<PADDING>` has 9 fixed chars (`-YYYY-YY-`)
-      if (prefix.length + 9 + data.seq_padding > 16) {
+      if (prefix.length + 9 + safePad > 16) {
         throw badRequest(
-          `Invoice format "${prefix}-2026-27-${'0'.repeat(data.seq_padding)}" exceeds the 16-character GST Rule 46(b) limit.`,
+          `Invoice format "${prefix}-2026-27-${'0'.repeat(safePad)}" exceeds the 16-character GST Rule 46(b) limit.`,
           'VALIDATION_ERROR',
           [
             {
               field: 'invoice_prefix',
-              message: `Prefix + 9 fixed FY chars + ${data.seq_padding} sequence digits must be <= 16 characters.`,
+              message: `Prefix + 9 fixed FY chars + ${safePad} sequence digits must be <= 16 characters.`,
             },
           ]
         );
@@ -245,7 +246,10 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const nextPrefix = data.invoice_prefix
         ? data.invoice_prefix.trim().toUpperCase()
         : oldBiz.invoice_prefix;
-      const nextPad = data.seq_padding ?? oldBiz.seq_padding;
+      const nextPad = Math.min(
+        10,
+        Math.max(1, Math.trunc(Number(data.seq_padding ?? oldBiz.seq_padding) || 4))
+      );
       if (nextPrefix.length + 9 + nextPad > 16) {
         throw badRequest(
           `Invoice format "${nextPrefix}-2026-27-${'0'.repeat(nextPad)}" exceeds the 16-character GST Rule 46(b) limit.`,
@@ -588,6 +592,52 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
 
+      const rawFrom = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+      const rawTo = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+      const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (rawFrom && !isoDateRe.test(rawFrom)) {
+        res.status(400).json({ error: 'Invalid "from" date format (expected YYYY-MM-DD).' });
+        return;
+      }
+      if (rawTo && !isoDateRe.test(rawTo)) {
+        res.status(400).json({ error: 'Invalid "to" date format (expected YYYY-MM-DD).' });
+        return;
+      }
+      if (rawFrom && rawTo && rawFrom > rawTo) {
+        res.status(400).json({ error: '"from" date cannot be after "to" date.' });
+        return;
+      }
+
+      const periodFrom = rawFrom || null;
+      const periodTo = rawTo || null;
+      const todayIso = new Date().toISOString().slice(0, 10);
+
+      const invDateConditions: string[] = [];
+      const invDateParams: string[] = [];
+      if (periodFrom) {
+        invDateConditions.push('i.invoice_date >= ?');
+        invDateParams.push(periodFrom);
+      }
+      if (periodTo) {
+        invDateConditions.push('i.invoice_date <= ?');
+        invDateParams.push(periodTo);
+      }
+      const invDateClause =
+        invDateConditions.length > 0 ? ` AND ${invDateConditions.join(' AND ')}` : '';
+
+      const payDateConditions: string[] = [];
+      const payDateParams: string[] = [];
+      if (periodFrom) {
+        payDateConditions.push('p.payment_date >= ?');
+        payDateParams.push(periodFrom);
+      }
+      if (periodTo) {
+        payDateConditions.push('p.payment_date <= ?');
+        payDateParams.push(periodTo);
+      }
+      const payDateClause =
+        payDateConditions.length > 0 ? ` AND ${payDateConditions.join(' AND ')}` : '';
+
       const clientCount = (
         db.prepare('SELECT COUNT(*) AS cnt FROM clients WHERE business_id = ?').get(businessId) as {
           cnt: number;
@@ -607,53 +657,84 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
           )
           .get(businessId) as { cnt: number }
       ).cnt;
-      const agg = db
-        .prepare(
-          `SELECT COUNT(*) AS cnt,
-                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN gross_invoice_amount_paise ELSE 0 END), 0) AS gross,
-                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN gst_amount_paise ELSE 0 END), 0) AS gst,
-                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN tds_credit_receivable_paise ELSE 0 END), 0) AS tds,
-                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN actual_cash_received_paise ELSE 0 END), 0) AS cash,
-                  COALESCE(SUM(CASE WHEN status NOT IN ('CANCELLED', 'DRAFT') THEN remaining_balance_paise ELSE 0 END), 0) AS rem
-           FROM invoices WHERE business_id = ?`
-        )
-        .get(businessId) as Record<string, number>;
 
-      const tdsPendingCount = (
-        db
-          .prepare(
-            `SELECT COUNT(*) AS cnt FROM tds_transactions t
-             JOIN invoices i ON i.id = t.invoice_id
-             WHERE t.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') AND t.reconciliation_status != 'RECONCILED'`
-          )
-          .get(businessId) as { cnt: number }
-      ).cnt;
+      const periodAgg = db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN i.status NOT IN ('CANCELLED', 'DRAFT') THEN 1 ELSE 0 END), 0) AS issued_cnt,
+             COALESCE(SUM(CASE WHEN i.status NOT IN ('CANCELLED', 'DRAFT') THEN (CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -1 ELSE 1 END) * i.gross_invoice_amount_paise ELSE 0 END), 0) AS gross,
+             COALESCE(SUM(CASE WHEN i.status NOT IN ('CANCELLED', 'DRAFT') THEN (CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -1 ELSE 1 END) * i.gst_amount_paise ELSE 0 END), 0) AS gst,
+             COALESCE(SUM(CASE WHEN i.status NOT IN ('CANCELLED', 'DRAFT') THEN (CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -1 ELSE 1 END) * i.tds_credit_receivable_paise ELSE 0 END), 0) AS tds
+           FROM invoices i
+           WHERE i.business_id = ?${invDateClause}`
+        )
+        .get(businessId, ...invDateParams) as Record<string, number>;
+
+      const liveAgg = db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN i.status = 'DRAFT' THEN 1 ELSE 0 END), 0) AS draft_cnt,
+             COALESCE(SUM(CASE WHEN i.status = 'DRAFT' THEN i.gross_invoice_amount_paise ELSE 0 END), 0) AS draft_gross,
+             COALESCE(SUM(CASE WHEN i.status IN ('ISSUED', 'PARTIALLY_PAID') AND i.document_type != 'CREDIT_NOTE' AND i.remaining_balance_paise > 0 THEN 1 ELSE 0 END), 0) AS open_cnt,
+             COALESCE(SUM(CASE WHEN i.status NOT IN ('CANCELLED', 'DRAFT') AND i.document_type != 'CREDIT_NOTE' THEN i.remaining_balance_paise ELSE 0 END), 0) AS rem,
+             COALESCE(SUM(CASE WHEN i.status IN ('ISSUED', 'PARTIALLY_PAID') AND i.document_type != 'CREDIT_NOTE' AND i.remaining_balance_paise > 0 AND i.due_date IS NOT NULL AND i.due_date != '' AND i.due_date < ? THEN 1 ELSE 0 END), 0) AS overdue_cnt,
+             COALESCE(SUM(CASE WHEN i.status IN ('ISSUED', 'PARTIALLY_PAID') AND i.document_type != 'CREDIT_NOTE' AND i.remaining_balance_paise > 0 AND i.due_date IS NOT NULL AND i.due_date != '' AND i.due_date < ? THEN i.remaining_balance_paise ELSE 0 END), 0) AS overdue_rem
+           FROM invoices i
+           WHERE i.business_id = ?`
+        )
+        .get(todayIso, todayIso, businessId) as Record<string, number>;
+
+      const cashAgg = db
+        .prepare(
+          `SELECT COALESCE(SUM(p.amount_paise), 0) AS cash
+           FROM payments p
+           JOIN invoices i ON i.id = p.invoice_id AND i.business_id = p.business_id
+           WHERE p.business_id = ? AND COALESCE(p.is_reversed, 0) = 0 AND i.status NOT IN ('CANCELLED', 'DRAFT')${payDateClause}`
+        )
+        .get(businessId, ...payDateParams) as { cash: number };
+
+      const tdsPending = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt, COALESCE(SUM(t.deducted_amount_paise), 0) AS amt
+           FROM tds_transactions t
+           JOIN invoices i ON i.id = t.invoice_id AND i.business_id = t.business_id
+           WHERE t.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') AND t.reconciliation_status != 'RECONCILED'${invDateClause}`
+        )
+        .get(businessId, ...invDateParams) as { cnt: number; amt: number };
 
       const recentInvoices = db
         .prepare(
-          `SELECT i.id, i.invoice_number, i.invoice_date, c.name AS client_name,
+          `SELECT i.id, i.invoice_number, i.invoice_date, i.due_date, c.name AS client_name,
                   i.gross_invoice_amount_paise, i.tds_deduction_paise, i.net_payable_paise,
                   i.remaining_balance_paise, i.status
            FROM invoices i
            JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
-           WHERE i.business_id = ?
+           WHERE i.business_id = ?${invDateClause}
            ORDER BY i.invoice_date DESC, i.id DESC
            LIMIT 8`
         )
-        .all(businessId) as DashboardStatsDTO['recentInvoices'];
+        .all(businessId, ...invDateParams) as DashboardStatsDTO['recentInvoices'];
 
       const stats: DashboardStatsDTO = {
         businessId,
+        periodFrom,
+        periodTo,
         clientCount,
         serviceCount,
         bankAccountCount,
-        invoiceCount: agg.cnt,
-        grossInvoicedPaise: agg.gross,
-        gstCollectedPaise: agg.gst,
-        tdsCreditReceivablePaise: agg.tds,
-        tdsPendingReconciliationCount: tdsPendingCount,
-        cashReceivedPaise: agg.cash,
-        remainingBalancePaise: agg.rem,
+        invoiceCount: periodAgg.issued_cnt,
+        openInvoiceCount: liveAgg.open_cnt,
+        overdueCount: liveAgg.overdue_cnt,
+        overdueAmountPaise: liveAgg.overdue_rem,
+        draftCount: liveAgg.draft_cnt,
+        draftAmountPaise: liveAgg.draft_gross,
+        grossInvoicedPaise: periodAgg.gross,
+        gstCollectedPaise: periodAgg.gst,
+        tdsCreditReceivablePaise: periodAgg.tds,
+        tdsPendingReconciliationCount: tdsPending.cnt,
+        tdsPendingAmountPaise: tdsPending.amt,
+        cashReceivedPaise: cashAgg.cash,
+        remainingBalancePaise: liveAgg.rem,
         recentInvoices,
       };
       res.json({ stats });

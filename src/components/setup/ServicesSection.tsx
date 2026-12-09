@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Check, GearSix, PencilSimple, PlusCircle } from '@phosphor-icons/react';
+import {
+  Check,
+  GearSix,
+  MagnifyingGlass,
+  PencilSimple,
+  PlusCircle,
+  Power,
+} from '@phosphor-icons/react';
 import type {
   CatalogItemKind,
   GstRate,
@@ -39,6 +46,9 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
   const [sTaxability, setSTaxability] = useState<GstTaxabilityType>('TAXABLE');
   const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
   const [savingServiceId, setSavingServiceId] = useState<number | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<'ALL' | 'SERVICE' | 'EXPENSE'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'ARCHIVED'>('ALL');
 
   useEffect(() => {
     setEditingService(null);
@@ -136,6 +146,35 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
       setSavingServiceId(null);
     }
   };
+
+  const toggleServiceActive = async (s: ServiceItem) => {
+    onMessage(null);
+    try {
+      await apiRequest(`/businesses/${businessId}/services/${s.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ is_active: s.is_active !== 1 }),
+      });
+      onMessage({
+        type: 'success',
+        text: `${s.name} ${s.is_active === 1 ? 'archived' : 'restored'}.`,
+      });
+      onRefresh();
+    } catch (err: any) {
+      onMessage({ type: 'error', text: err.message });
+    }
+  };
+
+  const filteredServices = services.filter((s) => {
+    if (kindFilter !== 'ALL' && (s.item_kind || 'SERVICE') !== kindFilter) return false;
+    if (statusFilter === 'ACTIVE' && s.is_active !== 1) return false;
+    if (statusFilter === 'ARCHIVED' && s.is_active === 1) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [s.name, s.description || '', s.sac_code || '', s.gst_taxability]
+      .join(' ')
+      .toLowerCase()
+      .includes(q);
+  });
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -265,16 +304,61 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
             rules
           </CardDescription>
         </CardHeader>
-        <CardContent className="pt-0">
+        <CardContent className="pt-0 space-y-4">
+          {services.length > 0 && (
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <MagnifyingGlass
+                  className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <Input
+                  id="service-directory-search"
+                  aria-label="Search services"
+                  className="pl-9"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search by item name, description, or SAC code..."
+                />
+              </div>
+              <Select
+                aria-label="Filter by item kind"
+                className="sm:w-36"
+                value={kindFilter}
+                onChange={(e) => setKindFilter(e.target.value as 'ALL' | 'SERVICE' | 'EXPENSE')}
+              >
+                <option value="ALL">All Types</option>
+                <option value="SERVICE">Services</option>
+                <option value="EXPENSE">Expenses</option>
+              </Select>
+              <Select
+                aria-label="Filter by item status"
+                className="sm:w-36"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'ARCHIVED')}
+              >
+                <option value="ALL">All Status</option>
+                <option value="ACTIVE">Active</option>
+                <option value="ARCHIVED">Archived</option>
+              </Select>
+            </div>
+          )}
+
           {services.length === 0 ? (
             <EmptyState
               icon={<GearSix className="h-6 w-6" weight="duotone" aria-hidden="true" />}
               title="No services configured"
               description="Add recurring services with SAC codes and default pricing on the left."
             />
+          ) : filteredServices.length === 0 ? (
+            <EmptyState
+              icon={<GearSix className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+              title="No matching items"
+              description="Try clearing your search query or filters."
+            />
           ) : (
             <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
-              {services.map((s) => {
+              {filteredServices.map((s) => {
                 const draft = priceDrafts[s.id] ?? paiseToInput(s.default_unit_price_paise);
                 const cleaned = draft.replace(/,/g, '').trim();
                 const isDirty =
@@ -288,6 +372,9 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <strong className="text-sm text-[var(--text-primary)]">{s.name}</strong>
+                        <Badge variant={s.is_active === 1 ? 'success' : 'neutral'}>
+                          {s.is_active === 1 ? 'Active' : 'Archived'}
+                        </Badge>
                         <Badge variant={s.item_kind === 'EXPENSE' ? 'amber' : 'info'}>
                           {s.item_kind === 'EXPENSE' ? 'Expense' : 'Service'}
                         </Badge>
@@ -334,6 +421,14 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
                       >
                         <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Edit</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void toggleServiceActive(s)}
+                      >
+                        <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{s.is_active === 1 ? 'Archive' : 'Restore'}</span>
                       </Button>
                     </div>
                   </div>

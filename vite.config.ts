@@ -9,6 +9,18 @@ const pkg = JSON.parse(
   version: string;
 };
 
+const localPfxPath = path.resolve(import.meta.dirname, 'certs', 'lekhyra-local-https.pfx');
+const localPassPath = path.resolve(import.meta.dirname, 'certs', 'lekhyra-local-https.pass');
+const useLocalHttps = process.env.DISABLE_HTTPS !== '1' && fs.existsSync(localPfxPath);
+const localHttpsConfig = useLocalHttps
+  ? {
+      pfx: fs.readFileSync(localPfxPath),
+      ...(fs.existsSync(localPassPath)
+        ? { passphrase: fs.readFileSync(localPassPath, 'utf8').trim() }
+        : {}),
+    }
+  : undefined;
+
 export default defineConfig({
   plugins: [react()],
   define: {
@@ -47,10 +59,13 @@ export default defineConfig({
   server: {
     host: 'localhost',
     port: 5173,
+    ...(localHttpsConfig ? { https: localHttpsConfig } : {}),
+    allowedHosts: ['lekhyra.com', 'www.lekhyra.com', '.lekhyra.com', 'localhost', '127.0.0.1'],
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:3001',
+        target: `${useLocalHttps ? 'https' : 'http'}://127.0.0.1:3001`,
         changeOrigin: true,
+        ...(useLocalHttps ? { secure: false } : {}),
       },
     },
   },

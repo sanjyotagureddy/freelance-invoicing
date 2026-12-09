@@ -7,6 +7,7 @@ import {
   generateInvoicePdfBuffer,
   generatePreviewInvoicePdfBuffer,
 } from '../services/invoicePdf.js';
+import { generatePaymentReceiptPdfBuffer } from '../services/paymentReceiptPdf.js';
 import {
   cancelInvoice,
   changeInvoiceTemplate,
@@ -408,4 +409,29 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
       sendRouteError(res, err, 404);
     }
   });
+
+  router.get(
+    '/businesses/:businessId/invoices/:invoiceId/payments/:paymentId/receipt.pdf',
+    async (req, res) => {
+      try {
+        const businessId = parseId(req.params.businessId);
+        const invoiceId = parseId(req.params.invoiceId);
+        const paymentId = parseId(req.params.paymentId);
+        const { buffer, receiptNumber } = await generatePaymentReceiptPdfBuffer(
+          ctx.db,
+          businessId,
+          invoiceId,
+          paymentId
+        );
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader(
+          'Content-Disposition',
+          `inline; filename="${receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`
+        );
+        res.send(buffer);
+      } catch (err: unknown) {
+        sendRouteError(res, err, 404);
+      }
+    }
+  );
 }

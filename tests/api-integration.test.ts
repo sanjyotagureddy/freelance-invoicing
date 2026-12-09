@@ -2496,3 +2496,755 @@ test('First-run setup, password policy, forced password change, opt-in demo load
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('Client multi-contacts, internal notes, and tags persist and sync primary contact (F23)', async () => {
+  const srv = await startTestServer();
+  try {
+    const adminToken = await setupAdmin(srv.baseUrl);
+    const bizRes = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'POST',
+      {
+        name: 'F23 Studio',
+        legal_name: 'F23 Studio LLP',
+        state_code: '27',
+        address: 'Pune, Maharashtra',
+      },
+      adminToken
+    );
+    assert.equal(bizRes.status, 201);
+    const bizId = bizRes.data.business.id;
+
+    const createRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'POST',
+      {
+        name: 'Zenith Labs',
+        billing_address: 'Bandra, Mumbai',
+        state_code: '27',
+        gst_treatment: 'REGISTERED',
+        gstin: '27AAACZ1234A1Z5',
+        notes: 'Net-30 billing cycle; CC finance head',
+        tags: ['Retainer', 'Enterprise', 'retainer'],
+        contacts: [
+          {
+            name: 'Priya Sharma',
+            role_title: 'Accounts Payable',
+            email: 'ap@zenithlabs.in',
+            phone: '+91 98200 11111',
+            is_primary: true,
+          },
+          {
+            name: 'Rohan Mehta',
+            role_title: 'CTO',
+            email: 'rohan@zenithlabs.in',
+            phone: null,
+            is_primary: false,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(createRes.status, 201);
+    const created = createRes.data.client;
+    assert.equal(created.notes, 'Net-30 billing cycle; CC finance head');
+    assert.deepEqual(created.tags, ['Retainer', 'Enterprise']);
+    assert.equal(created.contacts.length, 2);
+    assert.equal(created.email, 'ap@zenithlabs.in');
+    assert.equal(created.phone, '+91 98200 11111');
+
+    const listRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.data.clients[0].contacts.length, 2);
+    assert.deepEqual(listRes.data.clients[0].tags, ['Retainer', 'Enterprise']);
+
+    const updateRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients/${created.id}`,
+      'PUT',
+      {
+        name: 'Zenith Labs',
+        billing_address: 'Bandra, Mumbai',
+        state_code: '27',
+        gst_treatment: 'REGISTERED',
+        gstin: '27AAACZ1234A1Z5',
+        email: 'billing@zenithlabs.in',
+        notes: 'Updated contract note',
+        tags: ['VIP'],
+        contacts: [
+          {
+            name: 'Rohan Mehta',
+            role_title: 'Sponsor',
+            email: 'rohan@zenithlabs.in',
+            is_primary: true,
+          },
+        ],
+        is_active: true,
+      },
+      adminToken
+    );
+    assert.equal(updateRes.status, 200);
+    assert.equal(updateRes.data.client.notes, 'Updated contract note');
+    assert.deepEqual(updateRes.data.client.tags, ['VIP']);
+    assert.equal(updateRes.data.client.contacts.length, 1);
+    assert.equal(updateRes.data.client.contacts[0].name, 'Rohan Mehta');
+    assert.equal(updateRes.data.client.contacts[0].is_primary, true);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Quick PIN setup/removal, rate-limited unlock, and autoLockMinutes settings (F24)', async () => {
+  const srv = await startTestServer();
+  try {
+    const adminToken = await setupAdmin(srv.baseUrl, 'admin', 'AdminPassword123!');
+
+    const initialSess = await jsonReq(srv.baseUrl, '/auth/session', 'GET', undefined, adminToken);
+    assert.equal(initialSess.status, 200);
+    assert.equal(initialSess.data.user.hasPin, false);
+
+    // Reject weak/non-numeric PIN and wrong password
+    const badPin = await jsonReq(
+      srv.baseUrl,
+      '/auth/pin',
+      'POST',
+      { currentPassword: 'AdminPassword123!', pin: '12' },
+      adminToken
+    );
+    assert.equal(badPin.status, 400);
+
+    const wrongPwd = await jsonReq(
+      srv.baseUrl,
+      '/auth/pin',
+      'POST',
+      { currentPassword: 'WrongPassword99!', pin: '4829' },
+      adminToken
+    );
+    assert.equal(wrongPwd.status, 400);
+
+    // Set Quick PIN & autoLockMinutes
+    const setPinRes = await jsonReq(
+      srv.baseUrl,
+      '/auth/pin',
+      'POST',
+      { currentPassword: 'AdminPassword123!', pin: '4829' },
+      adminToken
+    );
+    assert.equal(setPinRes.status, 200);
+    assert.equal(setPinRes.data.user.hasPin, true);
+
+    const settingsRes = await jsonReq(
+      srv.baseUrl,
+      '/settings',
+      'PUT',
+      { autoLockMinutes: 15 },
+      adminToken
+    );
+    assert.equal(settingsRes.status, 200);
+    assert.equal(settingsRes.data.settings.autoLockMinutes, 15);
+
+    const getSettingsRes = await jsonReq(srv.baseUrl, '/settings', 'GET', undefined, adminToken);
+    assert.equal(getSettingsRes.status, 200);
+    assert.equal(getSettingsRes.data.settings.autoLockMinutes, 15);
+
+    // Unlock using PIN and password
+    const pinUnlock = await jsonReq(
+      srv.baseUrl,
+      '/auth/unlock',
+      'POST',
+      { pin: '4829' },
+      adminToken
+    );
+    assert.equal(pinUnlock.status, 200);
+    assert.equal(pinUnlock.data.user.hasPin, true);
+
+    const pwdUnlock = await jsonReq(
+      srv.baseUrl,
+      '/auth/unlock',
+      'POST',
+      { password: 'AdminPassword123!' },
+      adminToken
+    );
+    assert.equal(pwdUnlock.status, 200);
+
+    // Remove Quick PIN
+    const clearPinRes = await jsonReq(
+      srv.baseUrl,
+      '/auth/pin',
+      'DELETE',
+      { currentPassword: 'AdminPassword123!' },
+      adminToken
+    );
+    assert.equal(clearPinRes.status, 200);
+    assert.equal(clearPinRes.data.user.hasPin, false);
+
+    // Re-set PIN and verify repeated bad PIN triggers rate limit (429)
+    const resetPinRes = await jsonReq(
+      srv.baseUrl,
+      '/auth/pin',
+      'POST',
+      { currentPassword: 'AdminPassword123!', pin: '7391' },
+      adminToken
+    );
+    assert.equal(resetPinRes.status, 200);
+
+    let saw429 = false;
+    for (let i = 0; i < 8; i++) {
+      const failRes = await jsonReq(
+        srv.baseUrl,
+        '/auth/unlock',
+        'POST',
+        { pin: '0000' },
+        adminToken
+      );
+      if (failRes.status === 429) {
+        saw429 = true;
+        break;
+      }
+      assert.equal(failRes.status, 401);
+    }
+    assert.equal(saw429, true, 'Repeated wrong PIN unlock attempts should return 429');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Quotes/Proformas convert to invoices, stay out of GST ledgers, and generate PDFs (F3)', async () => {
+  const srv = await startTestServer();
+  try {
+    const adminToken = await setupAdmin(srv.baseUrl);
+    const bizRes = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'POST',
+      {
+        name: 'Quote Atelier',
+        legal_name: 'Quote Atelier LLP',
+        state_code: '27',
+        address: 'Pune, Maharashtra',
+      },
+      adminToken
+    );
+    const bizId = bizRes.data.business.id;
+    const clientRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'POST',
+      {
+        name: 'Apollo Ventures',
+        billing_address: 'Mumbai',
+        state_code: '27',
+        gst_treatment: 'REGISTERED',
+        gstin: '27AAACA9999A1Z5',
+      },
+      adminToken
+    );
+    const clientId = clientRes.data.client.id;
+
+    // Create a Proforma Invoice
+    const createQuoteRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/quotes`,
+      'POST',
+      {
+        clientId,
+        quoteType: 'PROFORMA',
+        invoiceDate: '2026-07-01',
+        validUntil: '2026-07-31',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Discovery Workshop',
+            sacCode: '998314',
+            quantityMilli: 1000,
+            unitPricePaise: 5000000,
+          },
+        ],
+        notes: 'Valid for 30 days',
+      },
+      adminToken
+    );
+    assert.equal(createQuoteRes.status, 201);
+    const quote = createQuoteRes.data.quote;
+    assert.ok(quote.quote_number.startsWith('PI-'));
+    assert.equal(quote.status, 'DRAFT');
+    assert.ok(quote.gross_amount_paise > 5000000);
+
+    // Ensure non-tax proforma does not create invoices in ledger
+    const invBefore = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(invBefore.data.invoices.length, 0);
+
+    // Fetch Proforma PDF
+    const quotePdfRes = await fetch(`${srv.baseUrl}/businesses/${bizId}/quotes/${quote.id}/pdf`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(quotePdfRes.status, 200);
+    const quotePdfBuf = Buffer.from(await quotePdfRes.arrayBuffer());
+    assert.equal(quotePdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
+
+    // Update quote status SENT -> ACCEPTED and convert to ISSUED invoice
+    const sentRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/quotes/${quote.id}/status`,
+      'PUT',
+      { status: 'ACCEPTED' },
+      adminToken
+    );
+    assert.equal(sentRes.status, 200);
+    assert.equal(sentRes.data.quote.status, 'ACCEPTED');
+
+    const convertRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/quotes/${quote.id}/convert`,
+      'POST',
+      { status: 'ISSUED', invoiceDate: '2026-07-08' },
+      adminToken
+    );
+    assert.equal(convertRes.status, 201);
+    assert.equal(convertRes.data.quote.status, 'CONVERTED');
+    assert.equal(convertRes.data.quote.converted_invoice_id, convertRes.data.invoice.id);
+    assert.equal(convertRes.data.invoice.status, 'ISSUED');
+
+    // Second convert must be rejected (409)
+    const doubleConvertRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/quotes/${quote.id}/convert`,
+      'POST',
+      { status: 'DRAFT' },
+      adminToken
+    );
+    assert.equal(doubleConvertRes.status, 409);
+
+    // Deleting converted quote is blocked
+    const delConvertedRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/quotes/${quote.id}`,
+      'DELETE',
+      undefined,
+      adminToken
+    );
+    assert.equal(delConvertedRes.status, 400);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Recurring schedules generate non-duplicate draft invoices when due and payment receipts render PDFs (F2, F11)', async () => {
+  const srv = await startTestServer();
+  try {
+    const adminToken = await setupAdmin(srv.baseUrl);
+    const bizRes = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'POST',
+      {
+        name: 'Retainer Desk',
+        legal_name: 'Retainer Desk Pvt Ltd',
+        state_code: '27',
+        address: 'Mumbai',
+      },
+      adminToken
+    );
+    const bizId = bizRes.data.business.id;
+    const clientRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'POST',
+      {
+        name: 'Nimbus Soft',
+        billing_address: 'Pune',
+        state_code: '27',
+        gst_treatment: 'UNREGISTERED',
+      },
+      adminToken
+    );
+    const clientId = clientRes.data.client.id;
+
+    // F2: Create monthly recurring schedule starting 2026-04-01
+    const schedRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/recurring-invoices`,
+      'POST',
+      {
+        clientId,
+        title: 'Monthly Retainer - Nimbus',
+        frequency: 'MONTHLY',
+        startDate: '2026-04-01',
+        dueDays: 10,
+        autoIssue: false,
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Monthly Advisory Retainer',
+            sacCode: '998311',
+            quantityMilli: 1000,
+            unitPricePaise: 2500000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(schedRes.status, 201);
+    const schedId = schedRes.data.recurring.id;
+
+    // Simulate opening the app on 2026-05-12 -> creates 2 drafts (2026-04-01 & 2026-05-01)
+    const run1 = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/recurring-invoices/run-due`,
+      'POST',
+      { referenceDate: '2026-05-12' },
+      adminToken
+    );
+    assert.equal(run1.status, 200);
+    assert.equal(run1.data.count, 2);
+
+    // Re-running on same reference date creates 0 duplicates
+    const run2 = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/recurring-invoices/run-due`,
+      'POST',
+      { referenceDate: '2026-05-12' },
+      adminToken
+    );
+    assert.equal(run2.status, 200);
+    assert.equal(run2.data.count, 0);
+
+    // Verify schedules list shows advanced next_run_date = 2026-06-01
+    const listSched = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/recurring-invoices`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(listSched.data.recurringInvoices[0].next_run_date, '2026-06-01');
+
+    // Pause schedule and verify future run creates nothing
+    await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/recurring-invoices/${schedId}`,
+      'PUT',
+      { isActive: false },
+      adminToken
+    );
+    const runPaused = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/recurring-invoices/run-due`,
+      'POST',
+      { referenceDate: '2026-06-15' },
+      adminToken
+    );
+    assert.equal(runPaused.data.count, 0);
+
+    // F11: Create issued invoice, record payment, download receipt PDF
+    const invCreate = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-05-15',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Sprint Delivery',
+            quantityMilli: 1000,
+            unitPricePaise: 3000000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(invCreate.status, 201);
+    const invId = invCreate.data.invoice.id;
+
+    const payRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${invId}/payments`,
+      'POST',
+      {
+        paymentDate: '2026-05-20',
+        amountPaise: 1500000,
+        paymentMode: 'NEFT',
+        referenceNumber: 'UTR99887766',
+      },
+      adminToken
+    );
+    assert.equal(payRes.status, 201);
+    const paymentId = payRes.data.payment.id;
+
+    const receiptPdfRes = await fetch(
+      `${srv.baseUrl}/businesses/${bizId}/invoices/${invId}/payments/${paymentId}/receipt.pdf`,
+      { headers: { Authorization: `Bearer ${adminToken}` } }
+    );
+    assert.equal(receiptPdfRes.status, 200);
+    assert.equal(receiptPdfRes.headers.get('content-type'), 'application/pdf');
+    const receiptPdfBuf = Buffer.from(await receiptPdfRes.arrayBuffer());
+    assert.equal(receiptPdfBuf.subarray(0, 5).toString('utf8'), '%PDF-');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Dashboard summary aggregates period totals, credit notes, drafts, overdue, TDS, and rejects invalid dates', async () => {
+  const srv = await startTestServer();
+  try {
+    const adminToken = await setupAdmin(srv.baseUrl);
+    const bizRes = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'POST',
+      {
+        name: 'Dashboard Studio',
+        legal_name: 'Dashboard Studio LLP',
+        state_code: '27',
+        address: 'Pune, Maharashtra',
+      },
+      adminToken
+    );
+    assert.equal(bizRes.status, 201);
+    const bizId = bizRes.data.business.id;
+
+    // Fresh business should flag setup gaps and reject malformed ranges
+    const initialDash = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/dashboard`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(initialDash.status, 200);
+    assert.equal(initialDash.data.stats.bankAccountCount, 0);
+    assert.equal(initialDash.data.stats.clientCount, 0);
+
+    const badDateDash = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/dashboard?from=bad-date`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(badDateDash.status, 400);
+
+    const reversedRangeDash = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/dashboard?from=2026-07-01&to=2026-06-01`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(reversedRangeDash.status, 400);
+
+    // Add client and bank account to resolve setup flags
+    const clientRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'POST',
+      {
+        name: 'Kaveri Systems',
+        billing_address: 'Pune',
+        state_code: '27',
+        gst_treatment: 'REGISTERED',
+        gstin: '27AAACK9999K1Z2',
+        tds_applicable: 1,
+        tds_rate_bps: 1000,
+        tds_section: '194J',
+      },
+      adminToken
+    );
+    assert.equal(clientRes.status, 201);
+    const clientId = clientRes.data.client.id;
+
+    const bankRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/bank-accounts`,
+      'POST',
+      {
+        account_holder: 'Dashboard Studio LLP',
+        bank_name: 'HDFC Bank',
+        account_number: '50200099887766',
+        ifsc: 'HDFC0000123',
+        upi_id: 'studio@hdfcbank',
+        is_default: true,
+      },
+      adminToken
+    );
+    assert.equal(bankRes.status, 201);
+
+    // 1. Overdue invoice in April (outside June filter, still inside live open/overdue receivables)
+    const overdueInvRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-04-10',
+        dueDate: '2026-04-20',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'April Audit',
+            quantityMilli: 1000,
+            unitPricePaise: 1000000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(overdueInvRes.status, 201);
+    const invApr = overdueInvRes.data.invoice;
+
+    // 2. June issued invoice + partial payment
+    const juneInvRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-06-10',
+        dueDate: '2099-12-31',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'June Retainer',
+            quantityMilli: 1000,
+            unitPricePaise: 2000000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(juneInvRes.status, 201);
+    const invJune = juneInvRes.data.invoice;
+
+    const payRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${invJune.id}/payments`,
+      'POST',
+      {
+        paymentDate: '2026-06-15',
+        amountPaise: 1000000,
+        paymentMode: 'NEFT',
+        referenceNumber: 'UTR-JUNE-01',
+      },
+      adminToken
+    );
+    assert.equal(payRes.status, 201);
+
+    // 3. June Credit Note against June invoice (subtracts from period billed gross)
+    const cnRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        documentType: 'CREDIT_NOTE',
+        originalInvoiceId: invJune.id,
+        invoiceDate: '2026-06-20',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Scope Credit Adjustment',
+            quantityMilli: 1000,
+            unitPricePaise: 500000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(cnRes.status, 201);
+    const cnJune = cnRes.data.invoice;
+
+    // 4. Draft invoice (must appear in draftCount/draftAmountPaise, excluded from billed gross)
+    const draftRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-06-25',
+        status: 'DRAFT',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Upcoming July Draft',
+            quantityMilli: 1000,
+            unitPricePaise: 800000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(draftRes.status, 201);
+    const invDraft = draftRes.data.invoice;
+
+    const juneDash = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/dashboard?from=2026-06-01&to=2026-06-30`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(juneDash.status, 200);
+    const stats = juneDash.data.stats;
+    assert.equal(stats.periodFrom, '2026-06-01');
+    assert.equal(stats.periodTo, '2026-06-30');
+    assert.equal(stats.bankAccountCount, 1);
+    assert.equal(stats.clientCount, 1);
+    assert.equal(stats.invoiceCount, 2); // June invoice + June credit note only
+    assert.equal(
+      stats.grossInvoicedPaise,
+      invJune.gross_invoice_amount_paise - cnJune.gross_invoice_amount_paise
+    );
+    assert.equal(stats.cashReceivedPaise, 1000000);
+    assert.equal(stats.draftCount, 1);
+    assert.equal(stats.draftAmountPaise, invDraft.gross_invoice_amount_paise);
+    assert.equal(stats.overdueCount, 1);
+    assert.equal(stats.overdueAmountPaise, invApr.remaining_balance_paise);
+    assert.ok(stats.openInvoiceCount >= 2);
+    assert.ok(stats.remainingBalancePaise >= invApr.remaining_balance_paise);
+    assert.ok(stats.tdsPendingReconciliationCount >= 2);
+    assert.equal(
+      stats.recentInvoices.some((r: any) => r.id === invApr.id),
+      false
+    );
+    assert.equal(
+      stats.recentInvoices.some((r: any) => r.id === invJune.id),
+      true
+    );
+  } finally {
+    await srv.close();
+  }
+});

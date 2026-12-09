@@ -171,6 +171,80 @@ test('S1: security headers, Host header validation, and strict CORS policy', asy
     });
     assert.equal(sameOriginRes.status, 200);
     assert.equal(sameOriginRes.headers['access-control-allow-origin'], undefined);
+
+    const sameHttpsLoopbackOriginRes = await rawHttpRequest({
+      port: srv.port,
+      path: '/api/health',
+      headers: {
+        Host: `localhost:${srv.port}`,
+        Origin: `https://localhost:${srv.port}`,
+      },
+    });
+    assert.equal(sameHttpsLoopbackOriginRes.status, 200);
+    assert.equal(sameHttpsLoopbackOriginRes.headers['access-control-allow-origin'], undefined);
+
+    // 6. lekhyra.com and www.lekhyra.com hosts & HTTP/HTTPS origins allowed in web mode; lookalikes rejected
+    for (const validHost of [
+      'lekhyra.com',
+      'www.lekhyra.com',
+      'lekhyra.com:443',
+      `lekhyra.com:${srv.port}`,
+    ]) {
+      const hostRes = await rawHttpRequest({
+        port: srv.port,
+        path: '/api/health',
+        headers: { Host: validHost },
+      });
+      assert.equal(hostRes.status, 200, `Expected Host "${validHost}" to be accepted in web mode`);
+    }
+
+    // Same-origin script/module & API requests from http://lekhyra.com:<port>
+    const sameHttpHostOriginRes = await rawHttpRequest({
+      port: srv.port,
+      path: '/api/health',
+      headers: {
+        Host: `lekhyra.com:${srv.port}`,
+        Origin: `http://lekhyra.com:${srv.port}`,
+      },
+    });
+    assert.equal(sameHttpHostOriginRes.status, 200);
+
+    for (const validOrigin of ['https://lekhyra.com', 'https://www.lekhyra.com']) {
+      const originRes = await rawHttpRequest({
+        port: srv.port,
+        path: '/api/health',
+        headers: {
+          Host: 'lekhyra.com',
+          Origin: validOrigin,
+        },
+      });
+      assert.equal(originRes.status, 200);
+    }
+
+    // Also verify cross-host from https://www.lekhyra.com to lekhyra.com includes ACAO header
+    const wwwCrossRes = await rawHttpRequest({
+      port: srv.port,
+      path: '/api/health',
+      headers: {
+        Host: 'lekhyra.com',
+        Origin: 'https://www.lekhyra.com',
+      },
+    });
+    assert.equal(wwwCrossRes.status, 200);
+    assert.equal(wwwCrossRes.headers['access-control-allow-origin'], 'https://www.lekhyra.com');
+
+    for (const spoofedHost of [
+      'evil-lekhyra.com',
+      'lekhyra.com.attacker.example',
+      'notlekhyra.com',
+    ]) {
+      const spoofRes = await rawHttpRequest({
+        port: srv.port,
+        path: '/api/health',
+        headers: { Host: spoofedHost },
+      });
+      assert.equal(spoofRes.status, 403, `Expected spoofed Host "${spoofedHost}" to be rejected`);
+    }
   } finally {
     await srv.close();
   }
@@ -195,6 +269,16 @@ test('S1: Electron mode enforces per-launch API secret, disables external CORS, 
       },
     });
     assert.equal(crossOrigin.status, 403);
+
+    // Electron mode must also reject external web hosts like lekhyra.com
+    const electronExternalHost = await rawHttpRequest({
+      port: srv.port,
+      path: '/api/health',
+      headers: {
+        Host: 'lekhyra.com',
+      },
+    });
+    assert.equal(electronExternalHost.status, 403);
 
     // Missing or wrong API secret rejected on all /api routes
     for (const path of ['/api/health', '/api/auth/setup-status', '/api/auth/setup']) {

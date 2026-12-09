@@ -427,12 +427,20 @@ export function seedDemoDataIfEmpty(db: DatabaseSync): void {
       cert1Id
     );
 
+    const pay1Id = Number(
+      db
+        .prepare(
+          `INSERT INTO payments (
+            business_id, invoice_id, client_id, bank_account_id, payment_date, amount_paise,
+            payment_mode, reference_number, notes
+          ) VALUES (?, ?, ?, ?, '2026-05-25', ?, 'NEFT', 'UTR-EXAMPLE-0001', 'Settled net of 10% 194J TDS')`
+        )
+        .run(biz1Id, inv1Id, clientMhId, biz1Bank2, calc1.netPayablePaise).lastInsertRowid
+    );
     db.prepare(
-      `INSERT INTO payments (
-        business_id, invoice_id, client_id, bank_account_id, payment_date, amount_paise,
-        payment_mode, reference_number, notes
-      ) VALUES (?, ?, ?, ?, '2026-05-25', ?, 'NEFT', 'UTR-EXAMPLE-0001', 'Settled net of 10% 194J TDS')`
-    ).run(biz1Id, inv1Id, clientMhId, biz1Bank2, calc1.netPayablePaise);
+      `INSERT INTO payment_allocations (business_id, payment_id, invoice_id, allocated_paise)
+       VALUES (?, ?, ?, ?)`
+    ).run(biz1Id, pay1Id, inv1Id, calc1.netPayablePaise);
 
     // Sample Invoice 2 (Inter-State KA, Pending Form 16A, Partially Paid)
     const calc2 = calculateInvoiceFinancials(db, {

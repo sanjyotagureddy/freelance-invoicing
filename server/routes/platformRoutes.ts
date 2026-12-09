@@ -1,10 +1,12 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import {
   authenticateUser,
   changeOwnPassword,
+  clearUserPin,
   createFirstAdmin,
   createUser,
   deleteUserAccount,
@@ -15,10 +17,14 @@ import {
   needsFirstRunSetup,
   PASSWORD_MIN_LENGTH,
   PASSWORD_MAX_LENGTH,
+  PIN_REGEX,
   pruneExpiredSessions,
   revokeUserSessions,
+  setUserPin,
   setUserTenantAccess,
+  updateOwnProfile,
   updateUser,
+  verifySessionUnlock,
 } from '../services/authService.js';
 import { seedDemoDataIfEmpty } from '../db/seedDemo.js';
 import {
@@ -102,6 +108,14 @@ export function createPlatformRouter(
       .min(1)
       .max(PASSWORD_MAX_LENGTH, 'Password must be at most 200 characters.'),
   });
+
+  const platformLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  router.use(platformLimiter);
 
   router.post('/auth/login', (req, res) => {
     const { username, password } = loginSchema.parse(req.body);
@@ -280,6 +294,50 @@ export function createPlatformRouter(
       req.authToken
     );
     res.json({ user });
+  });
+
+  const updateProfileSchema = z.object({
+    fullName: z.string().trim().min(1).max(120).optional(),
+    avatarData: z.string().max(400_000).nullable().optional(),
+  });
+
+  router.put('/auth/profile', requireAuth, (req, res) => {
+    const data = updateProfileSchema.parse(req.body ?? {});
+    const user = updateOwnProfile(ctx.db, req.authUser!.id, data);
+    res.json({ user });
+  });
+
+  const setPinSchema = z.object({
+    currentPassword: z.string().min(1).max(PASSWORD_MAX_LENGTH),
+    pin: z.string().regex(PIN_REGEX, 'Quick PIN must be 4 to 8 digits.'),
+  });
+
+  router.post('/auth/pin', requireAuth, (req, res) => {
+    const data = setPinSchema.parse(req.body ?? {});
+    const user = setUserPin(ctx.db, req.authUser!.id, data.currentPassword, data.pin);
+    res.json({ user });
+  });
+
+  const clearPinSchema = z.object({
+    currentPassword: z.string().min(1).max(PASSWORD_MAX_LENGTH),
+  });
+
+  router.delete('/auth/pin', requireAuth, (req, res) => {
+    const data = clearPinSchema.parse(req.body ?? {});
+    const user = clearUserPin(ctx.db, req.authUser!.id, data.currentPassword);
+    res.json({ user });
+  });
+
+  const unlockSchema = z.object({
+    pin: z.string().regex(PIN_REGEX, 'PIN must be 4 to 8 digits.').optional(),
+    password: z.string().min(1).max(PASSWORD_MAX_LENGTH).optional(),
+  });
+
+  router.post('/auth/unlock', requireAuth, (req, res) => {
+    const data = unlockSchema.parse(req.body ?? {});
+    const clientIp = normalizeClientIp(req.socket.remoteAddress);
+    const user = verifySessionUnlock(ctx.db, req.authUser!.id, data, clientIp);
+    res.json({ ok: true, user });
   });
 
   const enforcePasskeyLimit = (req: express.Request, endpointTag: string) => {
@@ -482,6 +540,7 @@ export function createPlatformRouter(
     autoBackupFrequency: z.enum(['daily', 'weekly', 'on_close']).optional(),
     maxBackupsToKeep: z.number().int().min(1).max(100).optional(),
     includeKeyInBackup: z.boolean().optional(),
+    autoLockMinutes: z.number().int().min(0).max(480).optional(),
   });
 
   router.put('/settings', requireAdmin, (req, res) => {

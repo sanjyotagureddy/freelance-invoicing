@@ -3,8 +3,18 @@ import type { DatabaseSync } from 'node:sqlite';
 import { STATUTORY_DISCLAIMER } from '../../shared/types.js';
 import { bpsToPercentString, formatInrPaise, paiseToDecimalString } from '../engine/money.js';
 import { notFound } from '../utils/errors.js';
+import {
+  drawBrandTopChrome,
+  drawKpiCard,
+  drawPageFooters,
+  getBrandPdfPalette,
+} from './invoicePdfStyles.js';
 
 export type ReportType =
+  | 'revenue-summary'
+  | 'invoice-register'
+  | 'collections'
+  | 'receivables-aging'
   | 'gst-collected'
   | 'gst-rate-wise'
   | 'gstr1-summary'
@@ -27,6 +37,7 @@ export interface ReportTableResult {
   title: string;
   businessName: string;
   generatedAt: string;
+  calculationBasis?: string;
   filters: Record<string, string | number | undefined>;
   columns: { key: string; label: string; align?: 'left' | 'right' }[];
   rows: Record<string, string | number>[];
@@ -621,12 +632,12 @@ export function generateReportData(
     };
   }
 
-  // fy-tax-summary
-  const params: (string | number)[] = [filter.businessId];
-  const extra = buildDateAndFyClause('i', 'invoice_date', 'financial_year', filter, params);
-  const fyRows = db
-    .prepare(
-      `SELECT i.financial_year,
+  if (reportType === 'fy-tax-summary') {
+    const params: (string | number)[] = [filter.businessId];
+    const extra = buildDateAndFyClause('i', 'invoice_date', 'financial_year', filter, params);
+    const fyRows = db
+      .prepare(
+        `SELECT i.financial_year,
               COUNT(i.id) AS invoice_count,
               SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.service_value_paise ELSE i.service_value_paise END) AS service_value_paise,
               SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -i.discount_paise ELSE i.discount_paise END) AS discount_paise,
@@ -646,65 +657,326 @@ export function generateReportData(
        WHERE i.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') ${extra}
        GROUP BY i.financial_year
        ORDER BY i.financial_year DESC`
-    )
-    .all(...params) as Record<string, any>[];
+      )
+      .all(...params) as Record<string, any>[];
 
-  const formattedFyRows = fyRows.map((r) => ({
-    financial_year: r.financial_year,
-    invoice_count: r.invoice_count,
-    taxable_value: paiseToDecimalString(r.taxable_value_paise || 0),
-    cgst: paiseToDecimalString(r.cgst_paise || 0),
-    sgst: paiseToDecimalString(r.sgst_paise || 0),
-    igst: paiseToDecimalString(r.igst_paise || 0),
-    total_gst: paiseToDecimalString(r.gst_amount_paise || 0),
-    gross_invoiced: paiseToDecimalString(r.gross_paise || 0),
-    tds_credit_receivable: paiseToDecimalString(r.tds_paise || 0),
-    net_payable: paiseToDecimalString(r.net_payable_paise || 0),
-    cash_received: paiseToDecimalString(r.cash_received_paise || 0),
-    remaining_balance: paiseToDecimalString(r.remaining_paise || 0),
-  }));
+    const formattedFyRows = fyRows.map((r) => ({
+      financial_year: r.financial_year,
+      invoice_count: r.invoice_count,
+      taxable_value: paiseToDecimalString(r.taxable_value_paise || 0),
+      cgst: paiseToDecimalString(r.cgst_paise || 0),
+      sgst: paiseToDecimalString(r.sgst_paise || 0),
+      igst: paiseToDecimalString(r.igst_paise || 0),
+      total_gst: paiseToDecimalString(r.gst_amount_paise || 0),
+      gross_invoiced: paiseToDecimalString(r.gross_paise || 0),
+      tds_credit_receivable: paiseToDecimalString(r.tds_paise || 0),
+      net_payable: paiseToDecimalString(r.net_payable_paise || 0),
+      cash_received: paiseToDecimalString(r.cash_received_paise || 0),
+      remaining_balance: paiseToDecimalString(r.remaining_paise || 0),
+    }));
 
-  const totalsSum = fyRows.reduce(
-    (acc, r) => ({
-      taxable: acc.taxable + (r.taxable_value_paise || 0),
-      gst: acc.gst + (r.gst_amount_paise || 0),
-      gross: acc.gross + (r.gross_paise || 0),
-      tds: acc.tds + (r.tds_paise || 0),
-      net: acc.net + (r.net_payable_paise || 0),
-      cash: acc.cash + (r.cash_received_paise || 0),
-      rem: acc.rem + (r.remaining_paise || 0),
-    }),
-    { taxable: 0, gst: 0, gross: 0, tds: 0, net: 0, cash: 0, rem: 0 }
-  );
+    const totalsSum = fyRows.reduce(
+      (acc, r) => ({
+        taxable: acc.taxable + (r.taxable_value_paise || 0),
+        gst: acc.gst + (r.gst_amount_paise || 0),
+        gross: acc.gross + (r.gross_paise || 0),
+        tds: acc.tds + (r.tds_paise || 0),
+        net: acc.net + (r.net_payable_paise || 0),
+        cash: acc.cash + (r.cash_received_paise || 0),
+        rem: acc.rem + (r.remaining_paise || 0),
+      }),
+      { taxable: 0, gst: 0, gross: 0, tds: 0, net: 0, cash: 0, rem: 0 }
+    );
 
-  return {
-    ...baseMeta,
-    title: 'Financial-Year Tax Summary',
-    columns: [
-      { key: 'financial_year', label: 'Financial Year' },
-      { key: 'invoice_count', label: 'Invoices', align: 'right' },
-      { key: 'taxable_value', label: 'Taxable (INR)', align: 'right' },
-      { key: 'cgst', label: 'CGST (INR)', align: 'right' },
-      { key: 'sgst', label: 'SGST (INR)', align: 'right' },
-      { key: 'igst', label: 'IGST (INR)', align: 'right' },
-      { key: 'total_gst', label: 'Total GST (INR)', align: 'right' },
-      { key: 'gross_invoiced', label: 'Gross (INR)', align: 'right' },
-      { key: 'tds_credit_receivable', label: 'TDS Credit (INR)', align: 'right' },
-      { key: 'net_payable', label: 'Net Payable (INR)', align: 'right' },
-      { key: 'cash_received', label: 'Cash Received (INR)', align: 'right' },
-      { key: 'remaining_balance', label: 'Balance (INR)', align: 'right' },
-    ],
-    rows: formattedFyRows,
-    totals: {
-      taxable_value: paiseToDecimalString(totalsSum.taxable),
-      total_gst: paiseToDecimalString(totalsSum.gst),
-      gross_invoiced: paiseToDecimalString(totalsSum.gross),
-      tds_credit_receivable: paiseToDecimalString(totalsSum.tds),
-      net_payable: paiseToDecimalString(totalsSum.net),
-      cash_received: paiseToDecimalString(totalsSum.cash),
-      remaining_balance: paiseToDecimalString(totalsSum.rem),
-    },
-  };
+    return {
+      ...baseMeta,
+      title: 'Financial-Year Tax Summary',
+      columns: [
+        { key: 'financial_year', label: 'Financial Year' },
+        { key: 'invoice_count', label: 'Invoices', align: 'right' },
+        { key: 'taxable_value', label: 'Taxable (INR)', align: 'right' },
+        { key: 'cgst', label: 'CGST (INR)', align: 'right' },
+        { key: 'sgst', label: 'SGST (INR)', align: 'right' },
+        { key: 'igst', label: 'IGST (INR)', align: 'right' },
+        { key: 'total_gst', label: 'Total GST (INR)', align: 'right' },
+        { key: 'gross_invoiced', label: 'Gross (INR)', align: 'right' },
+        { key: 'tds_credit_receivable', label: 'TDS Credit (INR)', align: 'right' },
+        { key: 'net_payable', label: 'Net Payable (INR)', align: 'right' },
+        { key: 'cash_received', label: 'Cash Received (INR)', align: 'right' },
+        { key: 'remaining_balance', label: 'Balance (INR)', align: 'right' },
+      ],
+      rows: formattedFyRows,
+      totals: {
+        taxable_value: paiseToDecimalString(totalsSum.taxable),
+        total_gst: paiseToDecimalString(totalsSum.gst),
+        gross_invoiced: paiseToDecimalString(totalsSum.gross),
+        tds_credit_receivable: paiseToDecimalString(totalsSum.tds),
+        net_payable: paiseToDecimalString(totalsSum.net),
+        cash_received: paiseToDecimalString(totalsSum.cash),
+        remaining_balance: paiseToDecimalString(totalsSum.rem),
+      },
+    };
+  }
+
+  const params: (string | number)[] = [filter.businessId];
+
+  if (reportType === 'revenue-summary') {
+    const extra = buildDateAndFyClause('i', 'invoice_date', 'financial_year', filter, params);
+    const rows = db
+      .prepare(
+        `SELECT substr(i.invoice_date, 1, 7) AS month,
+                COUNT(*) AS doc_count,
+                SUM(CASE WHEN COALESCE(i.document_type, 'INVOICE') = 'CREDIT_NOTE' THEN -i.taxable_value_paise ELSE i.taxable_value_paise END) AS taxable_paise,
+                SUM(CASE WHEN COALESCE(i.document_type, 'INVOICE') = 'CREDIT_NOTE' THEN -i.gst_amount_paise ELSE i.gst_amount_paise END) AS gst_paise,
+                SUM(CASE WHEN COALESCE(i.document_type, 'INVOICE') = 'CREDIT_NOTE' THEN -i.gross_invoice_amount_paise ELSE i.gross_invoice_amount_paise END) AS gross_paise,
+                SUM(CASE WHEN COALESCE(i.document_type, 'INVOICE') = 'CREDIT_NOTE' THEN -i.net_payable_paise ELSE i.net_payable_paise END) AS net_paise
+         FROM invoices i
+         WHERE i.business_id = ? AND i.status IN ('ISSUED', 'PARTIALLY_PAID', 'PAID')${extra}
+         GROUP BY substr(i.invoice_date, 1, 7)
+         ORDER BY month DESC`
+      )
+      .all(...params) as Array<Record<string, any>>;
+
+    let sumCount = 0;
+    let sumTaxable = 0;
+    let sumGst = 0;
+    let sumGross = 0;
+    let sumNet = 0;
+
+    const formatted = rows.map((r) => {
+      const cnt = Number(r.doc_count || 0);
+      const taxable = Number(r.taxable_paise || 0);
+      const gst = Number(r.gst_paise || 0);
+      const gross = Number(r.gross_paise || 0);
+      const net = Number(r.net_paise || 0);
+      sumCount += cnt;
+      sumTaxable += taxable;
+      sumGst += gst;
+      sumGross += gross;
+      sumNet += net;
+      return {
+        month: String(r.month),
+        doc_count: cnt,
+        taxable_value: paiseToDecimalString(taxable),
+        gst_amount: paiseToDecimalString(gst),
+        gross_revenue: paiseToDecimalString(gross),
+        net_payable: paiseToDecimalString(net),
+      };
+    });
+
+    return {
+      ...baseMeta,
+      title: 'Monthly Revenue Summary',
+      calculationBasis:
+        'Accrual (Invoice Date) • Issued, Partially Paid & Paid invoices net of Credit Notes',
+      columns: [
+        { key: 'month', label: 'Month' },
+        { key: 'doc_count', label: 'Docs', align: 'right' },
+        { key: 'taxable_value', label: 'Taxable Value (INR)', align: 'right' },
+        { key: 'gst_amount', label: 'GST (INR)', align: 'right' },
+        { key: 'gross_revenue', label: 'Gross Revenue (INR)', align: 'right' },
+        { key: 'net_payable', label: 'Net Payable (INR)', align: 'right' },
+      ],
+      rows: formatted,
+      totals: {
+        doc_count: sumCount,
+        taxable_value: paiseToDecimalString(sumTaxable),
+        gst_amount: paiseToDecimalString(sumGst),
+        gross_revenue: paiseToDecimalString(sumGross),
+        net_payable: paiseToDecimalString(sumNet),
+      },
+    };
+  }
+
+  if (reportType === 'invoice-register') {
+    const extra = buildDateAndFyClause('i', 'invoice_date', 'financial_year', filter, params);
+    const rows = db
+      .prepare(
+        `SELECT i.invoice_number, i.invoice_date, i.due_date, c.name AS client_name,
+                COALESCE(i.document_type, 'INVOICE') AS document_type, i.status,
+                i.gross_invoice_amount_paise, i.tds_deduction_paise, i.net_payable_paise,
+                i.actual_cash_received_paise, i.remaining_balance_paise
+         FROM invoices i
+         JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
+         WHERE i.business_id = ? AND i.status != 'DRAFT'${extra}
+         ORDER BY i.invoice_date DESC, i.id DESC`
+      )
+      .all(...params) as Array<Record<string, any>>;
+
+    let sumGross = 0;
+    let sumTds = 0;
+    let sumNet = 0;
+    let sumCash = 0;
+    let sumRem = 0;
+
+    const formatted = rows.map((r) => {
+      const isActive = r.status !== 'CANCELLED';
+      const sign = r.document_type === 'CREDIT_NOTE' ? -1 : 1;
+      const gross = isActive ? sign * Number(r.gross_invoice_amount_paise || 0) : 0;
+      const tds = isActive ? sign * Number(r.tds_deduction_paise || 0) : 0;
+      const net = isActive ? sign * Number(r.net_payable_paise || 0) : 0;
+      const cash = isActive ? Number(r.actual_cash_received_paise || 0) : 0;
+      const rem =
+        isActive && r.document_type !== 'CREDIT_NOTE' ? Number(r.remaining_balance_paise || 0) : 0;
+      sumGross += gross;
+      sumTds += tds;
+      sumNet += net;
+      sumCash += cash;
+      sumRem += rem;
+      return {
+        invoice_number: String(r.invoice_number),
+        invoice_date: String(r.invoice_date),
+        client_name: String(r.client_name),
+        status: String(r.status),
+        gross_amount: paiseToDecimalString(gross),
+        tds_amount: paiseToDecimalString(tds),
+        net_payable: paiseToDecimalString(net),
+        collected: paiseToDecimalString(cash),
+        outstanding: paiseToDecimalString(rem),
+      };
+    });
+
+    return {
+      ...baseMeta,
+      title: 'Invoice Register',
+      calculationBasis:
+        'All non-draft invoices • Cancelled invoices shown with 0.00 totals; Credit Notes netted',
+      columns: [
+        { key: 'invoice_number', label: 'Invoice #' },
+        { key: 'invoice_date', label: 'Date' },
+        { key: 'client_name', label: 'Client' },
+        { key: 'status', label: 'Status' },
+        { key: 'gross_amount', label: 'Gross (INR)', align: 'right' },
+        { key: 'tds_amount', label: 'TDS (INR)', align: 'right' },
+        { key: 'net_payable', label: 'Net Payable (INR)', align: 'right' },
+        { key: 'collected', label: 'Collected (INR)', align: 'right' },
+        { key: 'outstanding', label: 'Outstanding (INR)', align: 'right' },
+      ],
+      rows: formatted,
+      totals: {
+        gross_amount: paiseToDecimalString(sumGross),
+        tds_amount: paiseToDecimalString(sumTds),
+        net_payable: paiseToDecimalString(sumNet),
+        collected: paiseToDecimalString(sumCash),
+        outstanding: paiseToDecimalString(sumRem),
+      },
+    };
+  }
+
+  if (reportType === 'collections') {
+    const extra = buildDateAndFyClause('p', 'payment_date', null, filter, params);
+    const rows = db
+      .prepare(
+        `SELECT p.id, p.payment_date, c.name AS client_name, p.payment_mode,
+                p.reference_number, p.amount_paise, p.unapplied_paise
+         FROM payments p
+         JOIN clients c ON c.id = p.client_id AND c.business_id = p.business_id
+         WHERE p.business_id = ? AND p.is_reversed = 0${extra}
+         ORDER BY p.payment_date DESC, p.id DESC`
+      )
+      .all(...params) as Array<Record<string, any>>;
+
+    let sumAmt = 0;
+    let sumUnapplied = 0;
+
+    const formatted = rows.map((r) => {
+      const amt = Number(r.amount_paise || 0);
+      const unapplied = Number(r.unapplied_paise || 0);
+      sumAmt += amt;
+      sumUnapplied += unapplied;
+      return {
+        receipt_no: `RCPT-${String(r.id).padStart(5, '0')}`,
+        payment_date: String(r.payment_date),
+        client_name: String(r.client_name),
+        payment_mode: String(r.payment_mode),
+        reference_number: String(r.reference_number || '-'),
+        amount: paiseToDecimalString(amt),
+        unapplied: paiseToDecimalString(unapplied),
+      };
+    });
+
+    return {
+      ...baseMeta,
+      title: 'Collections Report',
+      calculationBasis: 'Cash Basis (Payment Date) • Confirmed (non-reversed) payments only',
+      columns: [
+        { key: 'receipt_no', label: 'Receipt #' },
+        { key: 'payment_date', label: 'Date' },
+        { key: 'client_name', label: 'Client' },
+        { key: 'payment_mode', label: 'Mode' },
+        { key: 'reference_number', label: 'Reference' },
+        { key: 'amount', label: 'Amount (INR)', align: 'right' },
+        { key: 'unapplied', label: 'Unapplied (INR)', align: 'right' },
+      ],
+      rows: formatted,
+      totals: {
+        amount: paiseToDecimalString(sumAmt),
+        unapplied: paiseToDecimalString(sumUnapplied),
+      },
+    };
+  }
+
+  if (reportType === 'receivables-aging') {
+    const extra = buildDateAndFyClause('i', 'invoice_date', 'financial_year', filter, params);
+    const today = new Date().toISOString().slice(0, 10);
+    const rows = db
+      .prepare(
+        `SELECT i.invoice_number, i.invoice_date, i.due_date, c.name AS client_name,
+                i.status, i.net_payable_paise, i.remaining_balance_paise
+         FROM invoices i
+         JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
+         WHERE i.business_id = ? AND i.status IN ('ISSUED', 'PARTIALLY_PAID')
+           AND i.remaining_balance_paise > 0 AND COALESCE(i.document_type, 'INVOICE') != 'CREDIT_NOTE'${extra}
+         ORDER BY COALESCE(i.due_date, i.invoice_date) ASC, i.id ASC`
+      )
+      .all(...params) as Array<Record<string, any>>;
+
+    let sumNet = 0;
+    let sumRem = 0;
+    const formatted = rows.map((r) => {
+      const due = r.due_date ? String(r.due_date) : null;
+      const daysOverdue =
+        due && due < today
+          ? Math.floor(
+              (new Date(`${today}T00:00:00Z`).getTime() - new Date(`${due}T00:00:00Z`).getTime()) /
+                86400000
+            )
+          : 0;
+      const net = Number(r.net_payable_paise || 0);
+      const rem = Number(r.remaining_balance_paise || 0);
+      sumNet += net;
+      sumRem += rem;
+      return {
+        invoice_number: String(r.invoice_number),
+        client_name: String(r.client_name),
+        due_date: due || '-',
+        days_overdue: daysOverdue,
+        net_payable: paiseToDecimalString(net),
+        outstanding: paiseToDecimalString(rem),
+      };
+    });
+
+    return {
+      ...baseMeta,
+      title: 'Receivables Aging Report',
+      calculationBasis: `Open issued & partially paid invoices as of ${today}`,
+      columns: [
+        { key: 'invoice_number', label: 'Invoice #' },
+        { key: 'client_name', label: 'Client' },
+        { key: 'due_date', label: 'Due Date' },
+        { key: 'days_overdue', label: 'Days Overdue', align: 'right' },
+        { key: 'net_payable', label: 'Net Payable (INR)', align: 'right' },
+        { key: 'outstanding', label: 'Outstanding (INR)', align: 'right' },
+      ],
+      rows: formatted,
+      totals: {
+        net_payable: paiseToDecimalString(sumNet),
+        outstanding: paiseToDecimalString(sumRem),
+      },
+    };
+  }
+
+  throw notFound(`Unsupported report type: ${reportType}`);
 }
 
 function escapeCsvCell(val: string | number | undefined): string {
@@ -735,35 +1007,137 @@ export function reportToCsv(report: ReportTableResult): string {
   return lines.join('\r\n');
 }
 
+function formatTotalLabel(rawKey: string): string {
+  return rawKey
+    .replace(/_/g, ' ')
+    .replace(/\bpaise\b/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeReportColumnWidths(report: ReportTableResult, pageWidth: number): number[] {
+  const weights = report.columns.map((c) => {
+    const key = `${c.key} ${c.label}`.toLowerCase();
+    if (
+      key.includes('client') ||
+      key.includes('party') ||
+      key.includes('description') ||
+      key.includes('notes')
+    ) {
+      return 2.2;
+    }
+    if (
+      key.includes('invoice') ||
+      key.includes('number') ||
+      key.includes('reference') ||
+      key.includes('account')
+    ) {
+      return 1.35;
+    }
+    if (c.align === 'right') return 1.05;
+    if (
+      key.includes('date') ||
+      key.includes('month') ||
+      key.includes('fy') ||
+      key.includes('year')
+    ) {
+      return 0.95;
+    }
+    if (
+      key.includes('count') ||
+      key.includes('rate') ||
+      key.includes('pct') ||
+      key.includes('percent') ||
+      key.includes('type')
+    ) {
+      return 0.8;
+    }
+    return 1.15;
+  });
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0) || 1;
+  return weights.map((w) => (w / totalWeight) * pageWidth);
+}
+
 export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 32 });
+    const marginX = 34;
+    const doc = new PDFDocument({
+      size: 'A4',
+      layout: 'landscape',
+      margin: marginX,
+      bufferPages: true,
+    });
     const chunks: Buffer[] = [];
     doc.on('data', (c) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
+    const palette = getBrandPdfPalette();
+    const pageWidth = doc.page.width - marginX * 2;
+    const drawBrandStrip = () => {
+      drawBrandTopChrome(doc, palette, marginX, marginX + pageWidth);
+    };
+    drawBrandStrip();
 
-    const pageWidth = doc.page.width - 64;
-    doc.font('Helvetica-Bold').fontSize(15).fillColor('#0f172a').text(report.title, 32, 32);
+    const headerY = 22;
+    const filterParts = [
+      `Business: ${report.businessName}`,
+      report.filters.financialYear ? `FY: ${report.filters.financialYear}` : null,
+      report.filters.fromDate || report.filters.toDate
+        ? `Period: ${report.filters.fromDate || '...'} to ${report.filters.toDate || '...'}`
+        : null,
+      `Generated: ${report.generatedAt.slice(0, 10)}`,
+    ].filter(Boolean) as string[];
+
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7)
+      .fillColor(palette.primary)
+      .text('FINANCIAL & COMPLIANCE REPORT', marginX, headerY);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(15.5)
+      .fillColor(palette.inkPrimary)
+      .text(report.title, marginX, headerY + 11, { width: pageWidth * 0.72 });
     doc
       .font('Helvetica')
-      .fontSize(9)
-      .fillColor('#475569')
-      .text(
-        `Business: ${report.businessName} | Generated: ${report.generatedAt.slice(0, 10)}${report.filters.financialYear ? ` | FY: ${report.filters.financialYear}` : ''}`,
-        32,
-        52
-      );
+      .fontSize(8.3)
+      .fillColor(palette.inkMuted)
+      .text(filterParts.join('   •   '), marginX, headerY + 31, { width: pageWidth });
 
-    let y = 76;
-    const colWidth = pageWidth / Math.max(report.columns.length, 1);
+    let y = headerY + 48;
+
+    if (report.calculationBasis) {
+      doc.font('Helvetica').fontSize(7.5);
+      const basisH = Math.max(
+        20,
+        doc.heightOfString(report.calculationBasis, { width: pageWidth - 20 }) + 10
+      );
+      doc
+        .roundedRect(marginX, y, pageWidth, basisH, 4)
+        .fillAndStroke(palette.softFill, palette.ruleDefault);
+      doc.rect(marginX, y + 3, 3, basisH - 6).fill(palette.primary);
+      doc
+        .font('Helvetica')
+        .fontSize(7.5)
+        .fillColor(palette.inkSecondary)
+        .text(report.calculationBasis, marginX + 10, y + 5, { width: pageWidth - 20 });
+      y += basisH + 10;
+    }
+
+    const colWidths = computeReportColumnWidths(report, pageWidth);
+    const colXs: number[] = [];
+    let runningX = marginX;
+    for (const w of colWidths) {
+      colXs.push(runningX);
+      runningX += w;
+    }
 
     const drawHeader = () => {
-      doc.rect(32, y, pageWidth, 20).fill('#f1f5f9');
-      doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#1e293b');
+      doc.rect(marginX, y, pageWidth, 22).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
+      doc.font('Helvetica-Bold').fontSize(7.4).fillColor(palette.tableHeaderText);
       report.columns.forEach((c, idx) => {
-        doc.text(c.label, 32 + idx * colWidth + 2, y + 6, {
-          width: colWidth - 4,
+        doc.text(c.label.toUpperCase(), colXs[idx] + 4, y + 7, {
+          width: colWidths[idx] - 8,
           align: c.align || 'left',
           ellipsis: true,
         });
@@ -772,63 +1146,111 @@ export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
     };
 
     drawHeader();
-    doc.font('Helvetica').fontSize(7.5).fillColor('#0f172a');
 
+    let rowIdx = 0;
     for (const row of report.rows) {
-      if (y > doc.page.height - 80) {
-        doc.addPage();
-        y = 32;
-        drawHeader();
-        doc.font('Helvetica').fontSize(7.5).fillColor('#0f172a');
-      }
+      doc.font('Helvetica').fontSize(7.6);
+      let maxCellH = 11;
       report.columns.forEach((c, idx) => {
-        doc.text(String(row[c.key] ?? ''), 32 + idx * colWidth + 2, y, {
-          width: colWidth - 4,
-          align: c.align || 'left',
-          ellipsis: true,
-        });
+        const val = String(row[c.key] ?? '');
+        const h = doc.heightOfString(val, { width: Math.max(20, colWidths[idx] - 8) });
+        if (h > maxCellH) maxCellH = h;
       });
-      y += 16;
+      const rowH = Math.max(18, Math.min(44, maxCellH + 7));
+
+      if (y + rowH > doc.page.height - 52) {
+        doc.addPage();
+        drawBrandStrip();
+        y = 26;
+        drawHeader();
+      }
+      if (rowIdx % 2 === 1) {
+        doc.rect(marginX, y, pageWidth, rowH).fill(palette.zebraBg);
+      }
+      doc.font('Helvetica').fontSize(7.6).fillColor(palette.inkPrimary);
+      report.columns.forEach((c, idx) => {
+        const isLastCol = idx === report.columns.length - 1;
+        doc
+          .font(c.align === 'right' && isLastCol ? 'Helvetica-Bold' : 'Helvetica')
+          .fillColor(palette.inkPrimary)
+          .text(String(row[c.key] ?? ''), colXs[idx] + 4, y + 4.5, {
+            width: Math.max(20, colWidths[idx] - 8),
+            align: c.align || 'left',
+            ellipsis: true,
+          });
+      });
+      y += rowH;
       doc
-        .moveTo(32, y - 3)
-        .lineTo(32 + pageWidth, y - 3)
-        .strokeColor('#e2e8f0')
+        .moveTo(marginX, y)
+        .lineTo(marginX + pageWidth, y)
+        .strokeColor(palette.ruleSubtle)
+        .lineWidth(0.5)
         .stroke();
+      rowIdx += 1;
     }
 
     if (report.rows.length === 0) {
       doc
+        .roundedRect(marginX, y + 6, pageWidth, 34, 4)
+        .fillAndStroke(palette.softFill, palette.ruleDefault);
+      doc
         .font('Helvetica-Oblique')
-        .fontSize(9)
-        .fillColor('#64748b')
-        .text('No matching records for the selected filters.', 32, y + 6);
-      y += 24;
+        .fontSize(8.5)
+        .fillColor(palette.inkSubtle)
+        .text('No matching records found for the selected filters.', marginX, y + 18, {
+          width: pageWidth,
+          align: 'center',
+        });
+      y += 46;
     }
 
-    // Totals summary box
-    y += 10;
-    if (y > doc.page.height - 90) {
-      doc.addPage();
-      y = 32;
-    }
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0f172a').text('Summary Totals:', 32, y);
-    y += 13;
-    doc.font('Helvetica').fontSize(8).fillColor('#334155');
-    const summaryText = Object.entries(report.totals)
-      .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`)
-      .join('   |   ');
-    doc.text(summaryText, 32, y, { width: pageWidth });
+    const summaryEntries = Object.entries(report.totals);
+    if (summaryEntries.length > 0) {
+      y += 14;
+      const colsPerRow = Math.min(4, Math.max(1, summaryEntries.length));
+      const rowsNeeded = Math.ceil(summaryEntries.length / colsPerRow);
+      const cardH = 44;
+      const gap = 10;
+      const neededHeight = 18 + rowsNeeded * (cardH + gap);
 
-    doc
-      .font('Helvetica-Oblique')
-      .fontSize(7)
-      .fillColor('#64748b')
-      .text(
-        'Generated by Lekhyra — Internal reconciliation and ledger summary.',
-        32,
-        doc.page.height - 40,
-        { width: pageWidth }
-      );
+      if (y + neededHeight > doc.page.height - 46) {
+        doc.addPage();
+        drawBrandStrip();
+        y = 28;
+      }
+
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(8)
+        .fillColor(palette.inkSecondary)
+        .text('SUMMARY TOTALS', marginX, y);
+      y += 14;
+
+      const cardW = (pageWidth - gap * (colsPerRow - 1)) / colsPerRow;
+      summaryEntries.forEach(([k, v], idx) => {
+        const colIdx = idx % colsPerRow;
+        const rowGroup = Math.floor(idx / colsPerRow);
+        const cx = marginX + colIdx * (cardW + gap);
+        const cy = y + rowGroup * (cardH + gap);
+        drawKpiCard(doc, {
+          x: cx,
+          y: cy,
+          w: cardW,
+          h: cardH,
+          label: formatTotalLabel(k),
+          value: String(v),
+          palette,
+          tone: colIdx === 0 ? 'primary' : 'neutral',
+        });
+      });
+    }
+
+    drawPageFooters(
+      doc,
+      palette,
+      marginX,
+      'Generated by Lekhyra — Internal reconciliation and ledger summary.'
+    );
 
     doc.end();
   });

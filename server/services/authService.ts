@@ -19,6 +19,7 @@ import { checkLoginAllowed, clearLoginFailures, recordLoginFailure } from '../ut
 
 export const PASSWORD_MIN_LENGTH = 10;
 export const PASSWORD_MAX_LENGTH = 200;
+export const PIN_REGEX = /^\d{4,8}$/;
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day sliding window
 export const SESSION_SLIDE_THRESHOLD_MS = 6 * 24 * 60 * 60 * 1000;
 
@@ -39,7 +40,51 @@ function toUserDTO(row: UserRow): UserDTO {
     mustChangePassword: row.must_change_password === 1,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at ?? null,
+    hasPin: Boolean(row.pin_hash),
+    avatarData: row.avatar_data ?? null,
   };
+}
+
+const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+export function updateOwnProfile(
+  db: DatabaseSync,
+  userId: number,
+  input: { fullName?: string; avatarData?: string | null }
+): UserDTO {
+  const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as
+    UserRow | undefined;
+  if (!existing) throw notFound('User not found.');
+
+  let nextFullName = existing.full_name;
+  if (input.fullName !== undefined) {
+    const trimmed = input.fullName.trim();
+    if (!trimmed || trimmed.length > 120) {
+      throw badRequest('Full name must be 1 to 120 characters.');
+    }
+    nextFullName = trimmed;
+  }
+
+  let nextAvatar = existing.avatar_data ?? null;
+  if (input.avatarData !== undefined) {
+    if (input.avatarData === null || input.avatarData === '') {
+      nextAvatar = null;
+    } else {
+      if (!SAFE_AVATAR_DATA_URL_RE.test(input.avatarData) || input.avatarData.length > 400_000) {
+        throw badRequest('Profile picture must be a valid PNG/JPEG/WebP/GIF image under 300 KB.');
+      }
+      nextAvatar = input.avatarData;
+    }
+  }
+
+  db.prepare('UPDATE users SET full_name = ?, avatar_data = ? WHERE id = ?').run(
+    nextFullName,
+    nextAvatar,
+    userId
+  );
+
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as UserRow;
+  return toUserDTO(updated);
 }
 
 export function needsFirstRunSetup(db: DatabaseSync): boolean {
@@ -148,6 +193,117 @@ export function changeOwnPassword(
   });
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as UserRow;
   return toUserDTO(updated);
+}
+
+export function setUserPin(
+  db: DatabaseSync,
+  userId: number,
+  currentPassword: string,
+  pin: string
+): UserDTO {
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as
+    UserRow | undefined;
+  if (!row) {
+    throw notFound('User not found.');
+  }
+  if (!verifyPassword(currentPassword, row.password_hash)) {
+    throw badRequest('Current password is incorrect.');
+  }
+  const normalizedPin = pin.trim();
+  if (!PIN_REGEX.test(normalizedPin)) {
+    throw badRequest('Quick PIN must be 4 to 8 digits.');
+  }
+  const pinHash = hashPassword(normalizedPin);
+  const now = new Date().toISOString();
+  db.prepare('UPDATE users SET pin_hash = ?, pin_updated_at = ? WHERE id = ?').run(
+    pinHash,
+    now,
+    userId
+  );
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: userId,
+    action: 'PIN_CONFIGURED',
+    changedBy: row.username,
+  });
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as UserRow;
+  return toUserDTO(updated);
+}
+
+export function clearUserPin(db: DatabaseSync, userId: number, currentPassword: string): UserDTO {
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as
+    UserRow | undefined;
+  if (!row) {
+    throw notFound('User not found.');
+  }
+  if (!verifyPassword(currentPassword, row.password_hash)) {
+    throw badRequest('Current password is incorrect.');
+  }
+  db.prepare('UPDATE users SET pin_hash = NULL, pin_updated_at = NULL WHERE id = ?').run(userId);
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: userId,
+    action: 'PIN_REMOVED',
+    changedBy: row.username,
+  });
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as UserRow;
+  return toUserDTO(updated);
+}
+
+export function verifySessionUnlock(
+  db: DatabaseSync,
+  userId: number,
+  input: { pin?: string; password?: string },
+  clientIp = '127.0.0.1'
+): UserDTO {
+  const rateKey = `unlock:${userId}`;
+  const allowed = checkLoginAllowed(db, rateKey, clientIp);
+  if (!allowed.allowed) {
+    const mins = Math.max(1, Math.ceil(allowed.retryAfterSec / 60));
+    throw tooManyRequests(
+      `Too many failed unlock attempts. Try again in ${mins} minute(s).`,
+      'UNLOCK_LOCKED_OUT',
+      { retryAfterSec: allowed.retryAfterSec }
+    );
+  }
+
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as
+    UserRow | undefined;
+  if (!row || row.is_active !== 1) {
+    throw unauthorized('Active user session not found.');
+  }
+
+  let matched: boolean;
+  let method: 'pin' | 'password' = 'password';
+  if (input.pin !== undefined) {
+    method = 'pin';
+    if (!row.pin_hash) {
+      throw badRequest('Quick PIN is not configured for this account.');
+    }
+    matched = verifyPassword(input.pin.trim(), row.pin_hash);
+  } else if (input.password !== undefined) {
+    matched = verifyPassword(input.password, row.password_hash);
+  } else {
+    throw badRequest('Provide a PIN or password to unlock.');
+  }
+
+  if (!matched) {
+    recordLoginFailure(db, rateKey, clientIp);
+    throw unauthorized(method === 'pin' ? 'Incorrect PIN.' : 'Incorrect password.');
+  }
+
+  clearLoginFailures(db, rateKey, clientIp);
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: userId,
+    action: 'SCREEN_UNLOCKED',
+    changedBy: row.username,
+    newValues: { method },
+  });
+  return toUserDTO(row);
 }
 
 export function issueUserSession(

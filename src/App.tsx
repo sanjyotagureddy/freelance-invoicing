@@ -1,9 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Buildings, FolderOpen, PlusCircle, ShieldCheck } from '@phosphor-icons/react';
-import type { LegalDocId } from '../shared/legal';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Buildings,
+  FolderOpen,
+  House,
+  Keyboard,
+  List,
+  LockKey,
+  PlusCircle,
+  ShieldCheck,
+} from '@phosphor-icons/react';
+import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
 import {
   APP_NAME,
-  STATUTORY_DISCLAIMER,
   type AppSettingsDTO,
   type UserDTO,
   type UpdateCheckResultDTO,
@@ -15,43 +23,102 @@ import {
   setPdfPreviewHandler,
   setUnauthorizedHandler,
 } from './api';
+import { AppLockScreen } from './components/AppLockScreen';
 import { AppSidebar, type TabId } from './components/AppSidebar';
-import { BankingTab } from './components/BankingTab';
 import { DirectoryPickerDialog } from './components/DirectoryPickerDialog';
 import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
-import { GstTab } from './components/GstTab';
 import { InvoiceDetailModal } from './components/InvoiceDetailModal';
-import { InvoicesTab } from './components/InvoicesTab';
-import { LegalModal } from './components/LegalModal';
+import { KeyboardShortcutsDialog } from './components/KeyboardShortcutsDialog';
 import { PdfPreviewModal, type PdfPreviewItem } from './components/PdfPreviewModal';
-import { ReportsTab } from './components/ReportsTab';
-import { SetupTab } from './components/SetupTab';
-import { TdsTab } from './components/TdsTab';
-import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { Alert } from './components/ui/alert';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
+import { Select } from './components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card';
 import { ToastProvider, useToast } from './lib/toast';
 import { useAppUpdater } from './lib/useAppUpdater';
 import { useWorkspace } from './lib/useWorkspace';
-import { BackupPage } from './pages/BackupPage';
-import { BusinessesPage } from './pages/BusinessesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FirstRunSetupPage } from './pages/FirstRunSetupPage';
 import { LoginPage } from './pages/LoginPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { AuthenticatedLayout } from './layouts/AuthenticatedLayout';
+import { OnboardingChecklist } from './components/OnboardingChecklist';
+
+const BankingTab = lazy(() =>
+  import('./components/BankingTab').then((m) => ({ default: m.BankingTab }))
+);
+const GstTab = lazy(() => import('./components/GstTab').then((m) => ({ default: m.GstTab })));
+const InvoicesTab = lazy(() =>
+  import('./components/InvoicesTab').then((m) => ({ default: m.InvoicesTab }))
+);
+const ReportsTab = lazy(() =>
+  import('./components/ReportsTab').then((m) => ({ default: m.ReportsTab }))
+);
+const SetupTab = lazy(() => import('./components/SetupTab').then((m) => ({ default: m.SetupTab })));
+const TdsTab = lazy(() => import('./components/TdsTab').then((m) => ({ default: m.TdsTab })));
+const BackupPage = lazy(() =>
+  import('./pages/BackupPage').then((m) => ({ default: m.BackupPage }))
+);
+const BusinessesPage = lazy(() =>
+  import('./pages/BusinessesPage').then((m) => ({ default: m.BusinessesPage }))
+);
+const ReceivablesPage = lazy(() =>
+  import('./pages/ReceivablesPage').then((m) => ({ default: m.ReceivablesPage }))
+);
+const ClientDetailPage = lazy(() =>
+  import('./pages/ClientDetailPage').then((m) => ({ default: m.ClientDetailPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const DesignSystemPage = lazy(() =>
+  import('./pages/DesignSystemPage').then((m) => ({ default: m.DesignSystemPage }))
+);
+import {
+  clientIdFromPath,
+  invoiceIdFromPath,
+  isNewInvoicePath,
+  pathForTab,
+  tabForPath,
+} from './lib/routes';
+
+const LOCK_STORAGE_KEY = 'lekhyra_screen_locked';
 
 function AppShell() {
   const { notify } = useToast();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [user, setUser] = useState<UserDTO | null>(null);
   const [booting, setBooting] = useState(true);
+  const [isLocked, setIsLocked] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(LOCK_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const setActiveTab = useCallback(
+    (tab: TabId) => {
+      navigate(pathForTab(tab));
+    },
+    [navigate]
+  );
   const [backendError, setBackendError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [hasExistingBusinesses, setHasExistingBusinesses] = useState(false);
   const [requiresSetupCode, setRequiresSetupCode] = useState(false);
-  const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const routeTab = tabForPath(location.pathname);
+  const activeTab: TabId = routeTab ?? 'dashboard';
   const [loadingDemo, setLoadingDemo] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [onboardingActive, setOnboardingActive] = useState(() => {
+    try {
+      return window.localStorage.getItem('lekhyra_onboarding_active') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const {
     businesses,
@@ -89,12 +156,15 @@ function AppShell() {
   });
 
   const [detailInvoiceId, setDetailInvoiceId] = useState<number | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const gChordTimerRef = useRef<number | null>(null);
   const [invoiceRefreshKey, setInvoiceRefreshKey] = useState(0);
   const [newInvoiceTrigger, setNewInvoiceTrigger] = useState(0);
-  const [reviseRequest, setReviseRequest] = useState<{ invoiceId: number; nonce: number } | null>(
-    null
-  );
-  const [legalDoc, setLegalDoc] = useState<LegalDocId | null>(null);
+  const [reviseRequest, setReviseRequest] = useState<{
+    invoiceId: number;
+    mode?: 'revise' | 'duplicate' | 'next_month' | 'credit_note';
+    nonce: number;
+  } | null>(null);
   const [pdfPreview, setPdfPreview] = useState<PdfPreviewItem | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -127,10 +197,29 @@ function AppShell() {
     return () => window.removeEventListener('lekhyra-update-result', handleUpdateResult);
   }, []);
 
+  const lockWorkspace = useCallback(() => {
+    setIsLocked(true);
+    try {
+      window.sessionStorage.setItem(LOCK_STORAGE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const unlockWorkspace = useCallback(() => {
+    setIsLocked(false);
+    try {
+      window.sessionStorage.removeItem(LOCK_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setUser(null);
       setSettings(null);
+      unlockWorkspace();
     });
     setPdfPreviewHandler((next) => {
       setPdfPreview((prev) => {
@@ -142,7 +231,7 @@ function AppShell() {
       setUnauthorizedHandler(null);
       setPdfPreviewHandler(null);
     };
-  }, []);
+  }, [unlockWorkspace]);
 
   const checkBootStatus = useCallback(async () => {
     setBooting(true);
@@ -181,7 +270,7 @@ function AppShell() {
   }, [checkBootStatus]);
 
   useEffect(() => {
-    if (!user || user.mustChangePassword) return;
+    if (!user || user.mustChangePassword || isLocked) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('[role="dialog"]')) return;
       const target = e.target as HTMLElement | null;
@@ -191,6 +280,18 @@ function AppShell() {
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         Boolean(target?.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key === '/') {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        lockWorkspace();
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -204,6 +305,42 @@ function AppShell() {
       }
 
       if (isTyping) return;
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+
+      // Two-key "g then <key>" navigation chord
+      if (gChordTimerRef.current !== null) {
+        window.clearTimeout(gChordTimerRef.current);
+        gChordTimerRef.current = null;
+        const chordMap: Record<string, TabId> = {
+          o: 'dashboard',
+          i: 'invoices',
+          r: 'receivables',
+          c: 'setup',
+          g: 'gst',
+          t: 'tds',
+          b: 'banking',
+          p: 'reports',
+          s: 'settings',
+        };
+        const targetTab = chordMap[e.key.toLowerCase()];
+        if (targetTab) {
+          e.preventDefault();
+          setActiveTab(targetTab);
+          return;
+        }
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'g') {
+        gChordTimerRef.current = window.setTimeout(() => {
+          gChordTimerRef.current = null;
+        }, 900);
+        return;
+      }
 
       if (e.key === '/') {
         e.preventDefault();
@@ -232,19 +369,106 @@ function AppShell() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (gChordTimerRef.current !== null) {
+        window.clearTimeout(gChordTimerRef.current);
+        gChordTimerRef.current = null;
+      }
+    };
+  }, [user, isLocked, setActiveTab, lockWorkspace]);
+
+  const autoLockMinutes = settings?.autoLockMinutes ?? 0;
 
   useEffect(() => {
-    if (user && selectedBusinessId) {
-      void loadBusinessContext(selectedBusinessId);
+    if (!user || user.mustChangePassword || isLocked || autoLockMinutes <= 0) return;
+    const timeoutMs = autoLockMinutes * 60_000;
+    let timer = window.setTimeout(lockWorkspace, timeoutMs);
+    const resetTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(lockWorkspace, timeoutMs);
+    };
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, resetTimer, { passive: true });
     }
-  }, [user, selectedBusinessId, loadBusinessContext]);
+    return () => {
+      window.clearTimeout(timer);
+      for (const evt of events) {
+        window.removeEventListener(evt, resetTimer);
+      }
+    };
+  }, [user, isLocked, autoLockMinutes, lockWorkspace]);
+
+  const recurringCheckedBizRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    if (!user || !selectedBusinessId) return;
+    void loadBusinessContext(selectedBusinessId);
+    if (
+      user.role !== 'viewer' &&
+      !user.mustChangePassword &&
+      !recurringCheckedBizRef.current.has(selectedBusinessId)
+    ) {
+      recurringCheckedBizRef.current.add(selectedBusinessId);
+      void apiRequest<{
+        count: number;
+        generated: Array<{ invoiceNumber: string; title: string }>;
+      }>(`/businesses/${selectedBusinessId}/recurring-invoices/run-due`, {
+        method: 'POST',
+        body: '{}',
+      })
+        .then((res) => {
+          if (res.count > 0) {
+            setInvoiceRefreshKey((k) => k + 1);
+            notify({
+              type: 'info',
+              title: `Generated ${res.count} Recurring Invoice Draft(s)`,
+              description: res.generated.map((g) => g.invoiceNumber).join(', '),
+            });
+          }
+        })
+        .catch(() => {
+          // Ignore startup recurring check errors (e.g. offline/uninitialized)
+        });
+    }
+  }, [user, selectedBusinessId, loadBusinessContext, notify]);
+
+  useEffect(() => {
+    if (selectedBusinessId) {
+      try {
+        window.localStorage.setItem('lekhyra_selected_business_id', String(selectedBusinessId));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [selectedBusinessId]);
+
+  useEffect(() => {
+    const routeInvoiceId = invoiceIdFromPath(location.pathname);
+    setDetailInvoiceId(routeInvoiceId);
+    if (isNewInvoicePath(location.pathname)) {
+      setNewInvoiceTrigger((value) => value + 1);
+    }
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (user && location.pathname === '/') {
+      navigate(pathForTab('dashboard'), { replace: true });
+    }
+  }, [user, location.pathname, navigate]);
 
   const handleLogin = async (loggedIn: UserDTO) => {
+    unlockWorkspace();
     setUser(loggedIn);
     await loadWorkspace();
-    setActiveTab('dashboard');
+    if (!routeTab) navigate(pathForTab('dashboard'), { replace: true });
     notify({ type: 'success', title: `Welcome, ${loggedIn.fullName}` });
   };
 
@@ -254,6 +478,7 @@ function AppShell() {
     } catch {
       // ignore
     }
+    unlockWorkspace();
     setAuthToken(null);
     setUser(null);
     setSettings(null);
@@ -291,7 +516,7 @@ function AppShell() {
   if (booting) {
     return (
       <div className="h-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-[var(--text-secondary)] text-sm">
-        <img src="/logo.png" alt={APP_NAME} className="h-12 w-12 rounded-xl shadow" />
+        <img src="/logo.svg" alt={APP_NAME} className="h-12 w-12 rounded-xl shadow" />
         <span>Opening your workspace...</span>
       </div>
     );
@@ -334,7 +559,13 @@ function AppShell() {
         requiresSetupCode={requiresSetupCode}
         onComplete={(u) => {
           setNeedsSetup(false);
-          void handleLogin(u);
+          try {
+            window.localStorage.setItem('lekhyra_onboarding_active', '1');
+          } catch {
+            // ignore storage errors
+          }
+          setOnboardingActive(true);
+          void handleLogin(u).then(() => navigate('/businesses'));
         }}
         onRestored={(warning) => {
           setNeedsSetup(false);
@@ -366,17 +597,47 @@ function AppShell() {
     );
   }
 
+  if (isLocked) {
+    return (
+      <AppLockScreen
+        user={user}
+        onUnlocked={(updatedUser) => {
+          setUser(updatedUser);
+          unlockWorkspace();
+        }}
+        onLogout={() => void handleLogout()}
+      />
+    );
+  }
+
   const activeBusiness = businesses.find((b) => b.id === selectedBusinessId) || null;
+  const openInvoice = (invoiceId: number) => navigate(`/invoices/${invoiceId}`);
+  const closeInvoice = () => navigate(pathForTab('invoices'));
+  const routeDenied = activeTab === 'backup' && user.role !== 'admin';
+  const routeLabels: Record<TabId, string> = {
+    dashboard: 'Overview',
+    invoices: 'Invoices',
+    receivables: 'Receivables',
+    gst: 'GST',
+    tds: 'TDS',
+    banking: 'Banking',
+    setup: 'Clients & Services',
+    businesses: 'Businesses',
+    reports: 'Reports',
+    backup: 'Backup & Recovery',
+    settings: 'Settings & Security',
+  };
 
   return (
-    <div className="h-screen flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Skip-to-content accessibility anchor */}
-      <a
-        href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[200] focus:rounded-lg focus:bg-[var(--accent-primary)] focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
-      >
-        Skip to main content
-      </a>
+    <AuthenticatedLayout>
+      {mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation"
+          className="fixed inset-0 z-30 bg-[var(--backdrop-scrim)] md:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
 
       <AppSidebar
         user={user}
@@ -385,23 +646,34 @@ function AppShell() {
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebar={toggleSidebar}
         onLogout={() => void handleLogout()}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
       />
 
       {/* Main Workspace Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+      <div className="w-0 flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Top Header */}
-        <header className="h-14 bg-[var(--bg-surface)] border-b border-[var(--border-default)] px-6 flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="min-h-14 bg-[var(--bg-surface)] border-b border-[var(--border-default)] px-4 py-2 lg:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <Button
+              size="icon"
+              variant="ghost"
+              className="md:hidden"
+              aria-label="Open navigation"
+              onClick={() => setMobileNavOpen(true)}
+            >
+              <List className="h-5 w-5" aria-hidden="true" />
+            </Button>
             <label
               htmlFor="active-business-select"
               className="text-xs font-semibold text-[var(--text-secondary)] whitespace-nowrap"
             >
               Active Business:
             </label>
-            <select
+            <Select
               id="active-business-select"
               aria-label="Active Business Entity"
-              className="border border-[var(--border-default)] rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] bg-[var(--bg-surface)] min-w-[230px] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]"
+              className="w-full sm:w-[320px]"
               value={selectedBusinessId ?? ''}
               onChange={(e) => void handleSwitchBusiness(Number(e.target.value))}
             >
@@ -412,19 +684,24 @@ function AppShell() {
                     {b.name} ({b.state_name})
                   </option>
                 ))}
-            </select>
-            <Button size="sm" variant="outline" onClick={() => setActiveTab('businesses')}>
-              My Businesses
+            </Select>
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              onClick={() => setActiveTab('businesses')}
+            >
+              Manage
             </Button>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 ml-auto">
             <Badge variant="success" className="hidden sm:inline-flex">
               <ShieldCheck className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
               <span>Works offline</span>
             </Badge>
 
-            {activeTab !== 'invoices' && (
+            {activeTab !== 'invoices' && user.role !== 'viewer' && (
               <Button
                 size="sm"
                 variant="primary"
@@ -439,14 +716,34 @@ function AppShell() {
               </Button>
             )}
 
-            <ThemeSwitcher />
+            <Button
+              size="sm"
+              variant="outline"
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              onClick={() => setShortcutsOpen(true)}
+            >
+              <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">Shortcuts</span>
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              title="Lock workspace (Ctrl+Shift+L)"
+              aria-label="Lock workspace"
+              onClick={lockWorkspace}
+            >
+              <LockKey className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Lock</span>
+            </Button>
           </div>
         </header>
 
         {updateBanner && updateBanner.latestVersion !== currentVersion && (
-          <div className="bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800/70 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
+          <div className="bg-amber-50 border-b border-amber-200 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
             <span>
-              <strong className="text-amber-700 dark:text-amber-300">
+              <strong className="text-amber-700">
                 {nativeState?.phase === 'downloaded' ? 'Update Ready:' : 'Update Available:'}
               </strong>{' '}
               {nativeState?.phase === 'downloading'
@@ -462,7 +759,7 @@ function AppShell() {
                     Restart &amp; Install v{updateBanner.latestVersion}
                   </Button>
                 ) : nativeState?.phase === 'downloading' ? (
-                  <span className="inline-flex items-center rounded-md border border-amber-300 dark:border-amber-700 bg-amber-100/70 dark:bg-amber-900/40 px-2.5 py-1 text-xs font-semibold tabular-nums">
+                  <span className="inline-flex items-center rounded-md border border-amber-300 bg-amber-100/70 px-2.5 py-1 text-xs font-semibold tabular-nums">
                     Downloading {nativeState.progressPercent ?? 0}%
                   </span>
                 ) : (
@@ -587,205 +884,283 @@ function AppShell() {
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 overflow-y-auto p-6 space-y-5 focus:outline-none"
+          className="flex-1 overflow-y-auto overflow-x-hidden space-y-4 px-4 py-4 focus:outline-none lg:px-5"
         >
-          {loadErrors.length > 0 && (
-            <Alert
-              variant="danger"
-              title="Some workspace data failed to load"
-              onRetry={() => {
-                void loadWorkspace();
-                if (selectedBusinessId) void loadBusinessContext(selectedBusinessId);
-              }}
-              action={
-                <Button size="sm" variant="ghost" onClick={() => setLoadErrors([])}>
-                  Dismiss
-                </Button>
-              }
-            >
-              {loadErrors.join('; ')}
-            </Alert>
-          )}
+          <Suspense
+            fallback={
+              <div className="p-6 text-sm text-[var(--text-muted)]">Loading workspace view...</div>
+            }
+          >
+            {user.role === 'admin' && onboardingActive && (
+              <OnboardingChecklist
+                hasBusiness={Boolean(activeBusiness)}
+                hasClient={clients.length > 0}
+                backupConfigured={settings.backupFolderConfigured}
+                onCreateBusiness={() => navigate('/businesses')}
+                onAddClient={() => navigate('/catalog')}
+                onCreateInvoice={() => navigate('/invoices/new')}
+                onDismiss={() => {
+                  setOnboardingActive(false);
+                  try {
+                    window.localStorage.removeItem('lekhyra_onboarding_active');
+                  } catch {
+                    // ignore storage errors
+                  }
+                }}
+              />
+            )}
 
-          {activeTab === 'dashboard' && activeBusiness && (
-            <DashboardPage
-              business={activeBusiness}
-              gstConfig={gstConfig}
-              onNavigate={(tab) => setActiveTab(tab as TabId)}
-              onOpenInvoice={(id) => setDetailInvoiceId(id)}
-            />
-          )}
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs">
+              <House className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+              <span className="text-[var(--text-muted)]">Workspace</span>
+              <span className="text-[var(--text-muted)]">/</span>
+              <span className="font-semibold text-[var(--text-primary)]">
+                {routeTab ? routeLabels[routeTab] : 'Not Found'}
+              </span>
+            </nav>
 
-          {activeTab !== 'businesses' &&
-            activeTab !== 'backup' &&
-            activeTab !== 'settings' &&
-            !activeBusiness && (
-              <Card className="max-w-xl mx-auto mt-8">
+            {routeDenied && (
+              <Card className="mx-auto mt-8 max-w-lg">
                 <CardHeader>
-                  <CardTitle>No Accessible Business Profile</CardTitle>
+                  <CardTitle>Access Denied</CardTitle>
                   <CardDescription>
-                    {businesses.length === 0
-                      ? 'Your ledger does not have any business entities yet. Create your own business profile or load optional sample data.'
-                      : 'You do not currently have access to any configured business profiles. Ask an administrator to assign access.'}
+                    This destination requires administrator access. No protected data was loaded.
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="flex flex-wrap gap-3">
-                  {user.role === 'admin' && (
-                    <Button variant="primary" onClick={() => setActiveTab('businesses')}>
-                      <Buildings className="h-4 w-4" aria-hidden="true" />
-                      <span>Create Business Profile</span>
-                    </Button>
-                  )}
-                  {user.role === 'admin' && businesses.length === 0 && (
-                    <Button
-                      variant="outline"
-                      disabled={loadingDemo}
-                      onClick={() => void handleLoadSampleData()}
-                    >
-                      <span>{loadingDemo ? 'Loading Sample Data...' : 'Load Sample Data'}</span>
-                    </Button>
-                  )}
+                <CardContent className="flex gap-2">
+                  <Button variant="primary" onClick={() => setActiveTab('dashboard')}>
+                    Return to Overview
+                  </Button>
                 </CardContent>
               </Card>
             )}
 
-          {activeTab === 'invoices' && selectedBusinessId && (
-            <InvoicesTab
-              businessId={selectedBusinessId}
-              businessName={activeBusiness?.name}
-              clients={clients}
-              services={services}
-              gstRates={gstRates}
-              tdsRules={tdsRules}
-              bankAccounts={bankAccounts}
-              templates={templates}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-              onOpenInvoice={(id) => setDetailInvoiceId(id)}
-              refreshTrigger={invoiceRefreshKey}
-              reviseRequest={reviseRequest}
-              newInvoiceTrigger={newInvoiceTrigger}
-            />
-          )}
-
-          {activeTab === 'gst' && selectedBusinessId && (
-            <GstTab
-              businessId={selectedBusinessId}
-              gstConfig={gstConfig}
-              gstRates={gstRates}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-            />
-          )}
-
-          {activeTab === 'tds' && selectedBusinessId && (
-            <TdsTab
-              businessId={selectedBusinessId}
-              tdsConfig={tdsConfig}
-              tdsRules={tdsRules}
-              clients={clients}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-            />
-          )}
-
-          {activeTab === 'banking' && selectedBusinessId && (
-            <BankingTab
-              businessId={selectedBusinessId}
-              bankAccounts={bankAccounts}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-            />
-          )}
-
-          {activeTab === 'setup' && selectedBusinessId && (
-            <SetupTab
-              businessId={selectedBusinessId}
-              clients={clients}
-              services={services}
-              templates={templates}
-              gstRates={gstRates}
-              tdsRules={tdsRules}
-              bankAccounts={bankAccounts}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-            />
-          )}
-
-          {activeTab === 'businesses' && (
-            <BusinessesPage
-              currentUser={user}
-              businesses={businesses}
-              activeBusiness={activeBusiness}
-              onSelectBusiness={(id) => setSelectedBusinessId(id)}
-              onNavigateTab={(tab) => setActiveTab(tab)}
-              onRefresh={loadWorkspace}
-              onServicesUpdated={
-                selectedBusinessId ? () => loadBusinessContext(selectedBusinessId) : undefined
-              }
-            />
-          )}
-
-          {activeTab === 'reports' && selectedBusinessId && (
-            <ReportsTab businessId={selectedBusinessId} clients={clients} />
-          )}
-
-          {activeTab === 'backup' && (
-            <BackupPage
-              currentUser={user}
-              settings={settings}
-              onSettingsUpdated={setSettings}
-              onDataRestored={async () => {
-                await loadWorkspace();
-                if (selectedBusinessId) {
-                  await loadBusinessContext(selectedBusinessId);
+            {!routeDenied && loadErrors.length > 0 && (
+              <Alert
+                variant="danger"
+                title="Some workspace data failed to load"
+                onRetry={() => {
+                  void loadWorkspace();
+                  if (selectedBusinessId) void loadBusinessContext(selectedBusinessId);
+                }}
+                action={
+                  <Button size="sm" variant="ghost" onClick={() => setLoadErrors([])}>
+                    Dismiss
+                  </Button>
                 }
-              }}
-            />
-          )}
+              >
+                {loadErrors.join('; ')}
+              </Alert>
+            )}
 
-          {activeTab === 'settings' && (
-            <SettingsPage currentUser={user} settings={settings} onSettingsUpdated={setSettings} />
-          )}
+            {!routeTab && (
+              <Card className="mx-auto mt-8 max-w-lg">
+                <CardHeader>
+                  <CardTitle>Page Not Found</CardTitle>
+                  <CardDescription>
+                    The requested destination does not exist in this version of Lekhyra.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button variant="primary" onClick={() => setActiveTab('dashboard')}>
+                    Return to Overview
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
+
+            {!routeDenied && routeTab === 'dashboard' && activeBusiness && (
+              <DashboardPage
+                business={activeBusiness}
+                gstConfig={gstConfig}
+                onNavigate={(tab) => setActiveTab(tab as TabId)}
+                onNavigatePath={(path) => navigate(path)}
+                onOpenInvoice={openInvoice}
+                backupConfigured={settings.backupFolderConfigured}
+                userRole={user.role}
+              />
+            )}
+
+            {!routeDenied &&
+              activeTab !== 'businesses' &&
+              activeTab !== 'backup' &&
+              activeTab !== 'settings' &&
+              !activeBusiness && (
+                <Card className="max-w-xl mx-auto mt-8">
+                  <CardHeader>
+                    <CardTitle>No Accessible Business Profile</CardTitle>
+                    <CardDescription>
+                      {businesses.length === 0
+                        ? 'Your ledger does not have any business entities yet. Create your own business profile or load optional sample data.'
+                        : 'You do not currently have access to any configured business profiles. Ask an administrator to assign access.'}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex flex-wrap gap-3">
+                    {user.role === 'admin' && (
+                      <Button variant="primary" onClick={() => setActiveTab('businesses')}>
+                        <Buildings className="h-4 w-4" aria-hidden="true" />
+                        <span>Create Business Profile</span>
+                      </Button>
+                    )}
+                    {user.role === 'admin' && businesses.length === 0 && (
+                      <Button
+                        variant="outline"
+                        disabled={loadingDemo}
+                        onClick={() => void handleLoadSampleData()}
+                      >
+                        <span>{loadingDemo ? 'Loading Sample Data...' : 'Load Sample Data'}</span>
+                      </Button>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
+            {!routeDenied &&
+              activeTab === 'invoices' &&
+              selectedBusinessId &&
+              (() => {
+                const params = new URLSearchParams(location.search);
+                const initialStatusFilter = params.get('status') || 'ALL';
+                const initialFromDate = params.get('from') || '';
+                const initialToDate = params.get('to') || '';
+                return (
+                  <InvoicesTab
+                    businessId={selectedBusinessId}
+                    businessName={activeBusiness?.name}
+                    invoicePrefix={activeBusiness?.invoice_prefix}
+                    nextInvoiceSeq={activeBusiness?.next_invoice_seq}
+                    seqPadding={activeBusiness?.seq_padding}
+                    clients={clients}
+                    services={services}
+                    gstRates={gstRates}
+                    tdsRules={tdsRules}
+                    bankAccounts={bankAccounts}
+                    templates={templates}
+                    onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+                    onOpenInvoice={openInvoice}
+                    refreshTrigger={invoiceRefreshKey}
+                    reviseRequest={reviseRequest}
+                    newInvoiceTrigger={newInvoiceTrigger}
+                    initialStatusFilter={initialStatusFilter}
+                    initialFromDate={initialFromDate}
+                    initialToDate={initialToDate}
+                    filterSyncKey={location.search}
+                    readOnly={user.role === 'viewer'}
+                    onNavigate={(path) => navigate(path)}
+                  />
+                );
+              })()}
+
+            {!routeDenied && activeTab === 'receivables' && activeBusiness && (
+              <ReceivablesPage
+                business={activeBusiness}
+                clients={clients}
+                bankAccounts={bankAccounts}
+                canWrite={user.role !== 'viewer'}
+                onOpenInvoice={openInvoice}
+              />
+            )}
+
+            {!routeDenied && activeTab === 'gst' && selectedBusinessId && (
+              <GstTab
+                businessId={selectedBusinessId}
+                gstConfig={gstConfig}
+                gstRates={gstRates}
+                onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+              />
+            )}
+
+            {!routeDenied && activeTab === 'tds' && selectedBusinessId && (
+              <TdsTab
+                businessId={selectedBusinessId}
+                tdsConfig={tdsConfig}
+                tdsRules={tdsRules}
+                clients={clients}
+                onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+              />
+            )}
+
+            {!routeDenied && activeTab === 'banking' && selectedBusinessId && (
+              <BankingTab
+                businessId={selectedBusinessId}
+                bankAccounts={bankAccounts}
+                onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+              />
+            )}
+
+            {!routeDenied &&
+              activeTab === 'setup' &&
+              selectedBusinessId &&
+              (() => {
+                const selectedClientId = clientIdFromPath(location.pathname);
+                if (selectedClientId !== null) {
+                  return (
+                    <ClientDetailPage
+                      businessId={selectedBusinessId}
+                      clientId={selectedClientId}
+                      onBack={() => navigate('/catalog')}
+                      onOpenInvoice={openInvoice}
+                    />
+                  );
+                }
+                return (
+                  <SetupTab
+                    businessId={selectedBusinessId}
+                    clients={clients}
+                    services={services}
+                    templates={templates}
+                    gstRates={gstRates}
+                    tdsRules={tdsRules}
+                    bankAccounts={bankAccounts}
+                    onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+                    onOpenClient={(id) => navigate(`/clients/${id}`)}
+                  />
+                );
+              })()}
+
+            {!routeDenied && activeTab === 'businesses' && (
+              <BusinessesPage
+                currentUser={user}
+                businesses={businesses}
+                activeBusiness={activeBusiness}
+                onSelectBusiness={(id) => setSelectedBusinessId(id)}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+                onRefresh={loadWorkspace}
+                onServicesUpdated={
+                  selectedBusinessId ? () => loadBusinessContext(selectedBusinessId) : undefined
+                }
+              />
+            )}
+
+            {!routeDenied && activeTab === 'reports' && selectedBusinessId && (
+              <ReportsTab businessId={selectedBusinessId} clients={clients} />
+            )}
+
+            {!routeDenied && activeTab === 'backup' && (
+              <BackupPage
+                currentUser={user}
+                settings={settings}
+                onSettingsUpdated={setSettings}
+                onDataRestored={async () => {
+                  await loadWorkspace();
+                  if (selectedBusinessId) {
+                    await loadBusinessContext(selectedBusinessId);
+                  }
+                }}
+              />
+            )}
+
+            {!routeDenied && activeTab === 'settings' && (
+              <SettingsPage
+                currentUser={user}
+                settings={settings}
+                onSettingsUpdated={setSettings}
+                onUserUpdated={setUser}
+              />
+            )}
+          </Suspense>
         </main>
-
-        <footer className="bg-[var(--bg-surface)] border-t border-[var(--border-default)] px-6 py-2 text-xs text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <span className="min-w-0">{STATUTORY_DISCLAIMER}</span>
-          <div className="flex items-center gap-3 shrink-0 font-medium">
-            <button
-              type="button"
-              onClick={() => setLegalDoc('disclaimer')}
-              className="hover:text-[var(--accent-primary)] underline underline-offset-2"
-            >
-              CA / Tax Notice
-            </button>
-            <button
-              type="button"
-              onClick={() => setLegalDoc('terms')}
-              className="hover:text-[var(--accent-primary)] underline underline-offset-2"
-            >
-              Terms
-            </button>
-            <button
-              type="button"
-              onClick={() => setLegalDoc('privacy')}
-              className="hover:text-[var(--accent-primary)] underline underline-offset-2"
-            >
-              Privacy
-            </button>
-            <button
-              type="button"
-              onClick={() => setLegalDoc('licenses')}
-              className="hover:text-[var(--accent-primary)] underline underline-offset-2"
-            >
-              Licenses
-            </button>
-          </div>
-        </footer>
       </div>
-
-      <LegalModal
-        open={Boolean(legalDoc)}
-        initialDoc={legalDoc ?? 'disclaimer'}
-        onOpenChange={(open) => {
-          if (!open) setLegalDoc(null);
-        }}
-      />
 
       <DirectoryPickerDialog
         open={bannerDirPickerOpen}
@@ -818,6 +1193,8 @@ function AppShell() {
         }}
       />
 
+      <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+
       <PdfPreviewModal
         item={pdfPreview}
         onClose={() => {
@@ -833,26 +1210,53 @@ function AppShell() {
           businessId={selectedBusinessId}
           invoiceId={detailInvoiceId}
           templates={templates}
-          onClose={() => setDetailInvoiceId(null)}
+          onClose={closeInvoice}
           onUpdated={() => {
             setInvoiceRefreshKey((k) => k + 1);
             void loadWorkspace();
           }}
           onModifyInvoice={(id) => {
             setDetailInvoiceId(null);
-            setActiveTab('invoices');
-            setReviseRequest({ invoiceId: id, nonce: Date.now() });
+            navigate(`/invoices/${id}/edit`);
+            setReviseRequest({ invoiceId: id, mode: 'revise', nonce: Date.now() });
+          }}
+          onDuplicateInvoice={(id) => {
+            setDetailInvoiceId(null);
+            navigate(`/invoices/new?duplicate=${id}`);
+            setReviseRequest({ invoiceId: id, mode: 'duplicate', nonce: Date.now() });
+          }}
+          onBillNextMonth={(id) => {
+            setDetailInvoiceId(null);
+            navigate(`/invoices/new?nextMonth=${id}`);
+            setReviseRequest({ invoiceId: id, mode: 'next_month', nonce: Date.now() });
+          }}
+          onCreateCreditNote={(id) => {
+            setDetailInvoiceId(null);
+            navigate(`/invoices/new?creditNote=${id}`);
+            setReviseRequest({ invoiceId: id, mode: 'credit_note', nonce: Date.now() });
           }}
         />
       )}
-    </div>
+    </AuthenticatedLayout>
   );
 }
 
 export function App() {
+  if (window.location.pathname === '/design-system') {
+    return (
+      <ToastProvider>
+        <Suspense fallback={null}>
+          <DesignSystemPage />
+        </Suspense>
+      </ToastProvider>
+    );
+  }
+
   return (
     <ToastProvider>
-      <AppShell />
+      <BrowserRouter>
+        <AppShell />
+      </BrowserRouter>
     </ToastProvider>
   );
 }

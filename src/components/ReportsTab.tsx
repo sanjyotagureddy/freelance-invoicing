@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/
 import { EmptyState } from './ui/empty-state';
 import { Input, Label, Select } from './ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
+import { TabsList } from './ui/tabs';
 
 interface ReportColumn {
   key: string;
@@ -21,6 +22,7 @@ interface ReportResult {
   title: string;
   businessName: string;
   generatedAt: string;
+  calculationBasis?: string;
   columns: ReportColumn[];
   rows: Record<string, string | number>[];
   totals: Record<string, string | number>;
@@ -37,16 +39,85 @@ interface AuditLog {
   created_at: string;
 }
 
-const REPORTS = [
-  { id: 'gst-collected', label: 'GST Collected Report' },
-  { id: 'gst-rate-wise', label: 'GST Rate-Wise Report' },
-  { id: 'gstr1-summary', label: 'GSTR-1 Table-Wise Summary' },
-  { id: 'tds-receivable', label: 'TDS Receivable Report' },
-  { id: 'tds-reconciliation', label: 'TDS Reconciliation Report' },
-  { id: 'client-tds', label: 'Client-Wise TDS Report' },
-  { id: 'bank-payments', label: 'Bank Account-Wise Payment Report' },
-  { id: 'fy-tax-summary', label: 'Financial-Year Tax Summary' },
-] as const;
+const REPORT_CATEGORIES: Array<{
+  category: string;
+  items: Array<{ id: string; label: string; desc: string }>;
+}> = [
+  {
+    category: 'Revenue & Invoices',
+    items: [
+      {
+        id: 'revenue-summary',
+        label: 'Monthly Revenue Summary',
+        desc: 'Taxable, GST & net revenue by month',
+      },
+      {
+        id: 'invoice-register',
+        label: 'Invoice Register',
+        desc: 'All non-draft invoices with balances',
+      },
+    ],
+  },
+  {
+    category: 'Collections & Receivables',
+    items: [
+      {
+        id: 'collections',
+        label: 'Collections Report',
+        desc: 'Confirmed payments & unapplied credits',
+      },
+      {
+        id: 'receivables-aging',
+        label: 'Receivables Aging',
+        desc: 'Open invoices & overdue aging',
+      },
+    ],
+  },
+  {
+    category: 'GST Compliance',
+    items: [
+      { id: 'gst-collected', label: 'GST Collected Report', desc: 'CGST, SGST & IGST collected' },
+      { id: 'gst-rate-wise', label: 'GST Rate-Wise Report', desc: 'Breakdown by GST rate slab' },
+      {
+        id: 'gstr1-summary',
+        label: 'GSTR-1 Table-Wise Summary',
+        desc: 'B2B, B2C & Credit/Debit Notes',
+      },
+    ],
+  },
+  {
+    category: 'TDS, Banking & FY',
+    items: [
+      {
+        id: 'tds-receivable',
+        label: 'TDS Receivable Report',
+        desc: 'TDS deducted & Form 16A status',
+      },
+      {
+        id: 'tds-reconciliation',
+        label: 'TDS Reconciliation Report',
+        desc: 'Deducted vs Form 16A claimed',
+      },
+      {
+        id: 'client-tds',
+        label: 'Client-Wise TDS Report',
+        desc: 'Client TDS credits & certificates',
+      },
+      {
+        id: 'bank-payments',
+        label: 'Bank Account-Wise Payments',
+        desc: 'Deposits grouped by bank account',
+      },
+      {
+        id: 'fy-tax-summary',
+        label: 'Financial-Year Tax Summary',
+        desc: 'Annual GST, TDS & net summary',
+      },
+    ],
+  },
+];
+
+const REPORTS = REPORT_CATEGORIES.flatMap((c) => c.items);
 
 interface Props {
   businessId: number;
@@ -54,7 +125,8 @@ interface Props {
 }
 
 export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
-  const [reportType, setReportType] = useState<string>('gst-collected');
+  const [selectedCategory, setSelectedCategory] = useState<string>('Revenue & Invoices');
+  const [reportType, setReportType] = useState<string>('revenue-summary');
   const [financialYear, setFinancialYear] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -124,6 +196,51 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
         </Alert>
       )}
 
+      <div className="space-y-3">
+        <TabsList
+          ariaLabel="Report categories"
+          value={selectedCategory}
+          onChange={(cat) => {
+            setSelectedCategory(cat);
+            const group = REPORT_CATEGORIES.find((c) => c.category === cat);
+            if (group && !group.items.some((i) => i.id === reportType)) {
+              setReportType(group.items[0].id);
+            }
+          }}
+          items={REPORT_CATEGORIES.map((c) => ({
+            id: c.category,
+            label: c.category,
+            badge: c.items.length,
+          }))}
+        />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5">
+          {(
+            REPORT_CATEGORIES.find((c) => c.category === selectedCategory)?.items ??
+            REPORT_CATEGORIES[0].items
+          ).map((item) => {
+            const active = reportType === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setReportType(item.id)}
+                className={`text-left rounded-xl px-3.5 py-2.5 transition-colors border ${
+                  active
+                    ? 'bg-[var(--accent-primary-soft)] border-[var(--accent-primary)] text-[var(--text-primary)] shadow-sm'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
+                }`}
+              >
+                <div className="text-xs font-semibold leading-tight">{item.label}</div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                  {item.desc}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
           <div>
@@ -133,10 +250,11 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
                 weight="duotone"
                 aria-hidden="true"
               />
-              <span>Tax, TDS &amp; Banking Reports</span>
+              <span>{report?.title || 'Financial & Compliance Reports'}</span>
             </CardTitle>
             <CardDescription>
-              Filter by Financial Year, Date Range, or Client and export offline
+              {report?.calculationBasis ||
+                'Filter by Financial Year, Date Range, or Client and export offline'}
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">

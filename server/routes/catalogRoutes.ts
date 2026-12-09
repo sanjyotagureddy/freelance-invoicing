@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { findStateByCode, validateGstinAndPan } from '../../shared/indianStates.js';
 import { logAudit, withTransaction } from '../db/database.js';
 import type { DbContext } from '../services/backupService.js';
+import { listPayments } from '../services/paymentService.js';
+import { getClientStatement } from '../services/receivablesService.js';
 import {
   decryptSensitiveText,
   encryptSensitiveText,
@@ -295,6 +297,102 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
     }
   });
 
+  const parseTagsJson = (raw: unknown): string[] => {
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const normalizeTags = (tags?: string[]): string[] => {
+    if (!tags) return [];
+    const seen = new Set<string>();
+    const clean: string[] = [];
+    for (const raw of tags) {
+      const val = raw.trim();
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      clean.push(val);
+    }
+    return clean;
+  };
+
+  const hydrateClients = (db: DbContext['db'], businessId: number, rows: Record<string, any>[]) => {
+    const contactRows = db
+      .prepare(
+        `SELECT id, client_id, business_id, name, role_title, email, phone, is_primary
+         FROM client_contacts
+         WHERE business_id = ?
+         ORDER BY is_primary DESC, id ASC`
+      )
+      .all(businessId) as Array<Record<string, any>>;
+
+    const contactsByClient = new Map<number, Array<Record<string, any>>>();
+    for (const row of contactRows) {
+      const list = contactsByClient.get(Number(row.client_id)) || [];
+      list.push({
+        ...row,
+        is_primary: Boolean(row.is_primary),
+      });
+      contactsByClient.set(Number(row.client_id), list);
+    }
+
+    return rows.map((c) => ({
+      ...c,
+      tags: parseTagsJson(c.tags_json),
+      contacts: contactsByClient.get(Number(c.id)) || [],
+    }));
+  };
+
+  const syncClientContacts = (
+    db: DbContext['db'],
+    businessId: number,
+    clientId: number,
+    contacts: Array<{
+      name: string;
+      role_title?: string | null;
+      email?: string | null;
+      phone?: string | null;
+      is_primary?: boolean;
+    }>
+  ) => {
+    db.prepare('DELETE FROM client_contacts WHERE business_id = ? AND client_id = ?').run(
+      businessId,
+      clientId
+    );
+    if (contacts.length === 0) return;
+    let primaryAssigned = false;
+    const normalized = contacts.map((ct, idx) => {
+      const wantsPrimary = Boolean(ct.is_primary) && !primaryAssigned;
+      if (wantsPrimary) primaryAssigned = true;
+      return { ...ct, _isPrimary: wantsPrimary, _idx: idx };
+    });
+    if (!primaryAssigned) normalized[0]._isPrimary = true;
+
+    const stmt = db.prepare(
+      `INSERT INTO client_contacts (client_id, business_id, name, role_title, email, phone, is_primary)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const ct of normalized) {
+      stmt.run(
+        clientId,
+        businessId,
+        ct.name.trim(),
+        ct.role_title?.trim() || null,
+        ct.email?.trim() || null,
+        ct.phone?.trim() || null,
+        ct._isPrimary ? 1 : 0
+      );
+    }
+  };
+
   // =========================================================================
   // CLIENTS, SERVICES & TEMPLATES
   // =========================================================================
@@ -303,13 +401,21 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
     try {
       const businessId = parseId(req.params.businessId);
       if (!getBusinessOr404(db, businessId, res)) return;
-      const clients = db
+      const rows = db
         .prepare('SELECT * FROM clients WHERE business_id = ? ORDER BY name ASC')
-        .all(businessId);
-      res.json({ clients });
+        .all(businessId) as Record<string, any>[];
+      res.json({ clients: hydrateClients(db, businessId, rows) });
     } catch (err: unknown) {
       sendRouteError(res, err);
     }
+  });
+
+  const clientContactSchema = z.object({
+    name: z.string().trim().min(1).max(120),
+    role_title: z.string().trim().max(80).nullable().optional(),
+    email: z.string().trim().max(160).nullable().optional(),
+    phone: z.string().trim().max(40).nullable().optional(),
+    is_primary: z.boolean().optional(),
   });
 
   const clientSchema = z.object({
@@ -330,6 +436,9 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       .nullable()
       .optional(),
     preferred_bank_account_id: z.number().int().positive().nullable().optional(),
+    notes: z.string().max(4000).nullable().optional(),
+    tags: z.array(z.string().trim().min(1).max(40)).max(25).optional(),
+    contacts: z.array(clientContactSchema).max(20).optional(),
     is_active: z.boolean().optional(),
   });
 
@@ -361,41 +470,64 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
       if (taxIdCheck.error) {
         throw badRequest(taxIdCheck.error.message, 'VALIDATION_ERROR', [taxIdCheck.error]);
       }
-      const info = db
-        .prepare(
-          `INSERT INTO clients (
-            business_id, name, email, phone, billing_address, state_code, state_name,
-            pan, gstin, gst_treatment, default_gst_rate_id, default_tds_rule_id,
-            tds_override_mode, preferred_bank_account_id, is_active
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
+
+      const cleanTags = normalizeTags(data.tags);
+      const primaryContact = data.contacts?.find((c) => c.is_primary) || data.contacts?.[0] || null;
+      const resolvedEmail = data.email?.trim() || primaryContact?.email?.trim() || null;
+      const resolvedPhone = data.phone?.trim() || primaryContact?.phone?.trim() || null;
+
+      const clientId = withTransaction(db, () => {
+        const info = db
+          .prepare(
+            `INSERT INTO clients (
+              business_id, name, email, phone, billing_address, state_code, state_name,
+              pan, gstin, gst_treatment, default_gst_rate_id, default_tds_rule_id,
+              tds_override_mode, preferred_bank_account_id, notes, tags_json, is_active
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            businessId,
+            data.name,
+            resolvedEmail,
+            resolvedPhone,
+            data.billing_address,
+            stateCode,
+            stateName,
+            data.pan ? data.pan.trim().toUpperCase() : null,
+            data.gstin ? data.gstin.trim().toUpperCase() : null,
+            data.gst_treatment,
+            data.default_gst_rate_id ?? null,
+            data.default_tds_rule_id ?? null,
+            data.tds_override_mode ?? null,
+            data.preferred_bank_account_id ?? null,
+            data.notes?.trim() || null,
+            JSON.stringify(cleanTags),
+            data.is_active === false ? 0 : 1
+          );
+        const createdId = Number(info.lastInsertRowid);
+        if (data.contacts && data.contacts.length > 0) {
+          syncClientContacts(db, businessId, createdId, data.contacts);
+        }
+        logAudit(db, {
           businessId,
-          data.name,
-          data.email ?? null,
-          data.phone ?? null,
-          data.billing_address,
-          stateCode,
-          stateName,
-          data.pan ? data.pan.trim().toUpperCase() : null,
-          data.gstin ? data.gstin.trim().toUpperCase() : null,
-          data.gst_treatment,
-          data.default_gst_rate_id ?? null,
-          data.default_tds_rule_id ?? null,
-          data.tds_override_mode ?? null,
-          data.preferred_bank_account_id ?? null,
-          data.is_active === false ? 0 : 1
-        );
-      const clientId = Number(info.lastInsertRowid);
-      logAudit(db, {
-        businessId,
-        entityType: 'client',
-        entityId: clientId,
-        action: 'CREATE',
-        changedBy: req.authUser!.username,
-        newValues: { name: data.name, gstin: data.gstin },
+          entityType: 'client',
+          entityId: createdId,
+          action: 'CREATE',
+          changedBy: req.authUser!.username,
+          newValues: {
+            name: data.name,
+            gstin: data.gstin,
+            contactCount: data.contacts?.length || 0,
+            tags: cleanTags,
+          },
+        });
+        return createdId;
       });
-      const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
+      const row = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId) as Record<
+        string,
+        any
+      >;
+      const [client] = hydrateClients(db, businessId, [row]);
       res.status(201).json({ client });
     } catch (err: unknown) {
       sendRouteError(res, err);
@@ -437,51 +569,83 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         throw badRequest(taxIdCheck.error.message, 'VALIDATION_ERROR', [taxIdCheck.error]);
       }
 
-      db.prepare(
-        `UPDATE clients SET name = ?, email = ?, phone = ?, billing_address = ?, state_code = ?,
-         state_name = ?, pan = ?, gstin = ?, gst_treatment = ?, default_gst_rate_id = ?,
-         default_tds_rule_id = ?, tds_override_mode = ?, preferred_bank_account_id = ?,
-         is_active = ?, updated_at = datetime('now')
-         WHERE id = ? AND business_id = ?`
-      ).run(
-        data.name ?? existing.name,
-        data.email !== undefined ? data.email : existing.email,
-        data.phone !== undefined ? data.phone : existing.phone,
-        data.billing_address ?? existing.billing_address,
-        stateCode,
-        stateName,
-        data.pan !== undefined ? (data.pan ? data.pan.trim().toUpperCase() : null) : existing.pan,
-        data.gstin !== undefined
-          ? data.gstin
-            ? data.gstin.trim().toUpperCase()
-            : null
-          : existing.gstin,
-        data.gst_treatment ?? existing.gst_treatment,
-        data.default_gst_rate_id !== undefined
-          ? data.default_gst_rate_id
-          : existing.default_gst_rate_id,
-        data.default_tds_rule_id !== undefined
-          ? data.default_tds_rule_id
-          : existing.default_tds_rule_id,
-        data.tds_override_mode !== undefined ? data.tds_override_mode : existing.tds_override_mode,
-        data.preferred_bank_account_id !== undefined
-          ? data.preferred_bank_account_id
-          : existing.preferred_bank_account_id,
-        data.is_active !== undefined ? (data.is_active ? 1 : 0) : existing.is_active,
-        clientId,
-        businessId
-      );
+      const nextTagsJson =
+        data.tags !== undefined
+          ? JSON.stringify(normalizeTags(data.tags))
+          : existing.tags_json || '[]';
+      const nextNotes = data.notes !== undefined ? data.notes?.trim() || null : existing.notes;
+      const primaryContact =
+        data.contacts && data.contacts.length > 0
+          ? data.contacts.find((c) => c.is_primary) || data.contacts[0]
+          : null;
+      const nextEmail =
+        data.email !== undefined
+          ? data.email?.trim() || primaryContact?.email?.trim() || null
+          : existing.email || primaryContact?.email?.trim() || null;
+      const nextPhone =
+        data.phone !== undefined
+          ? data.phone?.trim() || primaryContact?.phone?.trim() || null
+          : existing.phone || primaryContact?.phone?.trim() || null;
 
-      logAudit(db, {
-        businessId,
-        entityType: 'client',
-        entityId: clientId,
-        action: 'UPDATE',
-        changedBy: req.authUser!.username,
-        newValues: data,
+      withTransaction(db, () => {
+        db.prepare(
+          `UPDATE clients SET name = ?, email = ?, phone = ?, billing_address = ?, state_code = ?,
+           state_name = ?, pan = ?, gstin = ?, gst_treatment = ?, default_gst_rate_id = ?,
+           default_tds_rule_id = ?, tds_override_mode = ?, preferred_bank_account_id = ?,
+           notes = ?, tags_json = ?, is_active = ?, updated_at = datetime('now')
+           WHERE id = ? AND business_id = ?`
+        ).run(
+          data.name ?? existing.name,
+          nextEmail,
+          nextPhone,
+          data.billing_address ?? existing.billing_address,
+          stateCode,
+          stateName,
+          data.pan !== undefined ? (data.pan ? data.pan.trim().toUpperCase() : null) : existing.pan,
+          data.gstin !== undefined
+            ? data.gstin
+              ? data.gstin.trim().toUpperCase()
+              : null
+            : existing.gstin,
+          data.gst_treatment ?? existing.gst_treatment,
+          data.default_gst_rate_id !== undefined
+            ? data.default_gst_rate_id
+            : existing.default_gst_rate_id,
+          data.default_tds_rule_id !== undefined
+            ? data.default_tds_rule_id
+            : existing.default_tds_rule_id,
+          data.tds_override_mode !== undefined
+            ? data.tds_override_mode
+            : existing.tds_override_mode,
+          data.preferred_bank_account_id !== undefined
+            ? data.preferred_bank_account_id
+            : existing.preferred_bank_account_id,
+          nextNotes,
+          nextTagsJson,
+          data.is_active !== undefined ? (data.is_active ? 1 : 0) : existing.is_active,
+          clientId,
+          businessId
+        );
+
+        if (data.contacts !== undefined) {
+          syncClientContacts(db, businessId, clientId, data.contacts);
+        }
+
+        logAudit(db, {
+          businessId,
+          entityType: 'client',
+          entityId: clientId,
+          action: 'UPDATE',
+          changedBy: req.authUser!.username,
+          newValues: data,
+        });
       });
 
-      const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
+      const row = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId) as Record<
+        string,
+        any
+      >;
+      const [client] = hydrateClients(db, businessId, [row]);
       res.json({ client });
     } catch (err: unknown) {
       sendRouteError(res, err);
@@ -539,6 +703,79 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         oldValues: { name: existing.name },
       });
       res.json({ deletedClientId: clientId });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
+    }
+  });
+
+  router.get('/businesses/:businessId/clients/:clientId/summary', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const clientId = parseId(req.params.clientId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+
+      const row = db
+        .prepare('SELECT * FROM clients WHERE id = ? AND business_id = ?')
+        .get(clientId, businessId) as Record<string, any> | undefined;
+      if (!row) return res.status(404).json({ error: 'Client not found' });
+
+      const [client] = hydrateClients(db, businessId, [row]);
+
+      const invoices = db
+        .prepare(
+          `SELECT id, invoice_number, invoice_date, due_date,
+                  COALESCE(document_type, 'INVOICE') AS document_type,
+                  status, gross_invoice_amount_paise, net_payable_paise,
+                  actual_cash_received_paise, remaining_balance_paise
+           FROM invoices
+           WHERE business_id = ? AND client_id = ?
+           ORDER BY invoice_date DESC, id DESC`
+        )
+        .all(businessId, clientId) as Array<Record<string, any>>;
+
+      const payments = listPayments(db, businessId, {
+        clientId,
+        includeReversed: true,
+      });
+
+      const statement = getClientStatement(db, businessId, clientId);
+
+      const nonDraftNonCancelled = invoices.filter(
+        (i) => i.status !== 'DRAFT' && i.status !== 'CANCELLED'
+      );
+      const totalInvoicedPaise = nonDraftNonCancelled.reduce((sum, i) => {
+        const amt = Number(i.net_payable_paise || 0);
+        return i.document_type === 'CREDIT_NOTE' ? sum - amt : sum + amt;
+      }, 0);
+      const totalCollectedPaise = payments
+        .filter((p) => p.is_reversed === 0)
+        .reduce((sum, p) => sum + Number(p.amount_paise || 0), 0);
+      const outstandingPaise = nonDraftNonCancelled
+        .filter((i) => i.document_type !== 'CREDIT_NOTE')
+        .reduce((sum, i) => sum + Number(i.remaining_balance_paise || 0), 0);
+      const unappliedCreditPaise = statement.totalUnappliedPaise;
+      const openInvoiceCount = nonDraftNonCancelled.filter(
+        (i) => i.document_type !== 'CREDIT_NOTE' && Number(i.remaining_balance_paise || 0) > 0
+      ).length;
+
+      res.json({
+        summary: {
+          client,
+          totals: {
+            totalInvoicedPaise,
+            totalCollectedPaise,
+            outstandingPaise,
+            unappliedCreditPaise,
+            invoiceCount: invoices.length,
+            openInvoiceCount,
+            paymentCount: payments.filter((p) => p.is_reversed === 0).length,
+          },
+          invoices,
+          payments,
+          statement,
+        },
+      });
     } catch (err: unknown) {
       sendRouteError(res, err);
     }

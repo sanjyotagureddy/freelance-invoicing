@@ -1,8 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowCounterClockwise,
   CheckCircle,
   Copy,
+  FilePlus,
   Database,
   Eye,
   EyeSlash,
@@ -41,7 +42,7 @@ export function FirstRunSetupPage({
   onComplete: (user: UserDTO) => void;
   onRestored?: (warning?: string | null) => void;
 }) {
-  const [step, setStep] = useState<'account' | 'backup' | 'restore'>('account');
+  const [step, setStep] = useState<'welcome' | 'account' | 'backup' | 'restore'>('welcome');
   const [createdUser, setCreatedUser] = useState<UserDTO | null>(null);
   const [setupDirPickerOpen, setSetupDirPickerOpen] = useState(false);
   const fileUploadRef = useRef<HTMLInputElement>(null);
@@ -76,6 +77,44 @@ export function FirstRunSetupPage({
   const [recoveryKid, setRecoveryKid] = useState<string | null>(null);
   const [loadingRecoveryCode, setLoadingRecoveryCode] = useState(false);
   const [copiedRecovery, setCopiedRecovery] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem('lekhyra_setup_draft');
+      if (!raw) return;
+      const draft = JSON.parse(raw) as {
+        username?: string;
+        fullName?: string;
+        loadDemoData?: boolean;
+        acceptedTerms?: boolean;
+        backupDirectory?: string;
+      };
+      if (draft.username) setUsername(draft.username);
+      if (draft.fullName) setFullName(draft.fullName);
+      if (typeof draft.loadDemoData === 'boolean') setLoadDemoData(draft.loadDemoData);
+      if (typeof draft.acceptedTerms === 'boolean') setAcceptedTerms(draft.acceptedTerms);
+      if (draft.backupDirectory) setBackupDirectory(draft.backupDirectory);
+    } catch {
+      // ignore malformed or unavailable local draft state
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'lekhyra_setup_draft',
+        JSON.stringify({
+          username,
+          fullName,
+          loadDemoData,
+          acceptedTerms,
+          backupDirectory,
+        })
+      );
+    } catch {
+      // setup remains usable without localStorage
+    }
+  }, [username, fullName, loadDemoData, acceptedTerms, backupDirectory]);
 
   const handleRevealRecoveryCode = async () => {
     setLoadingRecoveryCode(true);
@@ -263,6 +302,11 @@ export function FirstRunSetupPage({
           autoBackupFrequency: 'daily',
         }),
       });
+      try {
+        window.localStorage.removeItem('lekhyra_setup_draft');
+      } catch {
+        // setup completion does not depend on storage cleanup
+      }
       onComplete(createdUser);
     } catch (err) {
       setBackupError(err instanceof Error ? err.message : 'Could not save backup folder.');
@@ -281,32 +325,34 @@ export function FirstRunSetupPage({
       </div>
 
       <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
-        <div className="text-white space-y-5 p-2">
-          <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-3 py-1 text-xs font-medium text-emerald-200">
+        <div className="text-[var(--text-primary)] space-y-5 p-2">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[var(--status-success-bg)] border border-[var(--status-success-border)] px-3 py-1 text-xs font-medium text-[var(--status-success)]">
             <HardDrive className="h-3.5 w-3.5" weight="duotone" aria-hidden="true" />
             <span>First-Run Workstation Setup · Works offline</span>
           </div>
 
           <div className="flex items-center gap-4">
-            <div className="rounded-2xl bg-white/10 p-1.5 ring-1 ring-white/20 shadow-lg shrink-0">
-              <img src="/logo.png" alt={APP_NAME} className="h-12 w-12 rounded-xl block" />
+            <div className="rounded-2xl bg-white/80 p-1.5 ring-1 ring-[var(--border-default)] shadow-sm shrink-0">
+              <img src="/logo.svg" alt={APP_NAME} className="h-12 w-12 rounded-xl block" />
             </div>
             <div>
-              <h1 className="text-3xl font-bold tracking-tight text-white">{APP_NAME}</h1>
-              <p className="text-[var(--sidebar-text)] text-sm">{APP_TAGLINE}</p>
+              <h1 className="text-3xl font-bold tracking-tight text-[var(--text-primary)]">
+                {APP_NAME}
+              </h1>
+              <p className="text-[var(--text-secondary)] text-sm">{APP_TAGLINE}</p>
             </div>
           </div>
 
-          <p className="text-[var(--sidebar-text)] text-sm leading-relaxed">
+          <p className="text-[var(--text-secondary)] text-sm leading-relaxed">
             No pre-configured passwords exist on this installation. Create a dedicated local
             administrator account to unlock your encrypted workspace, then configure a safe local or
             cloud-synced backup folder.
           </p>
 
-          <div className="space-y-3 text-xs text-[var(--sidebar-text)] pt-1">
+          <div className="space-y-3 text-xs text-[var(--text-secondary)] pt-1">
             <div className="flex items-center gap-2.5">
               <ShieldCheck
-                className="h-4 w-4 text-emerald-400 shrink-0"
+                className="h-4 w-4 text-[var(--status-success)] shrink-0"
                 weight="duotone"
                 aria-hidden="true"
               />
@@ -322,13 +368,13 @@ export function FirstRunSetupPage({
             </div>
           </div>
 
-          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--sidebar-text)]">
-            <span className="text-[var(--sidebar-text-muted)]">Created by</span>
+          <div className="pt-2 border-t border-[var(--border-default)] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]">
+            <span className="text-[var(--text-muted)]">Created by</span>
             <a
               href={APP_AUTHOR_GITHUB_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="font-semibold text-white hover:opacity-85 tracking-tight underline underline-offset-2"
+              className="font-semibold text-[var(--accent-primary)] hover:opacity-85 tracking-tight underline underline-offset-2"
             >
               {APP_AUTHOR} (@{APP_AUTHOR_GITHUB_HANDLE})
             </a>
@@ -336,7 +382,7 @@ export function FirstRunSetupPage({
         </div>
 
         <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6 shadow-2xl">
-          {step !== 'backup' && (
+          {step !== 'backup' && step !== 'welcome' && (
             <div className="mb-4 grid grid-cols-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)] p-1 text-xs font-semibold">
               <button
                 type="button"
@@ -373,7 +419,67 @@ export function FirstRunSetupPage({
             </div>
           )}
 
-          {step === 'restore' ? (
+          {step === 'welcome' ? (
+            <div className="space-y-5">
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Welcome to Lekhyra
+                </span>
+                <h2 className="mt-1 text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+                  Set up a safe local workspace
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+                  Start fresh or bring your existing business data, invoices, and recovery material
+                  from another computer.
+                </p>
+              </div>
+
+              <div className="grid gap-3">
+                <button
+                  type="button"
+                  className="group flex items-start gap-3 rounded-2xl border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] p-4 text-left transition-colors hover:border-[var(--accent-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  onClick={() => setStep('account')}
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-surface)] text-[var(--accent-primary)] shadow-pastel-sm">
+                    <FilePlus className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <span>
+                    <span className="block text-sm font-semibold text-[var(--text-primary)]">
+                      Start New Workspace
+                    </span>
+                    <span className="mt-1 block text-xs leading-relaxed text-[var(--text-secondary)]">
+                      Create an administrator, choose recovery safeguards, then make your business
+                      and first invoice.
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="flex items-start gap-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 text-left transition-colors hover:border-[var(--accent-primary-border)] hover:bg-[var(--bg-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  onClick={() => setStep('restore')}
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--status-success-bg)] text-[var(--status-success)]">
+                    <ArrowCounterClockwise className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <span>
+                    <span className="block text-sm font-semibold text-[var(--text-primary)]">
+                      Restore Backup
+                    </span>
+                    <span className="mt-1 block text-xs leading-relaxed text-[var(--text-secondary)]">
+                      Verify a supported SQLite backup, restore existing users and businesses, and
+                      import recovery material if needed.
+                    </span>
+                  </span>
+                </button>
+              </div>
+
+              <Alert variant="warning" title="Recovery matters">
+                A database backup and encryption recovery material serve different purposes. Keep
+                both available if the workspace contains encrypted bank accounts.
+              </Alert>
+            </div>
+          ) : step === 'restore' ? (
             <>
               <div className="flex items-center gap-2 mb-1">
                 <ArrowCounterClockwise
@@ -635,6 +741,21 @@ export function FirstRunSetupPage({
                   </label>
                 )}
 
+                <div className="grid grid-cols-3 gap-2" aria-label="Onboarding progress">
+                  {['Account', 'Recovery', 'First invoice'].map((label, index) => (
+                    <div
+                      key={label}
+                      className={`rounded-lg border px-2 py-2 text-center text-[11px] ${
+                        index < 1
+                          ? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface-muted)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {index + 1}. {label}
+                    </div>
+                  ))}
+                </div>
+
                 <label className="flex items-start gap-2.5 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-3 text-xs text-[var(--text-secondary)] cursor-pointer">
                   <input
                     type="checkbox"
@@ -705,6 +826,21 @@ export function FirstRunSetupPage({
                 Account <strong>@{createdUser?.username}</strong> is ready. Pick a folder (such as
                 OneDrive or an external drive) so your invoices and ledgers stay backed up.
               </p>
+
+              <div className="mb-4 grid grid-cols-3 gap-2" aria-label="Onboarding progress">
+                {['Account', 'Recovery', 'First invoice'].map((label, index) => (
+                  <div
+                    key={label}
+                    className={`rounded-lg border px-2 py-2 text-center text-[11px] ${
+                      index < 2
+                        ? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface-muted)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {index + 1}. {label}
+                  </div>
+                ))}
+              </div>
 
               <form onSubmit={handleSaveBackupStep} className="space-y-4">
                 {backupError && <Alert variant="danger">{backupError}</Alert>}
@@ -810,7 +946,15 @@ export function FirstRunSetupPage({
                     variant="outline"
                     size="lg"
                     disabled={savingBackup}
-                    onClick={() => createdUser && onComplete(createdUser)}
+                    onClick={() => {
+                      if (!createdUser) return;
+                      try {
+                        window.localStorage.removeItem('lekhyra_setup_draft');
+                      } catch {
+                        // setup completion does not depend on storage cleanup
+                      }
+                      onComplete(createdUser);
+                    }}
                   >
                     Skip for now
                   </Button>

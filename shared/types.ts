@@ -142,6 +142,17 @@ export interface BankAccountPublic {
   updated_at: string;
 }
 
+export interface ClientContactDTO {
+  id?: number;
+  client_id?: number;
+  business_id?: number;
+  name: string;
+  role_title: string | null;
+  email: string | null;
+  phone: string | null;
+  is_primary: boolean | number;
+}
+
 export interface Client {
   id: number;
   business_id: number;
@@ -158,6 +169,9 @@ export interface Client {
   default_tds_rule_id: number | null;
   tds_override_mode: TdsDeductionMode | null;
   preferred_bank_account_id: number | null;
+  notes?: string | null;
+  tags?: string[];
+  contacts?: ClientContactDTO[];
   is_active: number;
   created_at: string;
   updated_at: string;
@@ -260,6 +274,8 @@ export interface UserDTO {
   lastLoginAt: string | null;
   businessCount?: number;
   passkeyCount?: number;
+  hasPin?: boolean;
+  avatarData?: string | null;
 }
 
 export interface BusinessSearchHitDTO {
@@ -292,6 +308,7 @@ export interface AppSettingsDTO {
   autoBackupFrequency: 'daily' | 'weekly' | 'on_close';
   maxBackupsToKeep: number;
   includeKeyInBackup: boolean;
+  autoLockMinutes?: number;
   updatedAt: string;
 }
 
@@ -408,20 +425,29 @@ export interface FsBrowseResponseDTO {
 
 export interface DashboardStatsDTO {
   businessId: number;
+  periodFrom: string | null;
+  periodTo: string | null;
   clientCount: number;
   serviceCount: number;
   bankAccountCount: number;
   invoiceCount: number;
+  openInvoiceCount: number;
+  overdueCount: number;
+  overdueAmountPaise: number;
+  draftCount: number;
+  draftAmountPaise: number;
   grossInvoicedPaise: number;
   gstCollectedPaise: number;
   tdsCreditReceivablePaise: number;
   tdsPendingReconciliationCount: number;
+  tdsPendingAmountPaise: number;
   cashReceivedPaise: number;
   remainingBalancePaise: number;
   recentInvoices: Array<{
     id: number;
     invoice_number: string;
     invoice_date: string;
+    due_date?: string | null;
     client_name: string;
     gross_invoice_amount_paise: number;
     tds_deduction_paise: number;
@@ -526,3 +552,203 @@ export interface NativeUpdaterStateDTO {
 
 export const STATUTORY_DISCLAIMER =
   'Notice: Lekhyra is NOT accredited or approved by GSTN, CBIC, CBDT, ICAI, or any statutory tax authority. All GST, TDS & invoice outputs are for internal bookkeeping only — consult a Chartered Accountant (CA) or qualified tax/legal authority before filing.';
+
+export type QuoteType = 'QUOTE' | 'ESTIMATE' | 'PROFORMA';
+export type QuoteStatus = 'DRAFT' | 'SENT' | 'ACCEPTED' | 'DECLINED' | 'CONVERTED';
+export type RecurringFrequency = 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
+
+export interface QuoteDTO {
+  id: number;
+  business_id: number;
+  client_id: number;
+  client_name?: string;
+  template_id: number | null;
+  bank_account_id: number | null;
+  quote_number: string;
+  quote_type: QuoteType;
+  status: QuoteStatus;
+  quote_date: string;
+  valid_until: string | null;
+  place_of_supply_state_code: string;
+  place_of_supply_state_name: string;
+  taxable_value_paise: number;
+  gst_amount_paise: number;
+  gross_amount_paise: number;
+  tds_amount_paise: number;
+  net_payable_paise: number;
+  payload_json: string;
+  notes: string | null;
+  converted_invoice_id: number | null;
+  converted_invoice_number?: string | null;
+  converted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RecurringInvoiceDTO {
+  id: number;
+  business_id: number;
+  client_id: number;
+  client_name?: string;
+  template_id: number | null;
+  bank_account_id: number | null;
+  title: string;
+  frequency: RecurringFrequency;
+  start_date: string;
+  next_run_date: string;
+  last_run_date: string | null;
+  end_date: string | null;
+  due_days: number;
+  auto_issue: number;
+  payload_json: string;
+  estimated_gross_paise: number;
+  notes: string | null;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type PaymentMode = 'NEFT' | 'RTGS' | 'IMPS' | 'UPI' | 'CHEQUE' | 'WIRE' | 'CASH' | 'OTHER';
+
+export type FollowUpStatus = 'NONE' | 'REMINDED' | 'PROMISED' | 'DISPUTED' | 'ESCALATED';
+
+export type ReceivableAgingBucket = 'CURRENT' | 'DUE_SOON' | '1_30' | '31_60' | '61_90' | '90_PLUS';
+
+export interface PaymentAllocationDTO {
+  id: number;
+  business_id: number;
+  payment_id: number;
+  invoice_id: number;
+  allocated_paise: number;
+  invoice_number?: string;
+  invoice_date?: string;
+  due_date?: string | null;
+  net_payable_paise?: number;
+  remaining_balance_paise?: number;
+  created_at: string;
+}
+
+export interface PaymentDTO {
+  id: number;
+  business_id: number;
+  invoice_id: number | null;
+  client_id: number;
+  client_name?: string;
+  bank_account_id: number | null;
+  bank_name?: string | null;
+  account_number_last4?: string | null;
+  payment_date: string;
+  amount_paise: number;
+  unapplied_paise: number;
+  payment_mode: PaymentMode;
+  reference_number: string | null;
+  notes: string | null;
+  idempotency_key: string | null;
+  is_reversed: number;
+  reversed_at: string | null;
+  reversed_by: string | null;
+  reversal_reason: string | null;
+  created_at: string;
+  allocations?: PaymentAllocationDTO[];
+}
+
+export interface ReceivableInvoiceDTO {
+  id: number;
+  invoice_number: string;
+  invoice_date: string;
+  due_date: string | null;
+  client_id: number;
+  client_name: string;
+  status: InvoiceStatus;
+  net_payable_paise: number;
+  actual_cash_received_paise: number;
+  remaining_balance_paise: number;
+  tds_credit_receivable_paise: number;
+  days_overdue: number;
+  aging_bucket: ReceivableAgingBucket;
+  follow_up_status: FollowUpStatus;
+  follow_up_notes: string | null;
+  next_follow_up_date: string | null;
+  follow_up_updated_at: string | null;
+}
+
+export interface ReceivableClientSummaryDTO {
+  client_id: number;
+  client_name: string;
+  open_invoice_count: number;
+  overdue_count: number;
+  total_outstanding_paise: number;
+  overdue_paise: number;
+  due_soon_paise: number;
+  unapplied_credit_paise: number;
+  net_receivable_paise: number;
+  last_payment_date: string | null;
+}
+
+export interface ReceivablesSummaryDTO {
+  asOfDate: string;
+  totalOutstandingPaise: number;
+  overduePaise: number;
+  dueSoonPaise: number;
+  unappliedCreditPaise: number;
+  openInvoiceCount: number;
+  overdueInvoiceCount: number;
+  dueSoonInvoiceCount: number;
+  invoices: ReceivableInvoiceDTO[];
+  clients: ReceivableClientSummaryDTO[];
+}
+
+export interface ClientStatementEntryDTO {
+  date: string;
+  type: 'INVOICE' | 'CREDIT_NOTE' | 'DEBIT_NOTE' | 'PAYMENT' | 'REVERSAL';
+  reference: string;
+  description: string;
+  debitPaise: number;
+  creditPaise: number;
+  balancePaise: number;
+  invoiceId?: number;
+  paymentId?: number;
+}
+
+export interface ClientStatementDTO {
+  businessName: string;
+  clientId: number;
+  clientName: string;
+  clientGstin: string | null;
+  clientAddress: string;
+  fromDate: string | null;
+  toDate: string | null;
+  openingBalancePaise: number;
+  totalInvoicedPaise: number;
+  totalPaymentsPaise: number;
+  totalUnappliedPaise: number;
+  closingBalancePaise: number;
+  entries: ClientStatementEntryDTO[];
+}
+
+export interface ClientSummaryDTO {
+  client: Client;
+  totals: {
+    totalInvoicedPaise: number;
+    totalCollectedPaise: number;
+    outstandingPaise: number;
+    unappliedCreditPaise: number;
+    invoiceCount: number;
+    openInvoiceCount: number;
+    paymentCount: number;
+  };
+  invoices: Array<{
+    id: number;
+    invoice_number: string;
+    invoice_date: string;
+    due_date: string | null;
+    document_type: InvoiceDocumentType;
+    status: InvoiceStatus;
+    gross_invoice_amount_paise: number;
+    net_payable_paise: number;
+    actual_cash_received_paise: number;
+    remaining_balance_paise: number;
+  }>;
+  payments: PaymentDTO[];
+  statement: ClientStatementDTO;
+}

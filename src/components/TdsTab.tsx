@@ -757,6 +757,30 @@ export const TdsTab: React.FC<Props> = ({
                   </CardContent>
                 </Card>
               )}
+
+              <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)] px-3.5 py-2.5 space-y-2">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  Ledger status legend
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[var(--text-secondary)]">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="amber">PENDING</Badge>
+                    <span>Awaiting Form 16A</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="info">PARTIAL</Badge>
+                    <span>Partially matched</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="success">RECONCILED</Badge>
+                    <span>Matched to Form 16A</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="danger">DISPUTED</Badge>
+                    <span>Amount mismatch</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </TabsPanel>

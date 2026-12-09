@@ -83,13 +83,13 @@ function renderPdfPaymentReceipts(params: {
     doc
       .moveTo(left, boxY + headerH)
       .lineTo(left + pageWidth, boxY + headerH)
-      .strokeColor('#e2e8f0')
+      .strokeColor(palette.ruleSubtle)
       .lineWidth(0.5)
       .stroke();
     doc
       .font('Helvetica-Bold')
       .fontSize(7.8)
-      .fillColor('#334155')
+      .fillColor(palette.inkSecondary)
       .text(label, left + 10, boxY + 5, { width: pageWidth * 0.55 });
 
     const remaining = Number(invoice.remaining_balance_paise || 0);
@@ -100,7 +100,9 @@ function renderPdfPaymentReceipts(params: {
     doc
       .font('Helvetica-Bold')
       .fontSize(7.4)
-      .fillColor(remaining <= 0 ? (palette.inkSaver ? '#0f172a' : '#15803d') : '#b45309')
+      .fillColor(
+        remaining <= 0 ? (palette.inkSaver ? palette.inkPrimary : palette.success) : palette.warning
+      )
       .text(statusLabel, left + pageWidth * 0.4, boxY + 5.5, {
         width: pageWidth * 0.6 - 10,
         align: 'right',
@@ -111,7 +113,7 @@ function renderPdfPaymentReceipts(params: {
     const xMethod = xDate + dateW + 6;
     const xDetails = xMethod + methodW + 6;
     const xAmount = xDetails + detailsW + 6;
-    doc.font('Helvetica-Bold').fontSize(6.9).fillColor('#64748b');
+    doc.font('Helvetica-Bold').fontSize(6.9).fillColor(palette.inkSubtle);
     doc.text('DATE', xDate, colY, { width: dateW });
     doc.text('METHOD', xMethod, colY, { width: methodW });
     doc.text('REFERENCE / NOTES', xDetails, colY, { width: detailsW });
@@ -119,7 +121,7 @@ function renderPdfPaymentReceipts(params: {
     doc
       .moveTo(left + 8, boxY + headerH + colHeadH)
       .lineTo(left + pageWidth - 8, boxY + headerH + colHeadH)
-      .strokeColor('#e2e8f0')
+      .strokeColor(palette.ruleSubtle)
       .lineWidth(0.5)
       .stroke();
     return boxY + headerH + colHeadH + 3;
@@ -156,16 +158,16 @@ function renderPdfPaymentReceipts(params: {
     const xDetails = xMethod + methodW + 6;
     const xAmount = xDetails + detailsW + 6;
 
-    doc.font('Helvetica').fontSize(7.6).fillColor('#0f172a');
+    doc.font('Helvetica').fontSize(7.6).fillColor(palette.inkPrimary);
     doc.text(row.dateText, xDate, py + 2, { width: dateW });
-    doc.font('Helvetica-Bold').fontSize(7.4).fillColor('#334155');
+    doc.font('Helvetica-Bold').fontSize(7.4).fillColor(palette.inkSecondary);
     doc.text(row.methodText, xMethod, py + 2, { width: methodW });
-    doc.font('Helvetica').fontSize(7.5).fillColor('#475569');
+    doc.font('Helvetica').fontSize(7.5).fillColor(palette.inkMuted);
     doc.text(row.detailsText, xDetails, py + 2, { width: detailsW });
     doc
       .font('Helvetica-Bold')
       .fontSize(7.8)
-      .fillColor(palette.inkSaver ? '#0f172a' : '#15803d')
+      .fillColor(palette.inkSaver ? palette.inkPrimary : palette.success)
       .text(row.amountText, xAmount, py + 2, { width: amountW, align: 'right' });
 
     py += row.rowH;
@@ -173,7 +175,7 @@ function renderPdfPaymentReceipts(params: {
       doc
         .moveTo(left + 10, py - 1)
         .lineTo(left + pageWidth - 10, py - 1)
-        .strokeColor('#f1f5f9')
+        .strokeColor(palette.ruleSubtle)
         .lineWidth(0.5)
         .stroke();
     }
@@ -254,12 +256,12 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
     doc
       .font('Helvetica-Bold')
       .fontSize(7.4)
-      .fillColor('#334155')
+      .fillColor(palette.inkSecondary)
       .text('PAYMENT TERMS & CONDITIONS', left, row2Y + 2, { width: termsColW });
     doc
       .moveTo(left, row2Y + 13)
       .lineTo(left + termsColW - 4, row2Y + 13)
-      .strokeColor('#e2e8f0')
+      .strokeColor(palette.ruleSubtle)
       .lineWidth(0.5)
       .stroke();
 
@@ -268,12 +270,12 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
       doc
         .font('Helvetica-Bold')
         .fontSize(6.8)
-        .fillColor('#64748b')
+        .fillColor(palette.inkSubtle)
         .text('•', left + 1, ty, { width: 8 });
       doc
         .font('Helvetica')
         .fontSize(6.8)
-        .fillColor('#475569')
+        .fillColor(palette.inkMuted)
         .text(bullet, left + bulletTextOffset, ty, {
           width: bulletTextW,
           lineGap: 1.5,
@@ -289,12 +291,14 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
     if (palette.fullFrame) {
       doc.rect(rightPaneX, sigY, rightPaneW, sigH).fillAndStroke('#ffffff', palette.border);
     } else {
-      doc.roundedRect(rightPaneX, sigY, rightPaneW, sigH, 4).fillAndStroke('#ffffff', '#cbd5e1');
+      doc
+        .roundedRect(rightPaneX, sigY, rightPaneW, sigH, 4)
+        .fillAndStroke('#ffffff', palette.border);
     }
     doc
       .font('Helvetica-Bold')
       .fontSize(8)
-      .fillColor('#334155')
+      .fillColor(palette.inkSecondary)
       .text(`For ${bizDisplay}`, rightPaneX + 10, sigY + 8, {
         width: rightPaneW - 20,
         align: 'right',
@@ -327,10 +331,10 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
       const sealW = 136;
       const sealX = rightPaneX + rightPaneW - sealW - 10;
       const sealY = sigY + 24;
-      const sealFill = palette.inkSaver ? '#ffffff' : '#ecfdf5';
-      const sealBorder = palette.inkSaver ? '#4b5563' : '#10b981';
-      const sealTitleColor = palette.inkSaver ? '#111827' : '#047857';
-      const sealBodyColor = palette.inkSaver ? '#374151' : '#065f46';
+      const sealFill = palette.inkSaver ? '#ffffff' : palette.successSoft;
+      const sealBorder = palette.inkSaver ? palette.border : palette.successBorder;
+      const sealTitleColor = palette.inkSaver ? palette.inkPrimary : palette.success;
+      const sealBodyColor = palette.inkSaver ? palette.inkMuted : palette.inkSecondary;
       doc.roundedRect(sealX, sealY, sealW, 51, 3).fillAndStroke(sealFill, sealBorder);
       doc
         .font('Helvetica-Bold')
@@ -372,7 +376,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
     doc
       .moveTo(rightPaneX + 114, lineY)
       .lineTo(rightPaneX + rightPaneW - 10, lineY)
-      .strokeColor('#94a3b8')
+      .strokeColor(palette.ruleDefault)
       .lineWidth(0.75)
       .stroke();
 
@@ -380,7 +384,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
       doc
         .font('Helvetica')
         .fontSize(6.4)
-        .fillColor('#94a3b8')
+        .fillColor(palette.inkSubtle)
         .text('Company Stamp / Seal', rightPaneX + 10, sigY + sigH - 16, {
           width: 96,
           align: 'left',
@@ -391,7 +395,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
     doc
       .font('Helvetica-Bold')
       .fontSize(8.2)
-      .fillColor('#0f172a')
+      .fillColor(palette.inkPrimary)
       .text(customSig || 'Authorised Signatory', rightPaneX + 108, lineY + 4, {
         width: rightPaneW - 118,
         align: 'right',
@@ -400,7 +404,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
       doc
         .font('Helvetica')
         .fontSize(6)
-        .fillColor(palette.inkSaver ? '#374151' : '#047857')
+        .fillColor(palette.inkSaver ? palette.inkMuted : palette.success)
         .text('Self-signed Ed25519 integrity seal', rightPaneX + 108, lineY + 15, {
           width: rightPaneW - 118,
           align: 'right',
@@ -409,7 +413,7 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
       doc
         .font('Helvetica')
         .fontSize(7.2)
-        .fillColor('#64748b')
+        .fillColor(palette.inkSubtle)
         .text('Authorised Signatory', rightPaneX + 108, lineY + 15, {
           width: rightPaneW - 118,
           align: 'right',
@@ -422,13 +426,13 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
   doc
     .moveTo(left, discY - 5)
     .lineTo(rightEdge, discY - 5)
-    .strokeColor('#e2e8f0')
+    .strokeColor(palette.ruleSubtle)
     .lineWidth(0.5)
     .stroke();
   doc
     .font('Helvetica-Oblique')
     .fontSize(6.8)
-    .fillColor('#64748b')
+    .fillColor(palette.inkSubtle)
     .text(
       invoice.digitally_signed === 1
         ? 'This is a computer-generated invoice with a self-signed Ed25519 integrity seal.'

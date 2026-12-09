@@ -24,6 +24,7 @@ interface Props {
   tdsRules: TdsRule[];
   bankAccounts: BankAccountPublic[];
   onRefresh: () => void;
+  onOpenClient?: (clientId: number) => void;
 }
 
 export const SetupTab: React.FC<Props> = ({
@@ -35,6 +36,7 @@ export const SetupTab: React.FC<Props> = ({
   tdsRules,
   bankAccounts,
   onRefresh,
+  onOpenClient,
 }) => {
   const tabsId = useId();
   const [subTab, setSubTab] = useState<'clients' | 'services' | 'templates'>('clients');
@@ -81,6 +83,7 @@ export const SetupTab: React.FC<Props> = ({
             bankAccounts={bankAccounts}
             onRefresh={onRefresh}
             onMessage={setMsg}
+            onOpenClient={onOpenClient}
           />
         </TabsPanel>
       )}

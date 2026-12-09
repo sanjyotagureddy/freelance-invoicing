@@ -2,10 +2,16 @@ import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axe from 'axe-core';
-import { ThemeProvider } from '../../src/lib/theme';
+import { ThemeProvider, normalizeThemePreference } from '../../src/lib/theme';
 import { ToastProvider } from '../../src/lib/toast';
 import { LoginPage } from '../../src/pages/LoginPage';
+import { DisplayPreferencesSection } from '../../src/pages/settings/DisplayPreferencesSection';
 import { FirstRunSetupPage } from '../../src/pages/FirstRunSetupPage';
+import { AppLockScreen } from '../../src/components/AppLockScreen';
+import { InvoiceDetailModal } from '../../src/components/InvoiceDetailModal';
+import { QuotesSection } from '../../src/components/invoices/QuotesSection';
+import { RecurringSection } from '../../src/components/invoices/RecurringSection';
+import { ClientsSection } from '../../src/components/setup/ClientsSection';
 import { InvoicesTab } from '../../src/components/InvoicesTab';
 import { InvoiceLineItemsSection } from '../../src/components/invoices/InvoiceLineItemsSection';
 import {
@@ -17,8 +23,13 @@ import {
   type InvoiceSummaryRow,
 } from '../../src/components/InvoiceListSection';
 import { AboutLegalSection } from '../../src/pages/settings/AboutLegalSection';
+import { DesignSystemPage } from '../../src/pages/DesignSystemPage';
+import { DashboardPage } from '../../src/pages/DashboardPage';
+import { ReceivablesPage } from '../../src/pages/ReceivablesPage';
+import { DensitySwitcher } from '../../src/components/DensitySwitcher';
 import { ThemeSwitcher } from '../../src/components/ThemeSwitcher';
 import { Dialog, DialogBody, DialogHeader } from '../../src/components/ui/dialog';
+import { Input } from '../../src/components/ui/input';
 import { TabsList, TabsPanel } from '../../src/components/ui/tabs';
 import type {
   BankAccountPublic,
@@ -137,11 +148,13 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     );
     await assertAccessible(container);
 
+    fireEvent.click(screen.getByRole('button', { name: /start new workspace/i }));
     fireEvent.change(screen.getByLabelText(/admin username/i), { target: { value: 'owner' } });
     fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'Owner Lead' } });
     fireEvent.change(screen.getByLabelText(/password \(min 10 characters\)/i), {
       target: { value: 'StrongAdminPass123!' },
     });
+
     fireEvent.change(screen.getByLabelText(/confirm password/i), {
       target: { value: 'StrongAdminPass123!' },
     });
@@ -168,6 +181,41 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
       '/api/settings',
       expect.objectContaining({ method: 'PUT' })
     );
+  });
+
+  it('First-run setup resumes non-sensitive draft fields after a restart without storing secrets', async () => {
+    const first = renderWithProviders(
+      <FirstRunSetupPage
+        hasExistingBusinesses={false}
+        requiresSetupCode={false}
+        onComplete={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /start new workspace/i }));
+    fireEvent.change(screen.getByLabelText(/admin username/i), {
+      target: { value: 'resume-owner' },
+    });
+    fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'Resume Owner' } });
+    fireEvent.change(screen.getByLabelText(/password \(min 10 characters\)/i), {
+      target: { value: 'DoNotPersist123!' },
+    });
+    await waitFor(() =>
+      expect(window.localStorage.getItem('lekhyra_setup_draft')).toContain('resume-owner')
+    );
+    expect(window.localStorage.getItem('lekhyra_setup_draft')).not.toContain('DoNotPersist123!');
+    first.unmount();
+
+    renderWithProviders(
+      <FirstRunSetupPage
+        hasExistingBusinesses={false}
+        requiresSetupCode={false}
+        onComplete={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /start new workspace/i }));
+    expect(screen.getByLabelText(/admin username/i)).toHaveValue('resume-owner');
+    expect(screen.getByLabelText(/full name/i)).toHaveValue('Resume Owner');
+    expect(screen.getByLabelText(/password \(min 10 characters\)/i)).toHaveValue('');
   });
 
   it('InvoicesTab creates and issues an invoice and passes axe check', async () => {
@@ -336,6 +384,7 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     await assertAccessible(container);
 
     fireEvent.click(screen.getByRole('button', { name: /create & issue invoice/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Create & issue' }));
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/businesses/1/invoices',
@@ -640,24 +689,99 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     );
   });
 
-  it('ThemeSwitcher switches across light and dark themes and updates DOM attributes', async () => {
+  it('ThemeSwitcher supports all five 60-30-10 themes, toggles dark only on Graphite, and passes axe check', async () => {
+    window.localStorage.removeItem('lekhyra_theme');
     const { container } = renderWithProviders(<ThemeSwitcher />);
+    expect(document.documentElement.dataset.theme).toBe('forest');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+
     const trigger = screen.getByRole('button', { name: /change color theme/i });
     await assertAccessible(container);
 
     fireEvent.click(trigger);
     await assertAccessible(container);
 
-    fireEvent.click(screen.getByRole('button', { name: /ledger mint/i }));
-    expect(document.documentElement.dataset.theme).toBe('emerald');
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-    expect(window.localStorage.getItem('lekhyra_theme')).toBe('emerald');
+    for (const [labelRe, expectedId, expectedDark] of [
+      [/^Ocean$/i, 'ocean', false],
+      [/^Plum$/i, 'plum', false],
+      [/^Sand$/i, 'sand', false],
+      [/^Graphite$/i, 'graphite', true],
+      [/^Forest$/i, 'forest', false],
+    ] as const) {
+      if (!screen.queryByRole('button', { name: labelRe })) {
+        fireEvent.click(trigger);
+      }
+      fireEvent.click(screen.getByRole('button', { name: labelRe }));
+      expect(document.documentElement.dataset.theme).toBe(expectedId);
+      expect(document.documentElement.classList.contains('dark')).toBe(expectedDark);
+      expect(window.localStorage.getItem('lekhyra_theme')).toBe(expectedId);
+    }
+  });
 
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('button', { name: /deep nebula/i }));
-    expect(document.documentElement.dataset.theme).toBe('ocean');
+  it('ThemeProvider migrates legacy sage/sky/peach/unknown preferences cleanly', () => {
+    expect(normalizeThemePreference('sage')).toBe('forest');
+    expect(normalizeThemePreference('sky')).toBe('ocean');
+    expect(normalizeThemePreference('peach')).toBe('plum');
+    expect(normalizeThemePreference('something-old')).toBe('forest');
+    expect(normalizeThemePreference(null)).toBe('forest');
+
+    window.localStorage.setItem('lekhyra_theme', 'peach');
+    renderWithProviders(<ThemeSwitcher />);
+    expect(document.documentElement.dataset.theme).toBe('plum');
+    expect(window.localStorage.getItem('lekhyra_theme')).toBe('plum');
+  });
+
+  it('DisplayPreferencesSection previews all 5 themes and switches cleanly with no axe issues', async () => {
+    window.localStorage.setItem('lekhyra_theme', 'forest');
+    const { container } = renderWithProviders(<DisplayPreferencesSection />);
+    await assertAccessible(container);
+
+    const graphiteCard = screen.getByRole('radio', { name: /Graphite/i });
+    fireEvent.click(graphiteCard);
+    expect(document.documentElement.dataset.theme).toBe('graphite');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(window.localStorage.getItem('lekhyra_theme')).toBe('ocean');
+    expect(graphiteCard).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('DensitySwitcher defaults to compact and persists a larger density', async () => {
+    renderWithProviders(<DensitySwitcher />);
+    expect(document.documentElement.dataset.density).toBe('compact');
+    fireEvent.click(screen.getByRole('button', { name: 'Comfortable display density' }));
+    expect(document.documentElement.dataset.density).toBe('comfortable');
+    expect(window.localStorage.getItem('lekhyra_density')).toBe('comfortable');
+  });
+
+  it('Design system showcase renders the shared light components accessibly', async () => {
+    const { container } = renderWithProviders(<DesignSystemPage />);
+
+    expect(screen.getByRole('heading', { name: 'Lekhyra Design System' })).toBeInTheDocument();
+    expect(screen.getByRole('search', { name: 'Filters' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Choose invoice date calendar' })
+    ).toBeInTheDocument();
+    const monthTrigger = screen.getByRole('button', { name: 'Choose billing month' });
+    expect(monthTrigger).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open confirmation' })).toBeInTheDocument();
+    expect(screen.getAllByRole('status', { name: 'Loading' })).toHaveLength(1);
+    await assertAccessible(container);
+
+    fireEvent.click(monthTrigger);
+    expect(screen.getByRole('dialog', { name: 'Choose month' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Mar' }));
+    expect(monthTrigger).toHaveTextContent(/Mar \d{4}/);
+
+    const onMonthChange = vi.fn();
+    renderWithProviders(
+      <Input
+        type="month"
+        aria-label="Input month wrapper"
+        value="2026-04"
+        onChange={onMonthChange}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Input month wrapper' })).toHaveTextContent(
+      'Apr 2026'
+    );
   });
 
   it('FirstRunSetupPage supports restoring an existing backup directly and passes axe check', async () => {
@@ -711,5 +835,656 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
       '/api/auth/setup-restore',
       expect.objectContaining({ method: 'POST' })
     );
+  });
+
+  it('AppLockScreen unlocks via Quick PIN and passes axe accessibility check', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          user: {
+            id: 1,
+            username: 'admin',
+            fullName: 'Owner',
+            role: 'admin',
+            isActive: true,
+            mustChangePassword: false,
+            hasPin: true,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const onUnlocked = vi.fn();
+
+    const { container } = renderWithProviders(
+      <AppLockScreen
+        user={{
+          id: 1,
+          username: 'admin',
+          fullName: 'Owner',
+          role: 'admin',
+          isActive: true,
+          mustChangePassword: false,
+          hasPin: true,
+        }}
+        onUnlocked={onUnlocked}
+        onLogout={() => {}}
+      />
+    );
+
+    await assertAccessible(container);
+
+    fireEvent.change(screen.getByLabelText(/quick pin/i), { target: { value: '4829' } });
+    fireEvent.click(screen.getByRole('button', { name: /unlock workspace/i }));
+
+    await waitFor(() => expect(onUnlocked).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/auth/unlock',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ pin: '4829' }),
+      })
+    );
+  });
+
+  it('ClientsSection supports contacts, tags, internal notes, and tag filtering with no axe issues', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 99 }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const sampleClients: Client[] = [
+      {
+        id: 1,
+        business_id: 1,
+        name: 'Alpha Retainer',
+        email: 'ap@alpha.in',
+        phone: null,
+        billing_address: 'Mumbai',
+        state_code: '27',
+        state_name: 'Maharashtra',
+        pan: null,
+        gstin: null,
+        gst_treatment: 'UNREGISTERED',
+        default_gst_rate_id: null,
+        default_tds_rule_id: null,
+        tds_override_mode: null,
+        preferred_bank_account_id: null,
+        notes: 'Prefers email PDF',
+        tags: ['Retainer'],
+        contacts: [
+          {
+            name: 'Priya',
+            role_title: 'Finance',
+            email: 'ap@alpha.in',
+            phone: null,
+            is_primary: true,
+          },
+        ],
+        is_active: 1,
+      },
+      {
+        id: 2,
+        business_id: 1,
+        name: 'Beta One-Off',
+        email: null,
+        phone: null,
+        billing_address: 'Pune',
+        state_code: '27',
+        state_name: 'Maharashtra',
+        pan: null,
+        gstin: null,
+        gst_treatment: 'UNREGISTERED',
+        default_gst_rate_id: null,
+        default_tds_rule_id: null,
+        tds_override_mode: null,
+        preferred_bank_account_id: null,
+        notes: null,
+        tags: ['Ad-hoc'],
+        contacts: [],
+        is_active: 1,
+      },
+    ];
+
+    const { container } = renderWithProviders(
+      <ClientsSection
+        businessId={1}
+        clients={sampleClients}
+        gstRates={[]}
+        tdsRules={[]}
+        bankAccounts={[]}
+        onRefresh={() => {}}
+        onMessage={() => {}}
+      />
+    );
+
+    await assertAccessible(container);
+
+    // Filter directory by tag
+    fireEvent.click(screen.getByRole('button', { name: 'Retainer' }));
+    expect(screen.getByText('Alpha Retainer')).toBeInTheDocument();
+    expect(screen.queryByText('Beta One-Off')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('Beta One-Off')).toBeInTheDocument();
+
+    // Fill client with additional contact, tag, and internal note
+    fireEvent.change(screen.getByLabelText(/client name/i), { target: { value: 'Gamma Co' } });
+    fireEvent.change(screen.getByLabelText(/billing address/i), {
+      target: { value: 'Bengaluru' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /add contact/i }));
+    fireEvent.change(screen.getByLabelText(/contact name/i), { target: { value: 'Kiran Rao' } });
+    fireEvent.change(screen.getByLabelText(/customer tags/i), { target: { value: 'Enterprise' } });
+    fireEvent.click(screen.getByRole('button', { name: /add tag/i }));
+    fireEvent.change(screen.getByLabelText(/internal notes/i), {
+      target: { value: 'Always quote PO number' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /add client/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [, init] = fetchMock.mock.calls[0];
+    const sent = JSON.parse(String(init?.body));
+    expect(sent.tags).toEqual(['Enterprise']);
+    expect(sent.notes).toBe('Always quote PO number');
+    expect(sent.contacts).toHaveLength(1);
+    expect(sent.contacts[0].name).toBe('Kiran Rao');
+  });
+
+  it('InvoiceDetailModal shows Duplicate, Bill Next Month, Create Credit Note, and Payment Receipt actions (F1, F6, F11)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          invoice: {
+            id: 10,
+            invoice_number: 'INV-2026-27-0010',
+            document_type: 'INVOICE',
+            invoice_date: '2026-06-01',
+            financial_year: '2026-27',
+            status: 'PARTIALLY_PAID',
+            client_name: 'Acme Retainer',
+            client_address: 'Mumbai',
+            client_gstin: '27AAAAA0000A1Z5',
+            client_pan: 'AAAAA0000A',
+            place_of_supply_state_name: 'Maharashtra',
+            place_of_supply_state_code: '27',
+            service_value_paise: 1000000,
+            discount_paise: 0,
+            taxable_value_paise: 1000000,
+            gst_amount_paise: 180000,
+            rounding_adjustment_paise: 0,
+            gross_invoice_amount_paise: 1180000,
+            tds_deduction_paise: 0,
+            net_payable_paise: 1180000,
+            actual_cash_received_paise: 500000,
+            remaining_balance_paise: 680000,
+            digitally_signed: 0,
+            revision_number: 0,
+          },
+          items: [],
+          taxDetails: {
+            gst_enabled: 1,
+            supply_type: 'INTRA_STATE',
+            cgst_paise: 90000,
+            sgst_paise: 90000,
+            igst_paise: 0,
+          },
+          tdsDetails: { tds_applicable: 0 },
+          payments: [
+            {
+              id: 77,
+              payment_date: '2026-06-05',
+              payment_mode: 'NEFT',
+              bank_name: 'HDFC',
+              account_number_last4: '1234',
+              reference_number: 'UTR777',
+              amount_paise: 500000,
+              is_reversed: 0,
+            },
+          ],
+          revisions: [],
+          bankAccount: null,
+          signatureVerification: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const onDuplicateInvoice = vi.fn();
+    const onBillNextMonth = vi.fn();
+    const onCreateCreditNote = vi.fn();
+
+    renderWithProviders(
+      <InvoiceDetailModal
+        businessId={1}
+        invoiceId={10}
+        onClose={() => {}}
+        onUpdated={() => {}}
+        onDuplicateInvoice={onDuplicateInvoice}
+        onBillNextMonth={onBillNextMonth}
+        onCreateCreditNote={onCreateCreditNote}
+      />
+    );
+
+    await screen.findByText(/INV-2026-27-0010/i);
+    expect(screen.getByRole('button', { name: /receipt/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /duplicate/i }));
+    fireEvent.click(screen.getByRole('button', { name: /bill next month/i }));
+    fireEvent.click(screen.getByRole('button', { name: /create credit note/i }));
+
+    expect(onDuplicateInvoice).toHaveBeenCalledWith(10);
+    expect(onBillNextMonth).toHaveBeenCalledWith(10);
+    expect(onCreateCreditNote).toHaveBeenCalledWith(10);
+  });
+
+  it('QuotesSection converts quote to invoice and passes axe check (F3)', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            quotes: [
+              {
+                id: 5,
+                business_id: 1,
+                client_id: 2,
+                client_name: 'Orion Designs',
+                template_id: null,
+                bank_account_id: null,
+                quote_number: 'PI-2026-27-0001',
+                quote_type: 'PROFORMA',
+                status: 'ACCEPTED',
+                quote_date: '2026-06-10',
+                valid_until: '2026-07-10',
+                place_of_supply_state_code: '27',
+                place_of_supply_state_name: 'Maharashtra',
+                taxable_value_paise: 1000000,
+                gst_amount_paise: 180000,
+                gross_amount_paise: 1180000,
+                tds_amount_paise: 0,
+                net_payable_paise: 1180000,
+                payload_json: '{}',
+                notes: null,
+                converted_invoice_id: null,
+                converted_invoice_number: null,
+                converted_at: null,
+                created_at: '2026-06-10',
+                updated_at: '2026-06-10',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            quote: { id: 5, status: 'CONVERTED', converted_invoice_id: 88 },
+            invoice: { id: 88, invoice_number: 'INV-2026-27-0088' },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ quotes: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+    const onConverted = vi.fn();
+    const { container } = renderWithProviders(
+      <QuotesSection
+        businessId={1}
+        onNewQuoteInBuilder={() => {}}
+        onConvertedToInvoice={onConverted}
+      />
+    );
+
+    await screen.findByText('PI-2026-27-0001');
+    await assertAccessible(container);
+
+    fireEvent.click(screen.getByRole('button', { name: /convert & issue/i }));
+    await waitFor(() => expect(onConverted).toHaveBeenCalledWith(88, 'INV-2026-27-0088', 'ISSUED'));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/businesses/1/quotes/5/convert',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('RecurringSection triggers run-due draft generation and passes axe check (F2)', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            recurringInvoices: [
+              {
+                id: 9,
+                business_id: 1,
+                client_id: 2,
+                client_name: 'Orbit Cloud',
+                template_id: null,
+                bank_account_id: null,
+                title: 'Monthly DevOps Retainer',
+                frequency: 'MONTHLY',
+                start_date: '2026-05-01',
+                next_run_date: '2026-06-01',
+                last_run_date: '2026-05-01',
+                end_date: null,
+                due_days: 15,
+                auto_issue: 0,
+                payload_json: '{}',
+                estimated_gross_paise: 5900000,
+                notes: null,
+                is_active: 1,
+                created_at: '2026-05-01',
+                updated_at: '2026-05-01',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            count: 1,
+            generated: [
+              {
+                recurringId: 9,
+                title: 'Monthly DevOps Retainer',
+                invoiceId: 101,
+                invoiceNumber: 'DRAFT-2026-27-0001',
+                runDate: '2026-06-01',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ recurringInvoices: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+    const onDraftsGenerated = vi.fn();
+    const { container } = renderWithProviders(
+      <RecurringSection
+        businessId={1}
+        onNewScheduleInBuilder={() => {}}
+        onDraftsGenerated={onDraftsGenerated}
+      />
+    );
+
+    await screen.findByText('Monthly DevOps Retainer');
+    await assertAccessible(container);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate due drafts now/i }));
+    await waitFor(() => expect(onDraftsGenerated).toHaveBeenCalledWith(1));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/businesses/1/recurring-invoices/run-due',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('DashboardPage renders 5 clickable KPIs, dynamic attention items, date range switching, and passes axe', async () => {
+    const mockStats = {
+      businessId: 1,
+      periodFrom: '2026-04-01',
+      periodTo: '2027-03-31',
+      clientCount: 2,
+      serviceCount: 1,
+      bankAccountCount: 1,
+      remainingBalancePaise: 5400000,
+      openInvoiceCount: 2,
+      overdueCount: 1,
+      overdueAmountPaise: 1400000,
+      grossInvoicedPaise: 11800000,
+      gstCollectedPaise: 1800000,
+      cashReceivedPaise: 5400000,
+      invoiceCount: 3,
+      draftCount: 1,
+      draftAmountPaise: 2500000,
+      tdsCreditReceivablePaise: 1000000,
+      tdsPendingReconciliationCount: 2,
+      tdsPendingAmountPaise: 600000,
+      recentInvoices: [
+        {
+          id: 42,
+          invoice_number: 'INV-2026-27-0001',
+          invoice_date: '2026-05-10',
+          due_date: '2026-05-25',
+          client_name: 'Kaveri Systems',
+          gross_invoice_amount_paise: 5900000,
+          tds_deduction_paise: 500000,
+          net_payable_paise: 5400000,
+          remaining_balance_paise: 1400000,
+          status: 'PARTIALLY_PAID',
+        },
+      ],
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ stats: mockStats }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    );
+
+    const onNavigate = vi.fn();
+    const onNavigatePath = vi.fn();
+    const onOpenInvoice = vi.fn();
+
+    const { container } = renderWithProviders(
+      <DashboardPage
+        business={{
+          id: 1,
+          name: 'Lekhyra Studio',
+          legal_name: 'Lekhyra Studio LLP',
+          state_code: '27',
+          address: 'Pune',
+          invoice_prefix: 'INV',
+          next_invoice_seq: 1,
+          seq_padding: 4,
+          is_active: 1,
+          created_at: '2026-04-01',
+          updated_at: '2026-04-01',
+        }}
+        backupConfigured={false}
+        userRole="admin"
+        onNavigate={onNavigate}
+        onNavigatePath={onNavigatePath}
+        onOpenInvoice={onOpenInvoice}
+      />
+    );
+
+    await screen.findByText('Outstanding Receivables');
+    expect(screen.getByText('Lekhyra Studio')).toBeTruthy();
+    expect(screen.getByText(/Client-deducted TDS awaiting Form 16A match/i)).toBeTruthy();
+    expect(screen.getByText('Overdue Invoices')).toBeTruthy();
+    expect(screen.getByText('Drafts Awaiting Issue')).toBeTruthy();
+    expect(screen.getByText('Backup Folder Not Configured')).toBeTruthy();
+
+    await assertAccessible(container);
+
+    // Clickable KPI navigation
+    fireEvent.click(screen.getByRole('button', { name: /outstanding receivables/i }));
+    expect(onNavigatePath).toHaveBeenCalledWith('/invoices?status=OPEN');
+
+    fireEvent.click(screen.getByRole('button', { name: /draft invoices/i }));
+    expect(onNavigatePath).toHaveBeenCalledWith('/invoices?status=DRAFT');
+
+    fireEvent.click(screen.getByRole('button', { name: /tds pending/i }));
+    expect(onNavigatePath).toHaveBeenCalledWith('/tax/tds');
+
+    // Click recent invoice opens invoice detail
+    fireEvent.click(screen.getByRole('button', { name: 'INV-2026-27-0001' }));
+    expect(onOpenInvoice).toHaveBeenCalledWith(42);
+
+    // Switch preset to All Time removes date bounds on API call
+    fireEvent.click(screen.getByRole('button', { name: 'All Time' }));
+    await waitFor(() => {
+      const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+      expect(urls.some((u) => u === '/api/businesses/1/dashboard')).toBe(true);
+    });
+  });
+
+  it('InvoiceListSection supports OPEN status filter covering ISSUED and PARTIALLY_PAID', async () => {
+    const sampleInvoices: InvoiceSummaryRow[] = [
+      {
+        id: 1,
+        client_id: 10,
+        invoice_number: 'INV-001',
+        invoice_date: '2026-05-01',
+        financial_year: '2026-27',
+        client_name: 'Alpha Co',
+        place_of_supply_state_name: 'Maharashtra',
+        supply_type: 'INTRA_STATE',
+        taxable_value_paise: 100000,
+        gst_amount_paise: 18000,
+        gross_invoice_amount_paise: 118000,
+        tds_deduction_paise: 0,
+        tds_section: null,
+        net_payable_paise: 118000,
+        actual_cash_received_paise: 0,
+        tds_credit_receivable_paise: 0,
+        remaining_balance_paise: 118000,
+        status: 'ISSUED',
+      },
+      {
+        id: 2,
+        client_id: 10,
+        invoice_number: 'INV-002',
+        invoice_date: '2026-05-05',
+        financial_year: '2026-27',
+        client_name: 'Beta Co',
+        place_of_supply_state_name: 'Maharashtra',
+        supply_type: 'INTRA_STATE',
+        taxable_value_paise: 100000,
+        gst_amount_paise: 18000,
+        gross_invoice_amount_paise: 118000,
+        tds_deduction_paise: 0,
+        tds_section: null,
+        net_payable_paise: 118000,
+        actual_cash_received_paise: 50000,
+        tds_credit_receivable_paise: 0,
+        remaining_balance_paise: 68000,
+        status: 'PARTIALLY_PAID',
+      },
+      {
+        id: 3,
+        client_id: 10,
+        invoice_number: 'INV-003',
+        invoice_date: '2026-05-08',
+        financial_year: '2026-27',
+        client_name: 'Gamma Co',
+        place_of_supply_state_name: 'Maharashtra',
+        supply_type: 'INTRA_STATE',
+        taxable_value_paise: 100000,
+        gst_amount_paise: 18000,
+        gross_invoice_amount_paise: 118000,
+        tds_deduction_paise: 0,
+        tds_section: null,
+        net_payable_paise: 118000,
+        actual_cash_received_paise: 118000,
+        tds_credit_receivable_paise: 0,
+        remaining_balance_paise: 0,
+        status: 'PAID',
+      },
+    ];
+
+    renderWithProviders(
+      <InvoiceListSection
+        businessId={1}
+        invoices={sampleInvoices}
+        bankAccounts={[]}
+        searchQuery=""
+        onSearchChange={() => {}}
+        statusFilter="OPEN"
+        onStatusFilterChange={() => {}}
+        onNewInvoice={() => {}}
+        onModifyInvoice={() => {}}
+        onError={() => {}}
+        payInvoice={null}
+        payAmount=""
+        payDate="2026-05-10"
+        payBankId=""
+        payMode="NEFT"
+        payRef=""
+        onOpenPaymentModal={() => {}}
+        onClosePaymentModal={() => {}}
+        onPayAmountChange={() => {}}
+        onPayDateChange={() => {}}
+        onPayBankIdChange={() => {}}
+        onPayModeChange={() => {}}
+        onPayRefChange={() => {}}
+        onSubmitPayment={() => {}}
+      />
+    );
+
+    expect(screen.getByText('INV-001')).toBeTruthy();
+    expect(screen.getByText('INV-002')).toBeTruthy();
+    expect(screen.queryByText('INV-003')).toBeNull();
+  });
+
+  it('ReceivablesPage renders KPIs, empty states, and tabs without crashing and passes axe', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/receivables')) {
+        return new Response(
+          JSON.stringify({
+            receivables: {
+              totalOutstandingPaise: 1180000,
+              openInvoiceCount: 1,
+              overduePaise: 1180000,
+              overdueInvoiceCount: 1,
+              dueSoonPaise: 0,
+              dueSoonInvoiceCount: 0,
+              unappliedCreditPaise: 0,
+              invoices: [],
+              clients: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ payments: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const { container } = renderWithProviders(
+      <ReceivablesPage
+        business={{
+          id: 1,
+          name: 'Lekhyra Studio',
+          legal_name: 'Lekhyra Studio LLP',
+          state_code: '27',
+          address: 'Pune',
+          invoice_prefix: 'INV',
+          next_invoice_seq: 1,
+          seq_padding: 4,
+          is_active: 1,
+          created_at: '2026-04-01',
+          updated_at: '2026-04-01',
+        }}
+        clients={[]}
+        bankAccounts={[]}
+        canWrite={true}
+        onOpenInvoice={() => {}}
+      />
+    );
+
+    await screen.findByText('Payments & Receivables');
+    expect(screen.getByText('Total Outstanding')).toBeTruthy();
+    expect(screen.getByText('No matching outstanding invoices')).toBeTruthy();
+    await assertAccessible(container);
   });
 });
