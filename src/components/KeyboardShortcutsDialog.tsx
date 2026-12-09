@@ -44,7 +44,7 @@ export const KeyboardShortcutsDialog: React.FC<{
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      maxWidth="max-w-xl"
+      maxWidthClassName="max-w-xl"
       labelledBy="keyboard-shortcuts-title"
     >
       <DialogHeader
@@ -55,7 +55,7 @@ export const KeyboardShortcutsDialog: React.FC<{
             <span>Keyboard Shortcuts</span>
           </span>
         }
-        description="Navigate faster across workspaces, invoices, and receivables."
+        subtitle="Navigate faster across workspaces, invoices, and receivables."
         onClose={() => onOpenChange(false)}
       />
       <DialogBody className="space-y-5">

@@ -37,6 +37,7 @@ export interface UserRow {
   password_hash: string;
   pin_hash?: string | null;
   pin_updated_at?: string | null;
+  avatar_data?: string | null;
   role: UserRole;
   access_scope: UserAccessScope;
   is_active: number;

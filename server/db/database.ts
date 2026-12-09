@@ -962,6 +962,17 @@ const MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    version: 16,
+    name: 'user_avatar_data_v1',
+    up: (db) => {
+      const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+      const userColNames = new Set(userCols.map((c) => c.name));
+      if (!userColNames.has('avatar_data')) {
+        db.exec('ALTER TABLE users ADD COLUMN avatar_data TEXT');
+      }
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

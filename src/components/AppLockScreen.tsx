@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Key, LockKey, SignOut } from '@phosphor-icons/react';
 import { APP_NAME, type UserDTO } from '../../shared/types';
 import { apiRequest } from '../api';
@@ -18,6 +18,36 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({ user, onUnlocked, 
   const [secret, setSecret] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastAutoCheckedRef = useRef<string>('');
+  const onUnlockedRef = useRef(onUnlocked);
+  onUnlockedRef.current = onUnlocked;
+
+  useEffect(() => {
+    if (mode !== 'pin') return;
+    const trimmed = secret.trim();
+    if (trimmed.length < 4) {
+      lastAutoCheckedRef.current = '';
+      return;
+    }
+    if (trimmed.length > 8 || submitting || lastAutoCheckedRef.current === trimmed) return;
+
+    const timer = window.setTimeout(() => {
+      lastAutoCheckedRef.current = trimmed;
+      void apiRequest<{ user: UserDTO }>('/auth/unlock', {
+        method: 'POST',
+        body: JSON.stringify({ pin: trimmed }),
+      })
+        .then((res) => {
+          setSecret('');
+          onUnlockedRef.current(res.user);
+        })
+        .catch(() => {
+          // Silent on auto-check; explicit Enter / Unlock button shows errors
+        });
+    }, 200);
+
+    return () => window.clearTimeout(timer);
+  }, [mode, secret, submitting]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

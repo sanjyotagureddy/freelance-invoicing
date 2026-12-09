@@ -39,7 +39,10 @@ interface AuditLog {
   created_at: string;
 }
 
-const REPORT_CATEGORIES = [
+const REPORT_CATEGORIES: Array<{
+  category: string;
+  items: Array<{ id: string; label: string; desc: string }>;
+}> = [
   {
     category: 'Revenue & Invoices',
     items: [
@@ -112,7 +115,7 @@ const REPORT_CATEGORIES = [
       },
     ],
   },
-] as const;
+];
 
 const REPORTS = REPORT_CATEGORIES.flatMap((c) => c.items);
 

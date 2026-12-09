@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.3] - 2026-12-09
+
+### UI Redesign & Brand System
+
+- **60–30–10 Brand Colour System:** Introduced five cohesive 60–30–10 themes (`Forest`, `Ocean`, `Plum`, `Sand`, `Graphite`), updated navigation, surfaces, typography, design-system showcase, and shared UI primitives.
+- **Dashboard & Overview:** Redesigned the overview around live receivables, period-scoped billing KPIs, clickable status filters, dynamic Needs Attention actions, and SQLite server-side summary aggregation.
+- **Payments & Receivables Workspace:** Added dedicated Payments & Receivables screen with multi-invoice payment allocation, unapplied advance credits, payment reversals, follow-up tracking, aging report PDF/CSV, client statements, and individual payment receipt PDFs.
+- **Revamped PDF Suite:** Unified invoices, credit/debit notes, quotes, payment receipts, aging reports, client statements, and tax/ledger report PDFs with the 60–30–10 brand colour system, business monogram badges, status pills, weighted report columns, KPI summary cards, and running `Page X of Y` footers.
+
 ## [1.0.2] - 2026-12-07
 
 ### Security & Authentication

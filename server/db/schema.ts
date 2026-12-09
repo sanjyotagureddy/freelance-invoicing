@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   pin_hash TEXT,
   pin_updated_at TEXT,
+  avatar_data TEXT,
   role TEXT NOT NULL DEFAULT 'accountant' CHECK (role IN ('admin', 'accountant', 'viewer')),
   access_scope TEXT NOT NULL DEFAULT 'SELECTED' CHECK (access_scope IN ('ALL', 'SELECTED')),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),

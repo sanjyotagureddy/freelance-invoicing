@@ -13,9 +13,11 @@ import {
   Percent,
   Receipt,
   SignOut,
+  UserCircle,
   Users,
 } from '@phosphor-icons/react';
 import { APP_NAME, type UserDTO } from '../../shared/types';
+import { UserAvatar } from './ui/user-avatar';
 
 export type TabId =
   | 'dashboard'
@@ -198,9 +200,7 @@ export function AppSidebar({
             }`}
             aria-label={`Open profile menu for ${user.fullName}`}
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-primary-soft)] font-bold text-[var(--accent-primary)]">
-              {user.fullName.charAt(0).toUpperCase()}
-            </span>
+            <UserAvatar user={user} size="sm" />
             {!sidebarCollapsed && (
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-semibold text-[var(--sidebar-heading)]">
@@ -223,6 +223,18 @@ export function AppSidebar({
                 @{user.username} · {user.role}
               </div>
             </div>
+            <button
+              type="button"
+              aria-label="Profile & Picture"
+              className="mt-1 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]"
+              onClick={() => {
+                onSelectTab('settings');
+                onCloseMobile();
+              }}
+            >
+              <UserCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Profile &amp; Picture</span>
+            </button>
             <button
               type="button"
               aria-label="Sign Out"

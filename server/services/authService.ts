@@ -41,7 +41,50 @@ function toUserDTO(row: UserRow): UserDTO {
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at ?? null,
     hasPin: Boolean(row.pin_hash),
+    avatarData: row.avatar_data ?? null,
   };
+}
+
+const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+export function updateOwnProfile(
+  db: DatabaseSync,
+  userId: number,
+  input: { fullName?: string; avatarData?: string | null }
+): UserDTO {
+  const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as
+    UserRow | undefined;
+  if (!existing) throw notFound('User not found.');
+
+  let nextFullName = existing.full_name;
+  if (input.fullName !== undefined) {
+    const trimmed = input.fullName.trim();
+    if (!trimmed || trimmed.length > 120) {
+      throw badRequest('Full name must be 1 to 120 characters.');
+    }
+    nextFullName = trimmed;
+  }
+
+  let nextAvatar = existing.avatar_data ?? null;
+  if (input.avatarData !== undefined) {
+    if (input.avatarData === null || input.avatarData === '') {
+      nextAvatar = null;
+    } else {
+      if (!SAFE_AVATAR_DATA_URL_RE.test(input.avatarData) || input.avatarData.length > 400_000) {
+        throw badRequest('Profile picture must be a valid PNG/JPEG/WebP/GIF image under 300 KB.');
+      }
+      nextAvatar = input.avatarData;
+    }
+  }
+
+  db.prepare('UPDATE users SET full_name = ?, avatar_data = ? WHERE id = ?').run(
+    nextFullName,
+    nextAvatar,
+    userId
+  );
+
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as UserRow;
+  return toUserDTO(updated);
 }
 
 export function needsFirstRunSetup(db: DatabaseSync): boolean {

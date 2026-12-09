@@ -885,26 +885,23 @@ export const InvoiceDetailModal: React.FC<Props> = ({
         </DialogBody>
 
         <DialogFooter className="justify-between flex-wrap gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {detail?.invoice && detail.invoice.status !== 'CANCELLED' && (
               <>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={Number(detail.invoice.actual_cash_received_paise || 0) > 0}
-                  title={
-                    Number(detail.invoice.actual_cash_received_paise || 0) > 0
-                      ? 'Reverse active payments before cancelling this invoice'
-                      : 'Cancel invoice'
-                  }
-                  onClick={() => {
-                    setCancelReason('');
-                    setConfirmCancelOpen(true);
-                  }}
-                >
-                  <Prohibit className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Cancel Invoice</span>
-                </Button>
+                {Number(detail.invoice.actual_cash_received_paise || 0) === 0 && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    title="Cancel invoice"
+                    onClick={() => {
+                      setCancelReason('');
+                      setConfirmCancelOpen(true);
+                    }}
+                  >
+                    <Prohibit className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Cancel Invoice</span>
+                  </Button>
+                )}
                 {onModifyInvoice && (
                   <Button
                     size="sm"
@@ -960,7 +957,7 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                 </Button>
               )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 ml-auto shrink-0">
             {detail?.invoice && (
               <Button
                 size="sm"

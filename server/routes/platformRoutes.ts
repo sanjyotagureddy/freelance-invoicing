@@ -21,6 +21,7 @@ import {
   revokeUserSessions,
   setUserPin,
   setUserTenantAccess,
+  updateOwnProfile,
   updateUser,
   verifySessionUnlock,
 } from '../services/authService.js';
@@ -283,6 +284,17 @@ export function createPlatformRouter(
       data.newPassword,
       req.authToken
     );
+    res.json({ user });
+  });
+
+  const updateProfileSchema = z.object({
+    fullName: z.string().trim().min(1).max(120).optional(),
+    avatarData: z.string().max(400_000).nullable().optional(),
+  });
+
+  router.put('/auth/profile', requireAuth, (req, res) => {
+    const data = updateProfileSchema.parse(req.body ?? {});
+    const user = updateOwnProfile(ctx.db, req.authUser!.id, data);
     res.json({ user });
   });
 

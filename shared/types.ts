@@ -275,6 +275,7 @@ export interface UserDTO {
   businessCount?: number;
   passkeyCount?: number;
   hasPin?: boolean;
+  avatarData?: string | null;
 }
 
 export interface BusinessSearchHitDTO {

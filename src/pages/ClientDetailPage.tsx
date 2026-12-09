@@ -94,7 +94,7 @@ export const ClientDetailPage: React.FC<Props> = ({
       setStatement(res.statement);
     } catch (err: unknown) {
       notify({
-        variant: 'danger',
+        type: 'error',
         title: 'Statement Error',
         description: err instanceof Error ? err.message : 'Failed to filter statement',
       });
@@ -177,28 +177,34 @@ export const ClientDetailPage: React.FC<Props> = ({
             <StatCard
               label="Total Invoiced"
               value={formatInr(totals.totalInvoicedPaise)}
-              hint={`${totals.invoiceCount} total invoice(s)`}
-              icon={FileText}
+              detail={`${totals.invoiceCount} total invoice(s)`}
+              icon={<FileText className="h-5 w-5" weight="duotone" aria-hidden="true" />}
             />
             <StatCard
               label="Total Collected"
               value={formatInr(totals.totalCollectedPaise)}
-              hint={`${totals.paymentCount} confirmed payment(s)`}
-              icon={Receipt}
+              detail={`${totals.paymentCount} confirmed payment(s)`}
+              icon={<Receipt className="h-5 w-5" weight="duotone" aria-hidden="true" />}
               tone="success"
             />
             <StatCard
               label="Outstanding Balance"
               value={formatInr(totals.outstandingPaise)}
-              hint={`${totals.openInvoiceCount} open invoice(s)`}
-              icon={totals.outstandingPaise > 0 ? Warning : CurrencyInr}
-              tone={totals.outstandingPaise > 0 ? 'amber' : 'default'}
+              detail={`${totals.openInvoiceCount} open invoice(s)`}
+              icon={
+                totals.outstandingPaise > 0 ? (
+                  <Warning className="h-5 w-5" weight="duotone" aria-hidden="true" />
+                ) : (
+                  <CurrencyInr className="h-5 w-5" weight="duotone" aria-hidden="true" />
+                )
+              }
+              tone={totals.outstandingPaise > 0 ? 'warning' : 'neutral'}
             />
             <StatCard
               label="Unapplied Credit"
               value={formatInr(totals.unappliedCreditPaise)}
-              hint="Advance balance"
-              icon={HandCoins}
+              detail="Advance balance"
+              icon={<HandCoins className="h-5 w-5" weight="duotone" aria-hidden="true" />}
             />
           </div>
 
@@ -279,7 +285,7 @@ export const ClientDetailPage: React.FC<Props> = ({
                 <CardContent>
                   {summary.invoices.length === 0 ? (
                     <EmptyState
-                      icon={FileText}
+                      icon={<FileText className="h-6 w-6" weight="duotone" aria-hidden="true" />}
                       title="No invoices yet"
                       description="This client has no invoices recorded yet."
                     />
@@ -341,7 +347,7 @@ export const ClientDetailPage: React.FC<Props> = ({
                 <CardContent>
                   {summary.payments.length === 0 ? (
                     <EmptyState
-                      icon={Receipt}
+                      icon={<Receipt className="h-6 w-6" weight="duotone" aria-hidden="true" />}
                       title="No payments recorded"
                       description="No payments have been recorded for this client yet."
                     />
@@ -458,7 +464,7 @@ export const ClientDetailPage: React.FC<Props> = ({
 
                   {!statement || statement.entries.length === 0 ? (
                     <EmptyState
-                      icon={FileText}
+                      icon={<FileText className="h-6 w-6" weight="duotone" aria-hidden="true" />}
                       title="No statement entries"
                       description="No transactions found for the selected period."
                     />

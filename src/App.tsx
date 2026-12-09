@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Buildings,
   FolderOpen,
@@ -25,17 +25,11 @@ import {
 } from './api';
 import { AppLockScreen } from './components/AppLockScreen';
 import { AppSidebar, type TabId } from './components/AppSidebar';
-import { BankingTab } from './components/BankingTab';
 import { DirectoryPickerDialog } from './components/DirectoryPickerDialog';
 import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
-import { GstTab } from './components/GstTab';
 import { InvoiceDetailModal } from './components/InvoiceDetailModal';
-import { InvoicesTab } from './components/InvoicesTab';
 import { KeyboardShortcutsDialog } from './components/KeyboardShortcutsDialog';
 import { PdfPreviewModal, type PdfPreviewItem } from './components/PdfPreviewModal';
-import { ReportsTab } from './components/ReportsTab';
-import { SetupTab } from './components/SetupTab';
-import { TdsTab } from './components/TdsTab';
 import { Alert } from './components/ui/alert';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
@@ -44,17 +38,42 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './com
 import { ToastProvider, useToast } from './lib/toast';
 import { useAppUpdater } from './lib/useAppUpdater';
 import { useWorkspace } from './lib/useWorkspace';
-import { BackupPage } from './pages/BackupPage';
-import { BusinessesPage } from './pages/BusinessesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FirstRunSetupPage } from './pages/FirstRunSetupPage';
 import { LoginPage } from './pages/LoginPage';
-import { ReceivablesPage } from './pages/ReceivablesPage';
-import { ClientDetailPage } from './pages/ClientDetailPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { DesignSystemPage } from './pages/DesignSystemPage';
 import { AuthenticatedLayout } from './layouts/AuthenticatedLayout';
 import { OnboardingChecklist } from './components/OnboardingChecklist';
+
+const BankingTab = lazy(() =>
+  import('./components/BankingTab').then((m) => ({ default: m.BankingTab }))
+);
+const GstTab = lazy(() => import('./components/GstTab').then((m) => ({ default: m.GstTab })));
+const InvoicesTab = lazy(() =>
+  import('./components/InvoicesTab').then((m) => ({ default: m.InvoicesTab }))
+);
+const ReportsTab = lazy(() =>
+  import('./components/ReportsTab').then((m) => ({ default: m.ReportsTab }))
+);
+const SetupTab = lazy(() => import('./components/SetupTab').then((m) => ({ default: m.SetupTab })));
+const TdsTab = lazy(() => import('./components/TdsTab').then((m) => ({ default: m.TdsTab })));
+const BackupPage = lazy(() =>
+  import('./pages/BackupPage').then((m) => ({ default: m.BackupPage }))
+);
+const BusinessesPage = lazy(() =>
+  import('./pages/BusinessesPage').then((m) => ({ default: m.BusinessesPage }))
+);
+const ReceivablesPage = lazy(() =>
+  import('./pages/ReceivablesPage').then((m) => ({ default: m.ReceivablesPage }))
+);
+const ClientDetailPage = lazy(() =>
+  import('./pages/ClientDetailPage').then((m) => ({ default: m.ClientDetailPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const DesignSystemPage = lazy(() =>
+  import('./pages/DesignSystemPage').then((m) => ({ default: m.DesignSystemPage }))
+);
 import {
   clientIdFromPath,
   invoiceIdFromPath,
@@ -867,273 +886,279 @@ function AppShell() {
           tabIndex={-1}
           className="flex-1 overflow-y-auto overflow-x-hidden space-y-4 px-4 py-4 focus:outline-none lg:px-5"
         >
-          {user.role === 'admin' && onboardingActive && (
-            <OnboardingChecklist
-              hasBusiness={Boolean(activeBusiness)}
-              hasClient={clients.length > 0}
-              backupConfigured={settings.backupFolderConfigured}
-              onCreateBusiness={() => navigate('/businesses')}
-              onAddClient={() => navigate('/catalog')}
-              onCreateInvoice={() => navigate('/invoices/new')}
-              onDismiss={() => {
-                setOnboardingActive(false);
-                try {
-                  window.localStorage.removeItem('lekhyra_onboarding_active');
-                } catch {
-                  // ignore storage errors
-                }
-              }}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="p-6 text-sm text-[var(--text-muted)]">Loading workspace view...</div>
+            }
+          >
+            {user.role === 'admin' && onboardingActive && (
+              <OnboardingChecklist
+                hasBusiness={Boolean(activeBusiness)}
+                hasClient={clients.length > 0}
+                backupConfigured={settings.backupFolderConfigured}
+                onCreateBusiness={() => navigate('/businesses')}
+                onAddClient={() => navigate('/catalog')}
+                onCreateInvoice={() => navigate('/invoices/new')}
+                onDismiss={() => {
+                  setOnboardingActive(false);
+                  try {
+                    window.localStorage.removeItem('lekhyra_onboarding_active');
+                  } catch {
+                    // ignore storage errors
+                  }
+                }}
+              />
+            )}
 
-          <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs">
-            <House className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-            <span className="text-[var(--text-muted)]">Workspace</span>
-            <span className="text-[var(--text-muted)]">/</span>
-            <span className="font-semibold text-[var(--text-primary)]">
-              {routeTab ? routeLabels[routeTab] : 'Not Found'}
-            </span>
-          </nav>
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs">
+              <House className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+              <span className="text-[var(--text-muted)]">Workspace</span>
+              <span className="text-[var(--text-muted)]">/</span>
+              <span className="font-semibold text-[var(--text-primary)]">
+                {routeTab ? routeLabels[routeTab] : 'Not Found'}
+              </span>
+            </nav>
 
-          {routeDenied && (
-            <Card className="mx-auto mt-8 max-w-lg">
-              <CardHeader>
-                <CardTitle>Access Denied</CardTitle>
-                <CardDescription>
-                  This destination requires administrator access. No protected data was loaded.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex gap-2">
-                <Button variant="primary" onClick={() => setActiveTab('dashboard')}>
-                  Return to Overview
-                </Button>
-              </CardContent>
-            </Card>
-          )}
-
-          {!routeDenied && loadErrors.length > 0 && (
-            <Alert
-              variant="danger"
-              title="Some workspace data failed to load"
-              onRetry={() => {
-                void loadWorkspace();
-                if (selectedBusinessId) void loadBusinessContext(selectedBusinessId);
-              }}
-              action={
-                <Button size="sm" variant="ghost" onClick={() => setLoadErrors([])}>
-                  Dismiss
-                </Button>
-              }
-            >
-              {loadErrors.join('; ')}
-            </Alert>
-          )}
-
-          {!routeTab && (
-            <Card className="mx-auto mt-8 max-w-lg">
-              <CardHeader>
-                <CardTitle>Page Not Found</CardTitle>
-                <CardDescription>
-                  The requested destination does not exist in this version of Lekhyra.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <Button variant="primary" onClick={() => setActiveTab('dashboard')}>
-                  Return to Overview
-                </Button>
-              </CardContent>
-            </Card>
-          )}
-
-          {!routeDenied && routeTab === 'dashboard' && activeBusiness && (
-            <DashboardPage
-              business={activeBusiness}
-              gstConfig={gstConfig}
-              onNavigate={(tab) => setActiveTab(tab as TabId)}
-              onNavigatePath={(path) => navigate(path)}
-              onOpenInvoice={openInvoice}
-              backupConfigured={settings.backupFolderConfigured}
-              userRole={user.role}
-            />
-          )}
-
-          {!routeDenied &&
-            activeTab !== 'businesses' &&
-            activeTab !== 'backup' &&
-            activeTab !== 'settings' &&
-            !activeBusiness && (
-              <Card className="max-w-xl mx-auto mt-8">
+            {routeDenied && (
+              <Card className="mx-auto mt-8 max-w-lg">
                 <CardHeader>
-                  <CardTitle>No Accessible Business Profile</CardTitle>
+                  <CardTitle>Access Denied</CardTitle>
                   <CardDescription>
-                    {businesses.length === 0
-                      ? 'Your ledger does not have any business entities yet. Create your own business profile or load optional sample data.'
-                      : 'You do not currently have access to any configured business profiles. Ask an administrator to assign access.'}
+                    This destination requires administrator access. No protected data was loaded.
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="flex flex-wrap gap-3">
-                  {user.role === 'admin' && (
-                    <Button variant="primary" onClick={() => setActiveTab('businesses')}>
-                      <Buildings className="h-4 w-4" aria-hidden="true" />
-                      <span>Create Business Profile</span>
-                    </Button>
-                  )}
-                  {user.role === 'admin' && businesses.length === 0 && (
-                    <Button
-                      variant="outline"
-                      disabled={loadingDemo}
-                      onClick={() => void handleLoadSampleData()}
-                    >
-                      <span>{loadingDemo ? 'Loading Sample Data...' : 'Load Sample Data'}</span>
-                    </Button>
-                  )}
+                <CardContent className="flex gap-2">
+                  <Button variant="primary" onClick={() => setActiveTab('dashboard')}>
+                    Return to Overview
+                  </Button>
                 </CardContent>
               </Card>
             )}
 
-          {!routeDenied &&
-            activeTab === 'invoices' &&
-            selectedBusinessId &&
-            (() => {
-              const params = new URLSearchParams(location.search);
-              const initialStatusFilter = params.get('status') || 'ALL';
-              const initialFromDate = params.get('from') || '';
-              const initialToDate = params.get('to') || '';
-              return (
-                <InvoicesTab
-                  businessId={selectedBusinessId}
-                  businessName={activeBusiness?.name}
-                  invoicePrefix={activeBusiness?.invoice_prefix}
-                  nextInvoiceSeq={activeBusiness?.next_invoice_seq}
-                  seqPadding={activeBusiness?.seq_padding}
-                  clients={clients}
-                  services={services}
-                  gstRates={gstRates}
-                  tdsRules={tdsRules}
-                  bankAccounts={bankAccounts}
-                  templates={templates}
-                  onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-                  onOpenInvoice={openInvoice}
-                  refreshTrigger={invoiceRefreshKey}
-                  reviseRequest={reviseRequest}
-                  newInvoiceTrigger={newInvoiceTrigger}
-                  initialStatusFilter={initialStatusFilter}
-                  initialFromDate={initialFromDate}
-                  initialToDate={initialToDate}
-                  filterSyncKey={location.search}
-                  readOnly={user.role === 'viewer'}
-                  onNavigate={(path) => navigate(path)}
-                />
-              );
-            })()}
+            {!routeDenied && loadErrors.length > 0 && (
+              <Alert
+                variant="danger"
+                title="Some workspace data failed to load"
+                onRetry={() => {
+                  void loadWorkspace();
+                  if (selectedBusinessId) void loadBusinessContext(selectedBusinessId);
+                }}
+                action={
+                  <Button size="sm" variant="ghost" onClick={() => setLoadErrors([])}>
+                    Dismiss
+                  </Button>
+                }
+              >
+                {loadErrors.join('; ')}
+              </Alert>
+            )}
 
-          {!routeDenied && activeTab === 'receivables' && activeBusiness && (
-            <ReceivablesPage
-              business={activeBusiness}
-              clients={clients}
-              bankAccounts={bankAccounts}
-              canWrite={user.role !== 'viewer'}
-              onOpenInvoice={openInvoice}
-            />
-          )}
+            {!routeTab && (
+              <Card className="mx-auto mt-8 max-w-lg">
+                <CardHeader>
+                  <CardTitle>Page Not Found</CardTitle>
+                  <CardDescription>
+                    The requested destination does not exist in this version of Lekhyra.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button variant="primary" onClick={() => setActiveTab('dashboard')}>
+                    Return to Overview
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
 
-          {!routeDenied && activeTab === 'gst' && selectedBusinessId && (
-            <GstTab
-              businessId={selectedBusinessId}
-              gstConfig={gstConfig}
-              gstRates={gstRates}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-            />
-          )}
+            {!routeDenied && routeTab === 'dashboard' && activeBusiness && (
+              <DashboardPage
+                business={activeBusiness}
+                gstConfig={gstConfig}
+                onNavigate={(tab) => setActiveTab(tab as TabId)}
+                onNavigatePath={(path) => navigate(path)}
+                onOpenInvoice={openInvoice}
+                backupConfigured={settings.backupFolderConfigured}
+                userRole={user.role}
+              />
+            )}
 
-          {!routeDenied && activeTab === 'tds' && selectedBusinessId && (
-            <TdsTab
-              businessId={selectedBusinessId}
-              tdsConfig={tdsConfig}
-              tdsRules={tdsRules}
-              clients={clients}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-            />
-          )}
+            {!routeDenied &&
+              activeTab !== 'businesses' &&
+              activeTab !== 'backup' &&
+              activeTab !== 'settings' &&
+              !activeBusiness && (
+                <Card className="max-w-xl mx-auto mt-8">
+                  <CardHeader>
+                    <CardTitle>No Accessible Business Profile</CardTitle>
+                    <CardDescription>
+                      {businesses.length === 0
+                        ? 'Your ledger does not have any business entities yet. Create your own business profile or load optional sample data.'
+                        : 'You do not currently have access to any configured business profiles. Ask an administrator to assign access.'}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex flex-wrap gap-3">
+                    {user.role === 'admin' && (
+                      <Button variant="primary" onClick={() => setActiveTab('businesses')}>
+                        <Buildings className="h-4 w-4" aria-hidden="true" />
+                        <span>Create Business Profile</span>
+                      </Button>
+                    )}
+                    {user.role === 'admin' && businesses.length === 0 && (
+                      <Button
+                        variant="outline"
+                        disabled={loadingDemo}
+                        onClick={() => void handleLoadSampleData()}
+                      >
+                        <span>{loadingDemo ? 'Loading Sample Data...' : 'Load Sample Data'}</span>
+                      </Button>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
 
-          {!routeDenied && activeTab === 'banking' && selectedBusinessId && (
-            <BankingTab
-              businessId={selectedBusinessId}
-              bankAccounts={bankAccounts}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-            />
-          )}
-
-          {!routeDenied &&
-            activeTab === 'setup' &&
-            selectedBusinessId &&
-            (() => {
-              const selectedClientId = clientIdFromPath(location.pathname);
-              if (selectedClientId !== null) {
+            {!routeDenied &&
+              activeTab === 'invoices' &&
+              selectedBusinessId &&
+              (() => {
+                const params = new URLSearchParams(location.search);
+                const initialStatusFilter = params.get('status') || 'ALL';
+                const initialFromDate = params.get('from') || '';
+                const initialToDate = params.get('to') || '';
                 return (
-                  <ClientDetailPage
+                  <InvoicesTab
                     businessId={selectedBusinessId}
-                    clientId={selectedClientId}
-                    onBack={() => navigate('/catalog')}
+                    businessName={activeBusiness?.name}
+                    invoicePrefix={activeBusiness?.invoice_prefix}
+                    nextInvoiceSeq={activeBusiness?.next_invoice_seq}
+                    seqPadding={activeBusiness?.seq_padding}
+                    clients={clients}
+                    services={services}
+                    gstRates={gstRates}
+                    tdsRules={tdsRules}
+                    bankAccounts={bankAccounts}
+                    templates={templates}
+                    onRefresh={() => void loadBusinessContext(selectedBusinessId)}
                     onOpenInvoice={openInvoice}
+                    refreshTrigger={invoiceRefreshKey}
+                    reviseRequest={reviseRequest}
+                    newInvoiceTrigger={newInvoiceTrigger}
+                    initialStatusFilter={initialStatusFilter}
+                    initialFromDate={initialFromDate}
+                    initialToDate={initialToDate}
+                    filterSyncKey={location.search}
+                    readOnly={user.role === 'viewer'}
+                    onNavigate={(path) => navigate(path)}
                   />
                 );
-              }
-              return (
-                <SetupTab
-                  businessId={selectedBusinessId}
-                  clients={clients}
-                  services={services}
-                  templates={templates}
-                  gstRates={gstRates}
-                  tdsRules={tdsRules}
-                  bankAccounts={bankAccounts}
-                  onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-                  onOpenClient={(id) => navigate(`/clients/${id}`)}
-                />
-              );
-            })()}
+              })()}
 
-          {!routeDenied && activeTab === 'businesses' && (
-            <BusinessesPage
-              currentUser={user}
-              businesses={businesses}
-              activeBusiness={activeBusiness}
-              onSelectBusiness={(id) => setSelectedBusinessId(id)}
-              onNavigateTab={(tab) => setActiveTab(tab)}
-              onRefresh={loadWorkspace}
-              onServicesUpdated={
-                selectedBusinessId ? () => loadBusinessContext(selectedBusinessId) : undefined
-              }
-            />
-          )}
+            {!routeDenied && activeTab === 'receivables' && activeBusiness && (
+              <ReceivablesPage
+                business={activeBusiness}
+                clients={clients}
+                bankAccounts={bankAccounts}
+                canWrite={user.role !== 'viewer'}
+                onOpenInvoice={openInvoice}
+              />
+            )}
 
-          {!routeDenied && activeTab === 'reports' && selectedBusinessId && (
-            <ReportsTab businessId={selectedBusinessId} clients={clients} />
-          )}
+            {!routeDenied && activeTab === 'gst' && selectedBusinessId && (
+              <GstTab
+                businessId={selectedBusinessId}
+                gstConfig={gstConfig}
+                gstRates={gstRates}
+                onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+              />
+            )}
 
-          {!routeDenied && activeTab === 'backup' && (
-            <BackupPage
-              currentUser={user}
-              settings={settings}
-              onSettingsUpdated={setSettings}
-              onDataRestored={async () => {
-                await loadWorkspace();
-                if (selectedBusinessId) {
-                  await loadBusinessContext(selectedBusinessId);
+            {!routeDenied && activeTab === 'tds' && selectedBusinessId && (
+              <TdsTab
+                businessId={selectedBusinessId}
+                tdsConfig={tdsConfig}
+                tdsRules={tdsRules}
+                clients={clients}
+                onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+              />
+            )}
+
+            {!routeDenied && activeTab === 'banking' && selectedBusinessId && (
+              <BankingTab
+                businessId={selectedBusinessId}
+                bankAccounts={bankAccounts}
+                onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+              />
+            )}
+
+            {!routeDenied &&
+              activeTab === 'setup' &&
+              selectedBusinessId &&
+              (() => {
+                const selectedClientId = clientIdFromPath(location.pathname);
+                if (selectedClientId !== null) {
+                  return (
+                    <ClientDetailPage
+                      businessId={selectedBusinessId}
+                      clientId={selectedClientId}
+                      onBack={() => navigate('/catalog')}
+                      onOpenInvoice={openInvoice}
+                    />
+                  );
                 }
-              }}
-            />
-          )}
+                return (
+                  <SetupTab
+                    businessId={selectedBusinessId}
+                    clients={clients}
+                    services={services}
+                    templates={templates}
+                    gstRates={gstRates}
+                    tdsRules={tdsRules}
+                    bankAccounts={bankAccounts}
+                    onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+                    onOpenClient={(id) => navigate(`/clients/${id}`)}
+                  />
+                );
+              })()}
 
-          {!routeDenied && activeTab === 'settings' && (
-            <SettingsPage
-              currentUser={user}
-              settings={settings}
-              onSettingsUpdated={setSettings}
-              onUserUpdated={setUser}
-            />
-          )}
+            {!routeDenied && activeTab === 'businesses' && (
+              <BusinessesPage
+                currentUser={user}
+                businesses={businesses}
+                activeBusiness={activeBusiness}
+                onSelectBusiness={(id) => setSelectedBusinessId(id)}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+                onRefresh={loadWorkspace}
+                onServicesUpdated={
+                  selectedBusinessId ? () => loadBusinessContext(selectedBusinessId) : undefined
+                }
+              />
+            )}
+
+            {!routeDenied && activeTab === 'reports' && selectedBusinessId && (
+              <ReportsTab businessId={selectedBusinessId} clients={clients} />
+            )}
+
+            {!routeDenied && activeTab === 'backup' && (
+              <BackupPage
+                currentUser={user}
+                settings={settings}
+                onSettingsUpdated={setSettings}
+                onDataRestored={async () => {
+                  await loadWorkspace();
+                  if (selectedBusinessId) {
+                    await loadBusinessContext(selectedBusinessId);
+                  }
+                }}
+              />
+            )}
+
+            {!routeDenied && activeTab === 'settings' && (
+              <SettingsPage
+                currentUser={user}
+                settings={settings}
+                onSettingsUpdated={setSettings}
+                onUserUpdated={setUser}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 
@@ -1220,7 +1245,9 @@ export function App() {
   if (window.location.pathname === '/design-system') {
     return (
       <ToastProvider>
-        <DesignSystemPage />
+        <Suspense fallback={null}>
+          <DesignSystemPage />
+        </Suspense>
       </ToastProvider>
     );
   }
