@@ -26,7 +26,7 @@ export function Drawer({
   if (!open) return null;
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[var(--backdrop-scrim)]"
+      className="fixed inset-0 z-50 flex justify-end bg-[var(--backdrop-scrim)] animate-fade-in"
       role="presentation"
     >
       <button
@@ -39,7 +39,7 @@ export function Drawer({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="relative flex h-full w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--bl-shadow-md)]"
+        className="relative flex h-full w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--bl-shadow-md)] animate-drawer-in"
       >
         <header className="flex items-center justify-between border-b border-[var(--border-default)] px-5 py-4">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">{title}</h2>

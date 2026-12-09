@@ -3,6 +3,7 @@ import { Calculator, FilePdf, PencilSimple, PlusCircle } from '@phosphor-icons/r
 import { paiseToIndianWords } from '../../../shared/amountInWords';
 import { bpsToInput, formatInr } from '../../utils/format';
 import { Alert } from '../ui/alert';
+import { AnimatedNumber } from '../ui/animated-number';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input, Label } from '../ui/input';
@@ -25,6 +26,7 @@ interface InvoiceCalculationSidebarProps {
   busyPdfPreview: boolean;
   busyCreate: boolean;
   onRecalculate: () => void;
+  onOpenSummaryReview?: () => void;
   onPdfPreview: () => void;
   onSaveDraft: () => void;
   onSaveAsQuote?: () => void;
@@ -47,6 +49,7 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
   busyPdfPreview,
   busyCreate,
   onRecalculate,
+  onOpenSummaryReview,
   onPdfPreview,
   onSaveDraft,
   onSaveAsQuote,
@@ -86,67 +89,87 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
           <div className="space-y-1.5 text-xs">
             <div className="summary-row">
               <span className="text-[var(--text-secondary)]">1. Service Value</span>
-              <strong className="tabular-nums">{formatInr(preview.serviceValuePaise)}</strong>
+              <strong className="tabular-nums">
+                <AnimatedNumber value={preview.serviceValuePaise} format={formatInr} />
+              </strong>
             </div>
             <div className="summary-row">
               <span className="text-[var(--text-secondary)]">2. Discount</span>
-              <span className="tabular-nums">-{formatInr(preview.discountPaise)}</span>
+              <span className="tabular-nums">
+                -<AnimatedNumber value={preview.discountPaise} format={formatInr} />
+              </span>
             </div>
             <div className="summary-row">
               <span className="text-[var(--text-secondary)]">3. Taxable Value</span>
-              <strong className="tabular-nums">{formatInr(preview.taxableValuePaise)}</strong>
+              <strong className="tabular-nums">
+                <AnimatedNumber value={preview.taxableValuePaise} format={formatInr} />
+              </strong>
             </div>
             <div>
               <div className="flex items-center justify-between gap-3 py-0.5">
                 <span className="text-[var(--text-secondary)]">
                   4. GST {preview.isSupplyTypeOverridden ? '(Overridden)' : ''}
                 </span>
-                <strong className="tabular-nums">{formatInr(preview.gstAmountPaise)}</strong>
+                <strong className="tabular-nums">
+                  <AnimatedNumber value={preview.gstAmountPaise} format={formatInr} />
+                </strong>
               </div>
               {preview.supplyType === 'INTRA_STATE' ? (
                 <div className="mt-1 space-y-1 pl-4 text-[11px]">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-[var(--text-muted)]">CGST</span>
-                    <span className="tabular-nums">{formatInr(preview.cgstPaise)}</span>
+                    <span className="tabular-nums">
+                      <AnimatedNumber value={preview.cgstPaise} format={formatInr} />
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-[var(--text-muted)]">SGST</span>
-                    <span className="tabular-nums">{formatInr(preview.sgstPaise)}</span>
+                    <span className="tabular-nums">
+                      <AnimatedNumber value={preview.sgstPaise} format={formatInr} />
+                    </span>
                   </div>
                 </div>
               ) : preview.supplyType === 'INTER_STATE' ? (
                 <div className="mt-1.5 flex items-center justify-between pl-4 text-[11px]">
                   <span className="text-[var(--text-muted)]">IGST</span>
-                  <span className="tabular-nums">{formatInr(preview.igstPaise)}</span>
+                  <span className="tabular-nums">
+                    <AnimatedNumber value={preview.igstPaise} format={formatInr} />
+                  </span>
                 </div>
               ) : null}
             </div>
             {preview.roundingAdjustmentPaise !== 0 && (
               <div className="summary-row">
                 <span className="text-[var(--text-secondary)]">Rounding Adj.</span>
-                <span className="tabular-nums">{formatInr(preview.roundingAdjustmentPaise)}</span>
+                <span className="tabular-nums">
+                  <AnimatedNumber value={preview.roundingAdjustmentPaise} format={formatInr} />
+                </span>
               </div>
             )}
             <div className="summary-row">
               <span className="text-[var(--text-secondary)]">5. Gross Invoice</span>
-              <strong className="tabular-nums">{formatInr(preview.grossInvoiceAmountPaise)}</strong>
+              <strong className="tabular-nums">
+                <AnimatedNumber value={preview.grossInvoiceAmountPaise} format={formatInr} />
+              </strong>
             </div>
             <div className="summary-row">
               <span className="text-[var(--text-secondary)]">
                 6. TDS ({preview.tds.tdsSection || 'None'} @ {bpsToInput(preview.tds.rateBps)}%)
               </span>
               <span className="tabular-nums text-[var(--status-warning)] font-medium">
-                -{formatInr(preview.tdsDeductionPaise)}
+                -<AnimatedNumber value={preview.tdsDeductionPaise} format={formatInr} />
               </span>
             </div>
             <div className="summary-row">
               <span className="text-[var(--text-secondary)]">7. TDS Receivable</span>
-              <span className="tabular-nums">{formatInr(preview.tdsCreditReceivablePaise)}</span>
+              <span className="tabular-nums">
+                <AnimatedNumber value={preview.tdsCreditReceivablePaise} format={formatInr} />
+              </span>
             </div>
             <div className="summary-row total">
               <span>Net Client Payable</span>
               <span className="tabular-nums text-[var(--accent-primary)]">
-                {formatInr(preview.netPayablePaise)}
+                <AnimatedNumber value={preview.netPayablePaise} format={formatInr} />
               </span>
             </div>
             <div className="pt-2.5 border-t border-[var(--border-default)] text-xs leading-relaxed text-[var(--text-secondary)]">
@@ -187,15 +210,27 @@ export const InvoiceCalculationSidebar: React.FC<InvoiceCalculationSidebarProps>
               <Calculator className="h-4 w-4" aria-hidden="true" />
               <span>{busyPreview ? 'Calculating...' : 'Recalculate'}</span>
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onPdfPreview}
-              disabled={busyPdfPreview || !clientId}
-            >
-              <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
-              <span>{busyPdfPreview ? 'Rendering...' : 'Preview PDF'}</span>
-            </Button>
+            {onOpenSummaryReview ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onOpenSummaryReview}
+                disabled={!preview || !clientId}
+              >
+                <FilePdf className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+                <span>Review Summary</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onPdfPreview}
+                disabled={busyPdfPreview || !clientId}
+              >
+                <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                <span>{busyPdfPreview ? 'Rendering...' : 'Preview PDF'}</span>
+              </Button>
+            )}
           </div>
           <label className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)] cursor-pointer">
             <input

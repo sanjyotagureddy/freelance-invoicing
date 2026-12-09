@@ -54,6 +54,100 @@ export function assertBusinessExists(db: DatabaseSync, businessId: number): void
   }
 }
 
+export interface InvoiceListQueryOptions {
+  page?: number;
+  pageSize?: number;
+  status?: string;
+  clientId?: number;
+  fromDate?: string;
+  toDate?: string;
+  search?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+}
+
+export function listInvoicesPaginated(
+  db: DatabaseSync,
+  businessId: number,
+  options: InvoiceListQueryOptions = {}
+): { invoices: InvoiceSummaryQueryRow[]; total: number; page: number; pageSize: number } {
+  const clauses: string[] = ['i.business_id = ?'];
+  const params: Array<string | number> = [businessId];
+
+  if (options.status === 'OPEN') {
+    clauses.push("i.status IN ('ISSUED', 'PARTIALLY_PAID')");
+  } else if (options.status === 'OVERDUE') {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    clauses.push(
+      "i.status IN ('ISSUED', 'PARTIALLY_PAID') AND i.remaining_balance_paise > 0 AND i.due_date IS NOT NULL AND i.due_date != '' AND i.due_date < ?"
+    );
+    params.push(todayIso);
+  } else if (options.status && options.status !== 'ALL') {
+    clauses.push('i.status = ?');
+    params.push(options.status);
+  }
+
+  if (options.clientId && Number.isInteger(options.clientId) && options.clientId > 0) {
+    clauses.push('i.client_id = ?');
+    params.push(options.clientId);
+  }
+  if (options.fromDate) {
+    clauses.push('i.invoice_date >= ?');
+    params.push(options.fromDate);
+  }
+  if (options.toDate) {
+    clauses.push('i.invoice_date <= ?');
+    params.push(options.toDate);
+  }
+  if (options.search?.trim()) {
+    const pattern = `%${options.search.trim().toLowerCase()}%`;
+    clauses.push('(LOWER(i.invoice_number) LIKE ? OR LOWER(c.name) LIKE ?)');
+    params.push(pattern, pattern);
+  }
+
+  const whereSql = clauses.join(' AND ');
+  const totalRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM invoices i
+       JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
+       WHERE ${whereSql}`
+    )
+    .get(...params) as { cnt: number };
+  const total = Number(totalRow?.cnt || 0);
+
+  const sortColMap: Record<string, string> = {
+    invoice_number: 'i.invoice_number',
+    invoice_date: 'i.invoice_date',
+    gross_invoice_amount_paise: 'i.gross_invoice_amount_paise',
+    net_payable_paise: 'i.net_payable_paise',
+    remaining_balance_paise: 'i.remaining_balance_paise',
+  };
+  const sortExpr = sortColMap[options.sortBy || ''] || 'i.invoice_date';
+  const sortDir = options.sortDir === 'asc' ? 'ASC' : 'DESC';
+
+  const pageSize = Math.min(200, Math.max(1, Math.trunc(options.pageSize || 25)));
+  const page = Math.max(1, Math.trunc(options.page || 1));
+  const offset = (page - 1) * pageSize;
+
+  const invoices = db
+    .prepare(
+      `SELECT i.*, c.name AS client_name, c.pan AS client_pan, c.gstin AS client_gstin,
+              itd.supply_type, itd.cgst_paise, itd.sgst_paise, itd.igst_paise,
+              itds.tds_section, itds.rate_bps AS tds_rate_bps, itds.deduction_mode AS tds_deduction_mode
+       FROM invoices i
+       JOIN clients c ON c.id = i.client_id AND c.business_id = i.business_id
+       LEFT JOIN invoice_tax_details itd ON itd.invoice_id = i.id AND itd.business_id = i.business_id
+       LEFT JOIN invoice_tds_details itds ON itds.invoice_id = i.id AND itds.business_id = i.business_id
+       WHERE ${whereSql}
+       ORDER BY ${sortExpr} ${sortDir}, i.id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...params, pageSize, offset) as unknown as InvoiceSummaryQueryRow[];
+
+  return { invoices, total, page, pageSize };
+}
+
 export function listInvoicesByBusiness(
   db: DatabaseSync,
   businessId: number

@@ -15,7 +15,7 @@ export function DisplayPreferencesSection() {
   const { theme, setTheme } = useTheme();
 
   return (
-    <div className="max-w-3xl space-y-4">
+    <div className="space-y-4">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

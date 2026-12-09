@@ -105,8 +105,13 @@ export function DatePicker({
     return (min ? iso < min : false) || (max ? iso > max : false);
   };
 
+  const isCompact = Boolean(className && /\bh-8\b/.test(className));
+  const wrapperClassName = className
+    ? className.replace(/\b(h-8|px-[\d.]+|py-[\d.]+|text-xs)\b/g, '').trim()
+    : '';
+
   return (
-    <div ref={wrapperRef} className={cn('relative w-full', className)}>
+    <div ref={wrapperRef} className={cn('relative w-full', wrapperClassName)}>
       {required && (
         <input
           tabIndex={-1}
@@ -121,7 +126,8 @@ export function DatePicker({
       )}
       <div
         className={cn(
-          'flex h-[var(--density-control-height)] w-full items-center rounded-lg border bg-[var(--bg-surface)] transition-colors',
+          'flex w-full items-center rounded-lg border bg-[var(--bg-surface)] transition-colors',
+          isCompact ? 'h-8' : 'h-[var(--density-control-height)]',
           open
             ? 'border-[var(--accent-primary)]'
             : 'border-[var(--border-strong)] hover:border-[var(--text-muted)]'
@@ -138,7 +144,10 @@ export function DatePicker({
             disabled={disabled}
             maxLength={10}
             aria-invalid={ariaInvalid}
-            className="min-w-0 flex-1 bg-transparent px-3 text-sm tabular-nums text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] disabled:cursor-not-allowed"
+            className={cn(
+              'min-w-0 flex-1 bg-transparent tabular-nums text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] disabled:cursor-not-allowed',
+              isCompact ? 'px-2.5 text-xs' : 'px-3 text-sm'
+            )}
             onChange={(event) => {
               const next = event.target.value.replace(/[^0-9-]/g, '').slice(0, 10);
               if (next === '' || /^\d{0,4}(?:-\d{0,2}){0,2}$/.test(next)) onChange(next);
@@ -148,7 +157,8 @@ export function DatePicker({
           <span
             id={triggerId}
             className={cn(
-              'min-w-0 flex-1 truncate px-3 text-sm',
+              'min-w-0 flex-1 truncate',
+              isCompact ? 'px-2.5 text-xs' : 'px-3 text-sm',
               value ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
             )}
           >
@@ -161,7 +171,10 @@ export function DatePicker({
           aria-haspopup="dialog"
           aria-expanded={open}
           disabled={disabled}
-          className="mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--accent-primary)] hover:bg-[var(--accent-primary-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+          className={cn(
+            'flex shrink-0 items-center justify-center rounded-md text-[var(--accent-primary)] hover:bg-[var(--accent-primary-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50',
+            isCompact ? 'mr-1 h-6 w-6' : 'mr-1 h-8 w-8'
+          )}
           onClick={() => setOpen((current) => !current)}
         >
           <CalendarBlank className="h-4 w-4" aria-hidden="true" />

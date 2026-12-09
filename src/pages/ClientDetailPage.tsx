@@ -15,6 +15,7 @@ import { apiRequest, downloadAuthenticatedFile, openAuthenticatedPdf } from '../
 import { useToast } from '../lib/toast';
 import { formatInr } from '../utils/format';
 import { Alert } from '../components/ui/alert';
+import { AnimatedNumber } from '../components/ui/animated-number';
 import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -176,20 +177,20 @@ export const ClientDetailPage: React.FC<Props> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
               label="Total Invoiced"
-              value={formatInr(totals.totalInvoicedPaise)}
+              value={<AnimatedNumber value={totals.totalInvoicedPaise} format={formatInr} />}
               detail={`${totals.invoiceCount} total invoice(s)`}
               icon={<FileText className="h-5 w-5" weight="duotone" aria-hidden="true" />}
             />
             <StatCard
               label="Total Collected"
-              value={formatInr(totals.totalCollectedPaise)}
+              value={<AnimatedNumber value={totals.totalCollectedPaise} format={formatInr} />}
               detail={`${totals.paymentCount} confirmed payment(s)`}
               icon={<Receipt className="h-5 w-5" weight="duotone" aria-hidden="true" />}
               tone="success"
             />
             <StatCard
               label="Outstanding Balance"
-              value={formatInr(totals.outstandingPaise)}
+              value={<AnimatedNumber value={totals.outstandingPaise} format={formatInr} />}
               detail={`${totals.openInvoiceCount} open invoice(s)`}
               icon={
                 totals.outstandingPaise > 0 ? (
@@ -202,7 +203,7 @@ export const ClientDetailPage: React.FC<Props> = ({
             />
             <StatCard
               label="Unapplied Credit"
-              value={formatInr(totals.unappliedCreditPaise)}
+              value={<AnimatedNumber value={totals.unappliedCreditPaise} format={formatInr} />}
               detail="Advance balance"
               icon={<HandCoins className="h-5 w-5" weight="duotone" aria-hidden="true" />}
             />

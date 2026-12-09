@@ -92,14 +92,14 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
           {lines.map((line, idx) => (
             <div
               key={idx}
-              className={`rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-sm overflow-hidden border-l-4 ${
+              className={`rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-sm border-l-4 ${
                 line.itemKind === 'EXPENSE'
                   ? 'border-l-[var(--status-warning)]'
                   : 'border-l-[var(--accent-primary)]'
               }`}
             >
               <div
-                className={`flex items-center justify-between gap-2 border-b px-3 py-2 ${
+                className={`flex items-center justify-between gap-2 rounded-t-[10px] border-b px-3 py-2 ${
                   line.itemKind === 'EXPENSE'
                     ? 'bg-[var(--status-warning-bg)] border-[var(--status-warning-border)]'
                     : 'bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)]'
@@ -143,42 +143,52 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                           prev.map((item, i) =>
                             i !== idx
                               ? item
-                              : {
-                                  ...item,
-                                  serviceId: sid,
-                                  itemKind: srv ? nextKind : item.itemKind,
-                                  billingUnit: srv
-                                    ? isConsult
-                                      ? 'DAYS'
-                                      : 'QTY'
-                                    : item.billingUnit,
-                                  qty: srv ? (isConsult ? '30' : '1') : item.qty,
-                                  itemDate: nextKind === 'EXPENSE' ? item.itemDate : '',
-                                  subItems: nextKind === 'EXPENSE' ? item.subItems : [],
-                                  description: srv ? srv.name : item.description,
-                                  sacCode: srv?.sac_code || item.sacCode,
-                                  unitPrice: srv
-                                    ? paiseToInput(srv.default_unit_price_paise)
-                                    : item.unitPrice,
-                                  gstRateId: srv
-                                    ? srv.gst_rate_id
-                                      ? String(srv.gst_rate_id)
-                                      : ''
-                                    : item.gstRateId,
-                                }
+                              : srv
+                                ? {
+                                    ...item,
+                                    serviceId: sid,
+                                    itemKind: nextKind,
+                                    billingUnit: isConsult ? 'DAYS' : 'QTY',
+                                    qty: isConsult ? '30' : '1',
+                                    itemDate: nextKind === 'EXPENSE' ? item.itemDate : '',
+                                    subItems: nextKind === 'EXPENSE' ? item.subItems : [],
+                                    description: srv.name,
+                                    sacCode: srv.sac_code || '',
+                                    unitPrice: paiseToInput(srv.default_unit_price_paise),
+                                    gstRateId: srv.gst_rate_id ? String(srv.gst_rate_id) : '',
+                                  }
+                                : {
+                                    ...item,
+                                    serviceId: '',
+                                    itemKind: 'SERVICE',
+                                    billingUnit: 'QTY',
+                                    qty: '1',
+                                    itemDate: '',
+                                    subItems: [],
+                                    description: '',
+                                    sacCode: '',
+                                    unitPrice: '',
+                                    discount: '0',
+                                    gstRateId: '',
+                                  }
                           )
                         );
                       }}
                     >
-                      <option value="">Custom Item</option>
                       {services
                         .filter((s) => s.is_active === 1 || String(s.id) === line.serviceId)
+                        .sort(
+                          (a, b) =>
+                            (a.item_kind === 'EXPENSE' ? 1 : 0) -
+                            (b.item_kind === 'EXPENSE' ? 1 : 0)
+                        )
                         .map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.item_kind === 'EXPENSE' ? '[Expense] ' : ''}
                             {s.name} ({formatInr(s.default_unit_price_paise)})
                           </option>
                         ))}
+                      <option value="">[Custom Item]</option>
                     </Select>
                     {(() => {
                       const selectedSrv = services.find((s) => String(s.id) === line.serviceId);
@@ -230,34 +240,36 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                       );
                     })()}
                   </div>
-                  <div className="md:col-span-2">
-                    <Label htmlFor={`l-kind-${idx}`}>Type</Label>
-                    <Select
-                      id={`l-kind-${idx}`}
-                      value={line.itemKind}
-                      onChange={(e) => {
-                        const nextKind = e.target.value as CatalogItemKind;
-                        onSetLines((prev) =>
-                          prev.map((it, i) =>
-                            i === idx
-                              ? {
-                                  ...it,
-                                  itemKind: nextKind,
-                                  billingUnit: nextKind === 'EXPENSE' ? 'QTY' : it.billingUnit,
-                                  itemDate: nextKind === 'EXPENSE' ? it.itemDate : '',
-                                  subItems: nextKind === 'EXPENSE' ? it.subItems : [],
-                                  gstRateId: nextKind === 'EXPENSE' ? '' : it.gstRateId,
-                                }
-                              : it
-                          )
-                        );
-                      }}
-                    >
-                      <option value="SERVICE">Service</option>
-                      <option value="EXPENSE">Expense</option>
-                    </Select>
-                  </div>
-                  <div className="md:col-span-4">
+                  {!line.serviceId && (
+                    <div className="md:col-span-2">
+                      <Label htmlFor={`l-kind-${idx}`}>Type</Label>
+                      <Select
+                        id={`l-kind-${idx}`}
+                        value={line.itemKind}
+                        onChange={(e) => {
+                          const nextKind = e.target.value as CatalogItemKind;
+                          onSetLines((prev) =>
+                            prev.map((it, i) =>
+                              i === idx
+                                ? {
+                                    ...it,
+                                    itemKind: nextKind,
+                                    billingUnit: nextKind === 'EXPENSE' ? 'QTY' : it.billingUnit,
+                                    itemDate: nextKind === 'EXPENSE' ? it.itemDate : '',
+                                    subItems: nextKind === 'EXPENSE' ? it.subItems : [],
+                                    gstRateId: nextKind === 'EXPENSE' ? '' : it.gstRateId,
+                                  }
+                                : it
+                            )
+                          );
+                        }}
+                      >
+                        <option value="SERVICE">Service</option>
+                        <option value="EXPENSE">Expense</option>
+                      </Select>
+                    </div>
+                  )}
+                  <div className={line.serviceId ? 'md:col-span-6' : 'md:col-span-4'}>
                     <Label htmlFor={`l-desc-${idx}`}>
                       {line.itemKind === 'EXPENSE'
                         ? 'Expense Category / Heading *'
@@ -391,7 +403,7 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                               return (
                                 <div
                                   key={subIdx}
-                                  className="flex flex-wrap lg:flex-nowrap items-end gap-2"
+                                  className="flex flex-wrap xl:flex-nowrap items-end gap-2"
                                 >
                                   <span className="text-xs font-medium text-[var(--text-muted)] w-11 shrink-0 pb-2">
                                     Item {subIdx + 1}:
@@ -474,7 +486,7 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                                       </Select>
                                     </div>
                                   )}
-                                  <div className="w-32 shrink-0">
+                                  <div className="w-40 shrink-0">
                                     <span
                                       className={
                                         showHeaderLabel
@@ -488,7 +500,7 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                                       type="date"
                                       aria-label={`Line ${idx + 1} sub-item ${subIdx + 1} date`}
                                       title="Optional date for this sub-item"
-                                      className="h-8 py-1 text-xs"
+                                      className="h-8 px-2.5 py-1 text-xs"
                                       value={sub.date}
                                       onChange={(e) =>
                                         onSetLines((prev) =>

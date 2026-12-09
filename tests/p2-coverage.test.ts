@@ -34,6 +34,7 @@ import {
 import {
   cancelInvoice,
   createInvoice,
+  listInvoicesWithPagination,
   recordInvoicePayment,
 } from '../server/services/invoiceService.ts';
 import { updateAppSettings } from '../server/services/settingsService.ts';
@@ -1241,6 +1242,13 @@ test('Indian compliance: PAN/GSTIN validation, Finance Act 2025 TDS limits, non-
     });
     assert.ok(compPdf.buffer.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
 
+    // Cannot cancel original invoice while active Credit Note exists; cancelling Credit Note first allows it
+    assert.throws(
+      () => cancelInvoice(db, businessId, original.invoice.id, 'tester', 'Blocked cancel'),
+      /active Credit Notes/i
+    );
+    cancelInvoice(db, businessId, creditNote.invoice.id, 'tester', 'Cancel CN first');
+
     // Cancelled invoice renders diagonal CANCELLED watermark without corrupting PDF streams
     cancelInvoice(db, businessId, original.invoice.id, 'tester', 'Test cancellation watermark');
     const cancelledPdf = await generateInvoicePdfBuffer(db, businessId, original.invoice.id);
@@ -1302,5 +1310,425 @@ test('refreshSignedManifest updates latest.yml, .blockmap, and SHA256SUMS after 
     assert.ok(sums.includes(`${setupName}.blockmap`));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v1.0.3 financial fixes: RCM excludes GST from payable, CN reduces balance/enforces guards, below-threshold CN gets 0 TDS', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const biz = db.prepare('SELECT id FROM businesses LIMIT 1').get() as { id: number } | undefined;
+    const businessId = biz
+      ? biz.id
+      : Number(
+          db
+            .prepare(
+              "INSERT INTO businesses (name, legal_name, state_code, state_name, address, invoice_prefix) VALUES ('Test Biz', 'Test Biz Pvt Ltd', '29', 'Karnataka', 'Bengaluru', 'TB')"
+            )
+            .run().lastInsertRowid
+        );
+    seedBusinessDefaults(db, businessId);
+    let client = db
+      .prepare('SELECT id, state_code FROM clients WHERE business_id = ? LIMIT 1')
+      .get(businessId) as { id: number; state_code: string } | undefined;
+    if (!client) {
+      const cid = Number(
+        db
+          .prepare(
+            "INSERT INTO clients (business_id, name, state_code, state_name, billing_address) VALUES (?, 'Test Client', '29', 'Karnataka', 'Bengaluru')"
+          )
+          .run(businessId).lastInsertRowid
+      );
+      client = { id: cid, state_code: '29' };
+    }
+
+    // 1. Reverse Charge (RCM) invoice: GST is disclosed (gst_amount_paise > 0) but excluded from gross/net payable
+    const rcmInv = createInvoice(
+      db,
+      businessId,
+      {
+        clientId: client.id,
+        invoiceDate: '2026-07-10',
+        status: 'ISSUED',
+        reverseCharge: true,
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Legal RCM Service',
+            quantityMilli: 1000,
+            unitPricePaise: 5000000, // ₹50,000
+            gstRateBpsOverride: 1800,
+          },
+        ],
+      },
+      'tester'
+    );
+    assert.equal(rcmInv.invoice.reverse_charge, 1);
+    assert.equal(rcmInv.invoice.taxable_value_paise, 5000000);
+    assert.equal(rcmInv.invoice.gst_amount_paise, 900000); // ₹9,000 GST disclosed
+    assert.equal(rcmInv.invoice.gross_invoice_amount_paise, 5000000); // ₹50,000 payable (GST excluded)
+    assert.equal(rcmInv.invoice.net_payable_paise, 5000000 - rcmInv.invoice.tds_deduction_paise);
+
+    // 2. Below-threshold invoice (₹20,000 < ₹30,000 194J threshold) on a fresh client gets 0 TDS, and its Credit Note also gets 0 TDS
+    const belowClientId = Number(
+      db
+        .prepare(
+          "INSERT INTO clients (business_id, name, state_code, state_name, billing_address) VALUES (?, 'Below Threshold Client', '29', 'Karnataka', 'Bengaluru')"
+        )
+        .run(businessId).lastInsertRowid
+    );
+    const tds194J = db
+      .prepare("SELECT id FROM tds_rules WHERE business_id = ? AND section = '194J' LIMIT 1")
+      .get(businessId) as { id: number };
+    const belowInv = createInvoice(
+      db,
+      businessId,
+      {
+        clientId: belowClientId,
+        invoiceDate: '2026-08-01',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Small Advisory',
+            quantityMilli: 1000,
+            unitPricePaise: 2000000, // ₹20,000
+            gstRateBpsOverride: 1800,
+          },
+        ],
+        tds: {
+          tdsRuleId: tds194J.id,
+          deductionMode: 'EXCLUSIVE_OF_GST',
+          enforceThreshold: true,
+        },
+      },
+      'tester'
+    );
+    assert.equal(belowInv.invoice.tds_deduction_paise, 0);
+    assert.equal(belowInv.invoice.remaining_balance_paise, belowInv.invoice.net_payable_paise);
+
+    // Guard: CN dated before original invoice
+    assert.throws(
+      () =>
+        createInvoice(
+          db,
+          businessId,
+          {
+            clientId: belowClientId,
+            documentType: 'CREDIT_NOTE',
+            originalInvoiceId: belowInv.invoice.id,
+            invoiceDate: '2026-07-31',
+            status: 'ISSUED',
+            discountType: 'NONE',
+            discountValue: 0,
+            items: [
+              {
+                itemKind: 'SERVICE',
+                description: 'Dated Before Original',
+                quantityMilli: 1000,
+                unitPricePaise: 1000000,
+                gstRateBpsOverride: 1800,
+              },
+            ],
+          },
+          'tester'
+        ),
+      /earlier than the original invoice date/i
+    );
+
+    // Guard: CN mismatched place of supply
+    const otherPos = client.state_code === '29' ? '27' : '29';
+    assert.throws(
+      () =>
+        createInvoice(
+          db,
+          businessId,
+          {
+            clientId: belowClientId,
+            documentType: 'CREDIT_NOTE',
+            originalInvoiceId: belowInv.invoice.id,
+            invoiceDate: '2026-08-05',
+            placeOfSupplyStateCode: otherPos,
+            status: 'ISSUED',
+            discountType: 'NONE',
+            discountValue: 0,
+            items: [
+              {
+                itemKind: 'SERVICE',
+                description: 'Mismatched POS',
+                quantityMilli: 1000,
+                unitPricePaise: 1000000,
+                gstRateBpsOverride: 1800,
+              },
+            ],
+          },
+          'tester'
+        ),
+      /place of supply.*must match/i
+    );
+
+    // Full Credit Note against below-threshold invoice: 0 TDS, reduces original balance to 0 & status to PAID
+    const fullCn = createInvoice(
+      db,
+      businessId,
+      {
+        clientId: belowClientId,
+        documentType: 'CREDIT_NOTE',
+        originalInvoiceId: belowInv.invoice.id,
+        invoiceDate: '2026-08-10',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Full Credit Note',
+            quantityMilli: 1000,
+            unitPricePaise: 2000000, // ₹20,000
+            gstRateBpsOverride: 1800,
+          },
+        ],
+        tds: {
+          tdsRuleId: tds194J.id,
+          deductionMode: 'EXCLUSIVE_OF_GST',
+          enforceThreshold: true,
+        },
+      },
+      'tester'
+    );
+    assert.equal(fullCn.invoice.tds_deduction_paise, 0);
+
+    const updatedOrig = db
+      .prepare('SELECT status, remaining_balance_paise FROM invoices WHERE id = ?')
+      .get(belowInv.invoice.id) as { status: string; remaining_balance_paise: number };
+    assert.equal(updatedOrig.remaining_balance_paise, 0);
+    assert.equal(updatedOrig.status, 'PAID');
+
+    // Guard: second Credit Note exceeding 100% of original invoice is blocked
+    assert.throws(
+      () =>
+        createInvoice(
+          db,
+          businessId,
+          {
+            clientId: belowClientId,
+            documentType: 'CREDIT_NOTE',
+            originalInvoiceId: belowInv.invoice.id,
+            invoiceDate: '2026-08-12',
+            status: 'ISSUED',
+            discountType: 'NONE',
+            discountValue: 0,
+            items: [
+              {
+                itemKind: 'SERVICE',
+                description: 'Duplicate 100% Credit Note',
+                quantityMilli: 1000,
+                unitPricePaise: 100000,
+                gstRateBpsOverride: 1800,
+              },
+            ],
+          },
+          'tester'
+        ),
+      /cannot exceed 100%/i
+    );
+
+    // Guard: cannot cancel original invoice while active Credit Note exists
+    assert.throws(
+      () => cancelInvoice(db, businessId, belowInv.invoice.id, 'tester', 'Cancel with active CN'),
+      /active Credit Notes/i
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('Phase 8: catalog service edits never mutate historical invoice line snapshots', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const biz = db.prepare('SELECT id FROM businesses LIMIT 1').get() as { id: number } | undefined;
+    const businessId = biz
+      ? biz.id
+      : Number(
+          db
+            .prepare(
+              "INSERT INTO businesses (name, legal_name, state_code, state_name, address, invoice_prefix) VALUES ('Test Biz', 'Test Biz Pvt Ltd', '29', 'Karnataka', 'Bengaluru', 'TB')"
+            )
+            .run().lastInsertRowid
+        );
+    seedBusinessDefaults(db, businessId);
+    let client = db
+      .prepare('SELECT id FROM clients WHERE business_id = ? LIMIT 1')
+      .get(businessId) as { id: number } | undefined;
+    if (!client) {
+      const cid = Number(
+        db
+          .prepare(
+            "INSERT INTO clients (business_id, name, state_code, state_name, billing_address) VALUES (?, 'Test Client', '29', 'Karnataka', 'Bengaluru')"
+          )
+          .run(businessId).lastInsertRowid
+      );
+      client = { id: cid };
+    }
+
+    const svcId = Number(
+      db
+        .prepare(
+          "INSERT INTO services (business_id, name, description, item_kind, sac_code, default_unit_price_paise, gst_taxability) VALUES (?, 'Advisory Retainer', 'Monthly retainer', 'SERVICE', '998311', 2500000, 'TAXABLE')"
+        )
+        .run(businessId).lastInsertRowid
+    );
+
+    const inv = createInvoice(
+      db,
+      businessId,
+      {
+        clientId: client.id,
+        invoiceDate: '2026-09-01',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            serviceId: svcId,
+            itemKind: 'SERVICE',
+            description: 'Monthly retainer',
+            sacCode: '998311',
+            quantityMilli: 1000,
+            unitPricePaise: 2500000,
+            gstRateBpsOverride: 1800,
+          },
+        ],
+      },
+      'tester'
+    );
+
+    // Mutate catalog service rate, description, and SAC code after invoice is issued
+    db.prepare(
+      "UPDATE services SET name = 'Updated Retainer', description = 'New description', sac_code = '998314', default_unit_price_paise = 5000000 WHERE id = ? AND business_id = ?"
+    ).run(svcId, businessId);
+
+    const lineRow = db
+      .prepare(
+        'SELECT description, sac_code, unit_price_paise FROM invoice_items WHERE invoice_id = ?'
+      )
+      .get(inv.invoice.id) as { description: string; sac_code: string; unit_price_paise: number };
+    assert.equal(lineRow.description, 'Monthly retainer');
+    assert.equal(lineRow.sac_code, '998311');
+    assert.equal(lineRow.unit_price_paise, 2500000);
+  } finally {
+    db.close();
+  }
+});
+
+test('Phase 10 & 11: server-side invoice pagination and multi-page PDF with 25 rows & long descriptions', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    const biz = db.prepare('SELECT id FROM businesses LIMIT 1').get() as { id: number } | undefined;
+    const businessId = biz
+      ? biz.id
+      : Number(
+          db
+            .prepare(
+              "INSERT INTO businesses (name, legal_name, state_code, state_name, address, invoice_prefix) VALUES ('Test Biz', 'Test Biz Pvt Ltd', '29', 'Karnataka', 'Bengaluru', 'TB')"
+            )
+            .run().lastInsertRowid
+        );
+    seedBusinessDefaults(db, businessId);
+    let client = db
+      .prepare('SELECT id FROM clients WHERE business_id = ? LIMIT 1')
+      .get(businessId) as { id: number } | undefined;
+    if (!client) {
+      const cid = Number(
+        db
+          .prepare(
+            "INSERT INTO clients (business_id, name, state_code, state_name, billing_address) VALUES (?, 'Long Enterprise Client Pvt Ltd', '29', 'Karnataka', 'Bengaluru')"
+          )
+          .run(businessId).lastInsertRowid
+      );
+      client = { id: cid };
+    }
+
+    // Create 3 invoices and verify server-side pagination + stable ordering
+    for (let i = 1; i <= 3; i++) {
+      createInvoice(
+        db,
+        businessId,
+        {
+          clientId: client.id,
+          invoiceDate: `2026-09-0${i}`,
+          status: 'ISSUED',
+          discountType: 'NONE',
+          discountValue: 0,
+          items: [
+            {
+              itemKind: 'SERVICE',
+              description: `Retainer Phase ${i}`,
+              quantityMilli: 1000,
+              unitPricePaise: 1000000 * i,
+              gstRateBpsOverride: 1800,
+            },
+          ],
+        },
+        'tester'
+      );
+    }
+
+    const page1 = listInvoicesWithPagination(db, businessId, {
+      page: 1,
+      pageSize: 2,
+      sortBy: 'invoice_date',
+      sortDir: 'desc',
+    });
+    assert.equal(page1.total, 3);
+    assert.equal(page1.invoices.length, 2);
+    assert.equal(page1.invoices[0].invoice_date, '2026-09-03');
+
+    const page2 = listInvoicesWithPagination(db, businessId, {
+      page: 2,
+      pageSize: 2,
+      sortBy: 'invoice_date',
+      sortDir: 'desc',
+    });
+    assert.equal(page2.total, 3);
+    assert.equal(page2.invoices.length, 1);
+    assert.equal(page2.invoices[0].invoice_date, '2026-09-01');
+
+    // Create a 25-row invoice with long descriptions and verify multi-page PDF output
+    const manyItems = Array.from({ length: 25 }, (_, idx) => ({
+      itemKind: 'SERVICE' as const,
+      description: `Line ${idx + 1}: Comprehensive enterprise cloud architecture, security compliance, and quarterly audit deliverable`,
+      sacCode: '998314',
+      quantityMilli: 1000,
+      unitPricePaise: 1250000, // ₹12,500
+      gstRateBpsOverride: 1800,
+    }));
+    const bigInv = createInvoice(
+      db,
+      businessId,
+      {
+        clientId: client.id,
+        invoiceDate: '2026-09-15',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: manyItems,
+      },
+      'tester'
+    );
+
+    const { buffer } = await generateInvoicePdfBuffer(db, businessId, bigInv.invoice.id);
+    assert.ok(buffer.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+    const rawPdf = buffer.toString('latin1');
+    const pageMatches = rawPdf.match(/\/Type\s*\/Page\b/g) || [];
+    assert.ok(
+      pageMatches.length >= 2,
+      `Expected multi-page PDF, got ${pageMatches.length} page(s)`
+    );
+  } finally {
+    db.close();
   }
 });

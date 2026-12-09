@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type {
   AppSettingsDTO,
   BankAccountPublic,
@@ -29,6 +29,8 @@ export function useWorkspace() {
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [templates, setTemplates] = useState<InvoiceTemplate[]>([]);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  const contextSeqRef = useRef(0);
+  const lastLoadedBizRef = useRef<number | null>(null);
 
   const loadWorkspace = useCallback(async () => {
     const [bRes, sRes] = await Promise.allSettled([
@@ -74,6 +76,20 @@ export function useWorkspace() {
 
   const loadBusinessContext = useCallback(
     async (bizId: number) => {
+      const reqSeq = ++contextSeqRef.current;
+      if (lastLoadedBizRef.current !== null && lastLoadedBizRef.current !== bizId) {
+        setGstConfig(null);
+        setGstRates([]);
+        setTdsConfig(null);
+        setTdsRules([]);
+        setBankAccounts([]);
+        setClients([]);
+        setServices([]);
+        setTemplates([]);
+        setLoadErrors([]);
+      }
+      lastLoadedBizRef.current = bizId;
+
       const results = await Promise.allSettled([
         apiRequest<{ config: GstConfiguration | null }>(`/businesses/${bizId}/gst-config`),
         apiRequest<{ rates: GstRate[] }>(`/businesses/${bizId}/gst-rates`),
@@ -84,6 +100,7 @@ export function useWorkspace() {
         apiRequest<{ services: ServiceItem[] }>(`/businesses/${bizId}/services`),
         apiRequest<{ templates: InvoiceTemplate[] }>(`/businesses/${bizId}/templates`),
       ]);
+      if (reqSeq !== contextSeqRef.current) return;
       const [gc, gr, tc, tr, ba, cl, sv, tp] = results;
       const failures: string[] = [];
 

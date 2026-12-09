@@ -18,6 +18,7 @@ import type { Business, DashboardStatsDTO, GstConfiguration, UserRole } from '..
 import { apiRequest } from '../api';
 import { formatInr } from '../utils/format';
 import { Alert } from '../components/ui/alert';
+import { AnimatedNumber } from '../components/ui/animated-number';
 import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -162,6 +163,7 @@ export const DashboardPage: React.FC<Props> = ({
   const [stats, setStats] = useState<DashboardStatsDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [trendView, setTrendView] = useState<'chart' | 'table'>('chart');
 
   const navigateTo = useCallback(
     (path: string, fallbackTab: string) => {
@@ -436,12 +438,76 @@ export const DashboardPage: React.FC<Props> = ({
       )}
 
       {stats && isEmptyLedger && !fromDate && !toDate ? (
-        <EmptyState
-          icon={<Receipt className="h-6 w-6" weight="duotone" aria-hidden="true" />}
-          title={`Welcome to ${business.name}`}
-          description="Issue your first GST invoice or add your regular clients to start tracking receivables, payments, and TDS credits."
-          action={
-            <div className="flex flex-wrap justify-center gap-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Welcome to {business.name}</CardTitle>
+            <CardDescription>
+              Your workspace is ready. Complete these quick steps to issue your first invoice and
+              track receivables.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <li className="rounded-xl border border-[var(--status-success-border)] bg-[var(--status-success-bg)]/50 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--status-success)]">
+                  <CheckCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>1. Business Profile</span>
+                </div>
+                <p className="text-[var(--text-secondary)]">{business.name} is configured.</p>
+              </li>
+              <li className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                  {stats.clientCount > 0 ? (
+                    <CheckCircle
+                      className="h-4 w-4 shrink-0 text-[var(--status-success)]"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Users
+                      className="h-4 w-4 shrink-0 text-[var(--accent-primary)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>2. First Client (Optional)</span>
+                </div>
+                <p className="text-[var(--text-secondary)]">
+                  {stats.clientCount > 0
+                    ? `${stats.clientCount} client(s) added.`
+                    : 'Save client GSTIN & billing defaults.'}
+                </p>
+              </li>
+              <li className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                  {stats.serviceCount > 0 ? (
+                    <CheckCircle
+                      className="h-4 w-4 shrink-0 text-[var(--status-success)]"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <FileText
+                      className="h-4 w-4 shrink-0 text-[var(--accent-primary)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>3. First Service (Optional)</span>
+                </div>
+                <p className="text-[var(--text-secondary)]">
+                  {stats.serviceCount > 0
+                    ? `${stats.serviceCount} service(s) ready.`
+                    : 'Or enter one-off line items directly.'}
+                </p>
+              </li>
+              <li className="rounded-xl border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)]/50 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--accent-primary)]">
+                  <FilePlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>4. First Invoice</span>
+                </div>
+                <p className="text-[var(--text-secondary)]">
+                  Draft, review summary, and issue when ready.
+                </p>
+              </li>
+            </ul>
+            <div className="flex flex-wrap gap-2">
               {canWrite && (
                 <Button
                   variant="primary"
@@ -457,8 +523,8 @@ export const DashboardPage: React.FC<Props> = ({
                 </Button>
               )}
             </div>
-          }
-        />
+          </CardContent>
+        </Card>
       ) : null}
 
       {stats && !(isEmptyLedger && !fromDate && !toDate) && (
@@ -473,22 +539,22 @@ export const DashboardPage: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => navigateTo('/invoices?status=OPEN', 'invoices')}
-              className="group flex flex-col justify-between rounded-xl border border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)]/50 p-4 text-left transition-colors hover:bg-[var(--accent-primary-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
+              className="group flex flex-col justify-between rounded-xl border border-[var(--accent-primary)] bg-[var(--accent-primary)] p-4 text-left text-[var(--accent-primary-foreground)] shadow-sm transition-colors hover:bg-[var(--accent-primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
             >
               <div className="flex items-start justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary-foreground)]/85">
                   Outstanding Receivables
                 </span>
                 <ArrowRight
-                  className="h-4 w-4 shrink-0 text-[var(--accent-primary)] transition-transform group-hover:translate-x-0.5"
+                  className="h-4 w-4 shrink-0 text-[var(--accent-primary-foreground)] transition-transform group-hover:translate-x-0.5"
                   aria-hidden="true"
                 />
               </div>
               <div className="mt-2">
-                <p className="text-2xl font-bold tabular-nums text-[var(--text-primary)]">
-                  {formatInr(stats.remainingBalancePaise)}
+                <p className="text-2xl font-bold tabular-nums text-[var(--accent-primary-foreground)]">
+                  <AnimatedNumber value={stats.remainingBalancePaise} format={formatInr} />
                 </p>
-                <p className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
+                <p className="mt-1 text-xs text-[var(--accent-primary-foreground)]/85 tabular-nums">
                   {stats.openInvoiceCount} open invoice(s)
                   {stats.overdueCount > 0
                     ? ` · ${stats.overdueCount} overdue (${formatInr(stats.overdueAmountPaise)})`
@@ -513,7 +579,7 @@ export const DashboardPage: React.FC<Props> = ({
               </div>
               <div className="mt-2">
                 <p className="text-xl font-bold tabular-nums text-[var(--text-primary)]">
-                  {formatInr(stats.grossInvoicedPaise)}
+                  <AnimatedNumber value={stats.grossInvoicedPaise} format={formatInr} />
                 </p>
                 <p className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
                   {stats.invoiceCount} issued document(s) in period
@@ -537,7 +603,7 @@ export const DashboardPage: React.FC<Props> = ({
               </div>
               <div className="mt-2">
                 <p className="text-xl font-bold tabular-nums text-[var(--status-success)]">
-                  {formatInr(stats.cashReceivedPaise)}
+                  <AnimatedNumber value={stats.cashReceivedPaise} format={formatInr} />
                 </p>
                 <p className="mt-1 text-xs text-[var(--text-secondary)]">
                   Payments dated inside selected range
@@ -561,10 +627,11 @@ export const DashboardPage: React.FC<Props> = ({
               </div>
               <div className="mt-2">
                 <p className="text-xl font-bold tabular-nums text-[var(--text-primary)]">
-                  {stats.draftCount}
+                  <AnimatedNumber value={stats.draftCount} format={(n) => String(n)} />
                 </p>
                 <p className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
-                  {formatInr(stats.draftAmountPaise)} awaiting final issue
+                  <AnimatedNumber value={stats.draftAmountPaise} format={formatInr} /> awaiting
+                  final issue
                 </p>
               </div>
             </button>
@@ -572,7 +639,11 @@ export const DashboardPage: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => navigateTo('/tax/tds', 'tds')}
-              className="group flex flex-col justify-between rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 text-left transition-colors hover:border-[var(--accent-primary-border)] hover:bg-[var(--bg-surface-muted)]/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
+              className={`group flex flex-col justify-between rounded-xl border p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] ${
+                stats.tdsPendingAmountPaise > 0
+                  ? 'border-[var(--brand-accent-border)] bg-[var(--brand-accent-soft)] hover:brightness-95'
+                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary-border)] hover:bg-[var(--bg-surface-muted)]/50'
+              }`}
             >
               <div className="flex items-start justify-between gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -584,8 +655,14 @@ export const DashboardPage: React.FC<Props> = ({
                 />
               </div>
               <div className="mt-2">
-                <p className="text-xl font-bold tabular-nums text-[var(--status-warning)]">
-                  {formatInr(stats.tdsPendingAmountPaise)}
+                <p
+                  className={`text-xl font-bold tabular-nums ${
+                    stats.tdsPendingAmountPaise > 0
+                      ? 'text-[var(--brand-accent-strong)]'
+                      : 'text-[var(--text-primary)]'
+                  }`}
+                >
+                  <AnimatedNumber value={stats.tdsPendingAmountPaise} format={formatInr} />
                 </p>
                 <p className="mt-1 text-xs text-[var(--text-secondary)]">
                   {stats.tdsPendingReconciliationCount} entry(ies) — Client-deducted TDS awaiting
@@ -742,6 +819,178 @@ export const DashboardPage: React.FC<Props> = ({
                           </TableRow>
                         );
                       })}
+                    </TableBody>
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
+          </section>
+
+          <section
+            aria-labelledby="dashboard-trends-heading"
+            className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+          >
+            <h2 id="dashboard-trends-heading" className="sr-only">
+              Six-Month Collections Trend and Recent Payments
+            </h2>
+            <Card className="lg:col-span-6">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle>6-Month Collections Trend</CardTitle>
+                  <CardDescription>
+                    Non-reversed cash payments received per month (excludes forecasts).
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)] p-0.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={trendView === 'chart' ? 'primary' : 'ghost'}
+                    onClick={() => setTrendView('chart')}
+                  >
+                    Chart
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={trendView === 'table' ? 'primary' : 'ghost'}
+                    onClick={() => setTrendView('table')}
+                  >
+                    Table
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {(() => {
+                  const trend = stats.collectionsTrend ?? [];
+                  const maxPaise = Math.max(1, ...trend.map((t) => t.collectedPaise));
+                  const hasAny = trend.some((t) => t.collectedPaise > 0);
+                  if (!hasAny) {
+                    return (
+                      <EmptyState
+                        icon={<ChartBar className="h-5 w-5" weight="duotone" aria-hidden="true" />}
+                        title="No collections in the last 6 months"
+                        description="Recorded payments will appear here as monthly bars."
+                      />
+                    );
+                  }
+                  if (trendView === 'table') {
+                    return (
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Month</TableHead>
+                            <TableHead align="right">Payments</TableHead>
+                            <TableHead align="right">Collected</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {trend.map((m) => (
+                            <TableRow key={m.month}>
+                              <TableCell className="font-medium">{m.label}</TableCell>
+                              <TableCell align="right" className="tabular-nums">
+                                {m.paymentCount}
+                              </TableCell>
+                              <TableCell align="right" className="tabular-nums font-semibold">
+                                {formatInr(m.collectedPaise)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    );
+                  }
+                  return (
+                    <div
+                      role="img"
+                      aria-label={`Six-month collections trend: ${trend
+                        .map((m) => `${m.label} ${formatInr(m.collectedPaise)}`)
+                        .join(', ')}`}
+                      className="grid grid-cols-6 gap-2.5 items-end pt-4"
+                    >
+                      {trend.map((m) => {
+                        const pct = Math.max(
+                          m.collectedPaise > 0 ? 10 : 3,
+                          Math.round((m.collectedPaise / maxPaise) * 100)
+                        );
+                        return (
+                          <div key={m.month} className="flex flex-col items-center gap-1.5">
+                            <span className="text-[10px] font-medium tabular-nums text-[var(--text-secondary)] truncate max-w-full">
+                              {m.collectedPaise > 0 ? formatInr(m.collectedPaise) : '₹0'}
+                            </span>
+                            <div className="h-28 w-full flex items-end rounded-lg bg-[var(--bg-surface-muted)]/50 p-1">
+                              <div
+                                className="w-full rounded-md bg-[var(--accent-primary)] transition-all duration-300 motion-reduce:transition-none"
+                                style={{ height: `${pct}%` }}
+                                title={`${m.label}: ${formatInr(m.collectedPaise)} (${m.paymentCount} payment(s))`}
+                              />
+                            </div>
+                            <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                              {m.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-6">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle>Recent Payments</CardTitle>
+                  <CardDescription>
+                    Latest non-reversed collections in the selected period.
+                  </CardDescription>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => navigateTo('/receivables', 'receivables')}
+                >
+                  View All
+                </Button>
+              </CardHeader>
+              <CardContent className="pt-0">
+                {!stats.recentPayments || stats.recentPayments.length === 0 ? (
+                  <EmptyState
+                    icon={<Receipt className="h-5 w-5" weight="duotone" aria-hidden="true" />}
+                    title="No payments in this period"
+                    description="Record a payment from Receivables or an open invoice."
+                  />
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Client</TableHead>
+                        <TableHead>Mode</TableHead>
+                        <TableHead align="right">Amount</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {stats.recentPayments.map((p) => (
+                        <TableRow key={p.id}>
+                          <TableCell className="tabular-nums text-[var(--text-secondary)]">
+                            {p.payment_date}
+                          </TableCell>
+                          <TableCell className="font-medium text-[var(--text-primary)]">
+                            {p.client_name}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="neutral">{p.payment_mode}</Badge>
+                          </TableCell>
+                          <TableCell
+                            align="right"
+                            className="tabular-nums font-semibold text-[var(--status-success)]"
+                          >
+                            {formatInr(p.amount_paise)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
                     </TableBody>
                   </Table>
                 )}

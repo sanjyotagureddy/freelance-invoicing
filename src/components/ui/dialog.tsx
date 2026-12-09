@@ -199,7 +199,7 @@ export function Dialog({
     <DialogContext.Provider value={{ requestClose }}>
       <div
         ref={portalRef}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--backdrop-scrim)] p-4 backdrop-blur-[2px]"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--backdrop-scrim)] p-4 backdrop-blur-[2px] animate-fade-in"
         onMouseDown={(e) => {
           if (closeOnBackdrop && e.target === e.currentTarget) {
             requestClose();
@@ -213,7 +213,7 @@ export function Dialog({
           aria-labelledby={labelledBy}
           tabIndex={-1}
           className={cn(
-            'w-full max-h-[90vh] overflow-y-auto rounded-[var(--dialog-radius)] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--bl-shadow-md)] focus:outline-none',
+            'w-full max-h-[90vh] overflow-y-auto rounded-[var(--dialog-radius)] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--bl-shadow-md)] focus:outline-none animate-dialog-in',
             maxWidthClassName
           )}
         >

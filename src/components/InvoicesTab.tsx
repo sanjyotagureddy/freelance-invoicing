@@ -49,6 +49,7 @@ import { QuotesSection } from './invoices/QuotesSection';
 import { RecurringSection } from './invoices/RecurringSection';
 import { PageContainer, PageHeader } from './ui/layout';
 import { DatePicker } from './ui/date-picker';
+import { TabsList, TabsPanel } from './ui/tabs';
 
 function shiftIsoMonths(iso: string, monthsToAdd: number): string {
   const [yStr, mStr, dStr] = iso.slice(0, 10).split('-');
@@ -98,9 +99,12 @@ interface Props {
     nonce: number;
   } | null;
   newInvoiceTrigger?: number;
+  newQuoteTrigger?: number;
+  newRecurringTrigger?: number;
   initialStatusFilter?: string;
   initialFromDate?: string;
   initialToDate?: string;
+  initialSubTab?: 'invoices' | 'quotes' | 'recurring';
   filterSyncKey?: string;
   readOnly?: boolean;
   onNavigate?: (path: string) => void;
@@ -123,15 +127,22 @@ export const InvoicesTab: React.FC<Props> = ({
   refreshTrigger,
   reviseRequest,
   newInvoiceTrigger,
+  newQuoteTrigger,
+  newRecurringTrigger,
   initialStatusFilter = 'ALL',
   initialFromDate = '',
   initialToDate = '',
+  initialSubTab = 'invoices',
   filterSyncKey,
   readOnly = false,
   onNavigate,
 }) => {
   const [invoices, setInvoices] = useState<InvoiceSummaryRow[]>([]);
-  const [subTab, setSubTab] = useState<'invoices' | 'quotes' | 'recurring'>('invoices');
+  const [subTab, setSubTab] = useState<'invoices' | 'quotes' | 'recurring'>(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [workflowRefreshKey, setWorkflowRefreshKey] = useState(0);
   const [builderGoal, setBuilderGoal] = useState<'invoice' | 'quote' | 'recurring'>('invoice');
   const [searchQuery, setSearchQuery] = useState('');
@@ -155,6 +166,8 @@ export const InvoicesTab: React.FC<Props> = ({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busyPreview, setBusyPreview] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
+  const submitInFlightRef = useRef(false);
+  const [summaryModalOpen, setSummaryModalOpen] = useState(false);
   const [issueConfirmationOpen, setIssueConfirmationOpen] = useState(false);
   const [showRatesModal, setShowRatesModal] = useState(false);
 
@@ -265,9 +278,21 @@ export const InvoicesTab: React.FC<Props> = ({
 
   useEffect(() => {
     if (newInvoiceTrigger) {
-      openNewBuilder();
+      openNewBuilder('invoice');
     }
   }, [newInvoiceTrigger]);
+
+  useEffect(() => {
+    if (newQuoteTrigger) {
+      openNewBuilder('quote');
+    }
+  }, [newQuoteTrigger]);
+
+  useEffect(() => {
+    if (newRecurringTrigger) {
+      openNewBuilder('recurring');
+    }
+  }, [newRecurringTrigger]);
 
   useEffect(() => {
     if (clients.length > 0 && !clients.some((c) => String(c.id) === builder.clientId)) {
@@ -712,6 +737,8 @@ export const InvoicesTab: React.FC<Props> = ({
   };
 
   const submitInvoice = async (targetStatus: 'DRAFT' | 'ISSUED') => {
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setMsg(null);
     setFieldErrors({});
     setBusyCreate(true);
@@ -806,6 +833,7 @@ export const InvoicesTab: React.FC<Props> = ({
       setMsg({ type: 'error', text: err.message });
       setFieldErrors(getFieldErrorMap(err));
     } finally {
+      submitInFlightRef.current = false;
       setBusyCreate(false);
     }
   };
@@ -930,16 +958,6 @@ export const InvoicesTab: React.FC<Props> = ({
                     <option value="DEBIT_NOTE">Debit Note</option>
                   </Select>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void runPdfPreview()}
-                  disabled={busyPdfPreview || !builder.clientId}
-                >
-                  <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
-                  <span>{busyPdfPreview ? 'Rendering PDF...' : 'Preview PDF'}</span>
-                </Button>
                 <Button
                   variant="outline"
                   size="sm"
@@ -1599,6 +1617,7 @@ export const InvoicesTab: React.FC<Props> = ({
               busyPdfPreview={busyPdfPreview}
               busyCreate={busyCreate}
               onRecalculate={() => void runPreview()}
+              onOpenSummaryReview={() => setSummaryModalOpen(true)}
               onPdfPreview={() => void runPdfPreview()}
               onSaveDraft={() => void submitInvoice('DRAFT')}
               onSaveAsQuote={openSaveQuoteDialog}
@@ -1627,98 +1646,121 @@ export const InvoicesTab: React.FC<Props> = ({
               ) : undefined
             }
           />
-          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-default)] pb-2.5">
-            <Button
-              size="sm"
-              variant={subTab === 'invoices' ? 'primary' : 'outline'}
-              onClick={() => setSubTab('invoices')}
-            >
-              Tax Invoices ({invoices.length})
-            </Button>
-            <Button
-              size="sm"
-              variant={subTab === 'quotes' ? 'primary' : 'outline'}
-              onClick={() => setSubTab('quotes')}
-            >
-              Quotes &amp; Proformas
-            </Button>
-            <Button
-              size="sm"
-              variant={subTab === 'recurring' ? 'primary' : 'outline'}
-              onClick={() => setSubTab('recurring')}
-            >
-              Recurring Schedules
-            </Button>
-          </div>
+          <TabsList
+            baseId="invoices-workspace"
+            ariaLabel="Invoice workspace sections"
+            value={subTab}
+            onChange={(next) => {
+              setSubTab(next);
+              if (next === 'quotes') onNavigate?.('/quotes');
+              else if (next === 'recurring') onNavigate?.('/recurring');
+              else onNavigate?.('/invoices');
+            }}
+            items={[
+              { id: 'invoices', label: 'Tax Invoices', badge: invoices.length },
+              { id: 'quotes', label: 'Quotes & Proformas' },
+              { id: 'recurring', label: 'Recurring Schedules' },
+            ]}
+          />
 
           {subTab === 'invoices' && (
-            <InvoiceListSection
-              businessId={businessId}
-              invoices={invoices}
-              bankAccounts={bankAccounts}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              statusFilter={statusFilter}
-              onStatusFilterChange={setStatusFilter}
-              fromDate={fromDate}
-              onFromDateChange={setFromDate}
-              toDate={toDate}
-              onToDateChange={setToDate}
-              onNewInvoice={() => openNewBuilder('invoice')}
-              onOpenInvoice={onOpenInvoice}
-              onModifyInvoice={(id) => void startModifyInvoice(id, 'revise')}
-              onDuplicateInvoice={(id) => void startModifyInvoice(id, 'duplicate')}
-              onBillNextMonth={(id) => void startModifyInvoice(id, 'next_month')}
-              onCreateCreditNote={(id) => void startModifyInvoice(id, 'credit_note')}
-              onError={(text) => setMsg({ type: 'error', text })}
-              payInvoice={payInvoice}
-              payAmount={payAmount}
-              payDate={payDate}
-              payBankId={payBankId}
-              payMode={payMode}
-              payRef={payRef}
-              onOpenPaymentModal={openPaymentModal}
-              onClosePaymentModal={() => setPayInvoice(null)}
-              onPayAmountChange={setPayAmount}
-              onPayDateChange={setPayDate}
-              onPayBankIdChange={setPayBankId}
-              onPayModeChange={setPayMode}
-              onPayRefChange={setPayRef}
-              onSubmitPayment={submitPayment}
-              readOnly={readOnly}
-            />
+            <TabsPanel baseId="invoices-workspace" id="invoices">
+              <InvoiceListSection
+                businessId={businessId}
+                invoices={invoices}
+                bankAccounts={bankAccounts}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                statusFilter={statusFilter}
+                onStatusFilterChange={(nextStatus) => {
+                  setStatusFilter(nextStatus);
+                  const params = new URLSearchParams();
+                  if (nextStatus && nextStatus !== 'ALL') params.set('status', nextStatus);
+                  if (fromDate) params.set('from', fromDate);
+                  if (toDate) params.set('to', toDate);
+                  const qs = params.toString();
+                  onNavigate?.(qs ? `/invoices?${qs}` : '/invoices');
+                }}
+                fromDate={fromDate}
+                onFromDateChange={(nextFrom) => {
+                  setFromDate(nextFrom);
+                  const params = new URLSearchParams();
+                  if (statusFilter && statusFilter !== 'ALL') params.set('status', statusFilter);
+                  if (nextFrom) params.set('from', nextFrom);
+                  if (toDate) params.set('to', toDate);
+                  const qs = params.toString();
+                  onNavigate?.(qs ? `/invoices?${qs}` : '/invoices');
+                }}
+                toDate={toDate}
+                onToDateChange={(nextTo) => {
+                  setToDate(nextTo);
+                  const params = new URLSearchParams();
+                  if (statusFilter && statusFilter !== 'ALL') params.set('status', statusFilter);
+                  if (fromDate) params.set('from', fromDate);
+                  if (nextTo) params.set('to', nextTo);
+                  const qs = params.toString();
+                  onNavigate?.(qs ? `/invoices?${qs}` : '/invoices');
+                }}
+                onNewInvoice={() => openNewBuilder('invoice')}
+                onOpenInvoice={onOpenInvoice}
+                onModifyInvoice={(id) => void startModifyInvoice(id, 'revise')}
+                onDuplicateInvoice={(id) => void startModifyInvoice(id, 'duplicate')}
+                onBillNextMonth={(id) => void startModifyInvoice(id, 'next_month')}
+                onCreateCreditNote={(id) => void startModifyInvoice(id, 'credit_note')}
+                onError={(text) => setMsg({ type: 'error', text })}
+                payInvoice={payInvoice}
+                payAmount={payAmount}
+                payDate={payDate}
+                payBankId={payBankId}
+                payMode={payMode}
+                payRef={payRef}
+                onOpenPaymentModal={openPaymentModal}
+                onClosePaymentModal={() => setPayInvoice(null)}
+                onPayAmountChange={setPayAmount}
+                onPayDateChange={setPayDate}
+                onPayBankIdChange={setPayBankId}
+                onPayModeChange={setPayMode}
+                onPayRefChange={setPayRef}
+                onSubmitPayment={submitPayment}
+                readOnly={readOnly}
+              />
+            </TabsPanel>
           )}
 
           {subTab === 'quotes' && (
-            <QuotesSection
-              businessId={businessId}
-              refreshTrigger={workflowRefreshKey}
-              onNewQuoteInBuilder={() => openNewBuilder('quote')}
-              onOpenInvoice={onOpenInvoice}
-              onConvertedToInvoice={(invId, invNum, status) => {
-                void loadInvoices();
-                onRefresh();
-                setSubTab('invoices');
-                setMsg({
-                  type: 'success',
-                  text: `Converted quote into ${status === 'DRAFT' ? 'draft' : 'issued'} invoice ${invNum}.`,
-                });
-                if (onOpenInvoice) onOpenInvoice(invId);
-              }}
-            />
+            <TabsPanel baseId="invoices-workspace" id="quotes">
+              <QuotesSection
+                businessId={businessId}
+                refreshTrigger={workflowRefreshKey}
+                onNewQuoteInBuilder={() => openNewBuilder('quote')}
+                onOpenInvoice={onOpenInvoice}
+                onConvertedToInvoice={(invId, invNum, status) => {
+                  void loadInvoices();
+                  onRefresh();
+                  setSubTab('invoices');
+                  setMsg({
+                    type: 'success',
+                    text: `Converted quote into ${status === 'DRAFT' ? 'draft' : 'issued'} invoice ${invNum}.`,
+                  });
+                  if (onOpenInvoice) onOpenInvoice(invId);
+                }}
+              />
+            </TabsPanel>
           )}
 
           {subTab === 'recurring' && (
-            <RecurringSection
-              businessId={businessId}
-              refreshTrigger={workflowRefreshKey}
-              onNewScheduleInBuilder={() => openNewBuilder('recurring')}
-              onDraftsGenerated={() => {
-                void loadInvoices();
-                onRefresh();
-                setSubTab('invoices');
-              }}
-            />
+            <TabsPanel baseId="invoices-workspace" id="recurring">
+              <RecurringSection
+                businessId={businessId}
+                refreshTrigger={workflowRefreshKey}
+                onNewScheduleInBuilder={() => openNewBuilder('recurring')}
+                onDraftsGenerated={() => {
+                  void loadInvoices();
+                  onRefresh();
+                  setSubTab('invoices');
+                }}
+              />
+            </TabsPanel>
           )}
         </div>
       )}
@@ -2003,6 +2045,209 @@ export const InvoicesTab: React.FC<Props> = ({
           </DialogFooter>
         </form>
       </Dialog>
+      <Dialog
+        open={summaryModalOpen}
+        onOpenChange={setSummaryModalOpen}
+        labelledBy="invoice-summary-review-title"
+        maxWidthClassName="max-w-2xl"
+        closeOnBackdrop
+      >
+        <DialogHeader
+          titleId="invoice-summary-review-title"
+          title="Invoice Summary &amp; Review"
+          subtitle="Verify parties, line items, GST, TDS, and final payable before saving or issuing."
+          onClose={() => setSummaryModalOpen(false)}
+        />
+        <DialogBody className="space-y-4 text-sm">
+          {(() => {
+            const selectedClient = clients.find((c) => String(c.id) === builder.clientId);
+            const jumpToSection = (sectionId: string) => {
+              setSummaryModalOpen(false);
+              window.setTimeout(() => {
+                document
+                  .getElementById(sectionId)
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 60);
+            };
+            return (
+              <>
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 p-3.5 flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1 text-xs">
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      {businessName || 'Business'} &rarr; {selectedClient?.name || 'Select Client'}
+                    </div>
+                    <div className="text-[var(--text-secondary)]">
+                      Invoice Date: <strong className="font-mono">{builder.invoiceDate}</strong>
+                      {builder.dueDate ? (
+                        <>
+                          {' '}
+                          &bull; Due Date: <strong className="font-mono">{builder.dueDate}</strong>
+                        </>
+                      ) : null}{' '}
+                      &bull; POS: <strong>{builder.posStateCode}</strong>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => jumpToSection('invoice-step-client')}
+                  >
+                    Edit Client &amp; Dates
+                  </Button>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Line Items ({builder.lines.length})
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => jumpToSection('invoice-step-items')}
+                    >
+                      Edit Line Items
+                    </Button>
+                  </div>
+                  <div className="divide-y divide-[var(--border-default)] text-xs">
+                    {builder.lines.map((line, idx) => (
+                      <div key={idx} className="py-1.5 flex items-center justify-between gap-3">
+                        <span className="truncate text-[var(--text-primary)]">
+                          {line.description || `Item ${idx + 1}`} &times; {line.qty || '1'}
+                        </span>
+                        <span className="font-mono shrink-0 text-[var(--text-secondary)]">
+                          ₹{line.unitPrice || '0'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {preview && (
+                  <div className="rounded-xl border border-[var(--border-default)] p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-[var(--border-default)]">
+                      <span className="font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Tax &amp; Payable Breakdown
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => jumpToSection('invoice-step-review')}
+                      >
+                        Edit Tax &amp; Details
+                      </Button>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">Subtotal (Service Value)</span>
+                      <span className="tabular-nums font-medium">
+                        {formatInr(preview.serviceValuePaise)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">Discounts</span>
+                      <span className="tabular-nums">-{formatInr(preview.discountPaise)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">Taxable Value</span>
+                      <span className="tabular-nums font-medium">
+                        {formatInr(preview.taxableValuePaise)}
+                      </span>
+                    </div>
+                    {preview.supplyType === 'INTRA_STATE' ? (
+                      <>
+                        <div className="flex justify-between">
+                          <span className="text-[var(--text-secondary)]">CGST</span>
+                          <span className="tabular-nums">{formatInr(preview.cgstPaise)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[var(--text-secondary)]">SGST</span>
+                          <span className="tabular-nums">{formatInr(preview.sgstPaise)}</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-secondary)]">IGST</span>
+                        <span className="tabular-nums">{formatInr(preview.igstPaise)}</span>
+                      </div>
+                    )}
+                    {preview.roundingAdjustmentPaise !== 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-secondary)]">Round-off</span>
+                        <span className="tabular-nums">
+                          {formatInr(preview.roundingAdjustmentPaise)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">
+                        TDS ({preview.tds.tdsSection || 'None'})
+                      </span>
+                      <span className="tabular-nums text-[var(--status-warning)]">
+                        -{formatInr(preview.tdsDeductionPaise)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between pt-2 border-t border-[var(--border-strong)] text-sm font-bold">
+                      <span>Final Net Payable</span>
+                      <span className="tabular-nums text-[var(--accent-primary)]">
+                        {formatInr(preview.netPayablePaise)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
+        </DialogBody>
+        <DialogFooter className="flex-wrap justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void runPdfPreview()}
+            disabled={busyPdfPreview || !builder.clientId}
+          >
+            <FilePdf className="h-4 w-4 text-rose-500" aria-hidden="true" />
+            <span>{busyPdfPreview ? 'Rendering PDF...' : 'Preview PDF'}</span>
+          </Button>
+          <div className="flex flex-wrap gap-2">
+            {(!builder.editingInvoice || builder.editingInvoice.status === 'DRAFT') && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busyCreate || !builder.clientId}
+                onClick={() => {
+                  setSummaryModalOpen(false);
+                  void submitInvoice('DRAFT');
+                }}
+              >
+                Save Draft
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="primary"
+              disabled={busyCreate || !builder.clientId}
+              onClick={() => {
+                setSummaryModalOpen(false);
+                if (builder.editingInvoice && builder.editingInvoice.status !== 'DRAFT') {
+                  void submitInvoice('ISSUED');
+                } else {
+                  setIssueConfirmationOpen(true);
+                }
+              }}
+            >
+              {builder.editingInvoice?.status === 'DRAFT'
+                ? 'Issue Draft'
+                : builder.editingInvoice
+                  ? 'Save Revision'
+                  : 'Issue Invoice'}
+            </Button>
+          </div>
+        </DialogFooter>
+      </Dialog>
+
       <ConfirmDialog
         open={issueConfirmationOpen}
         onOpenChange={setIssueConfirmationOpen}

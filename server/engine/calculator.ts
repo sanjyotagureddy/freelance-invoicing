@@ -4,6 +4,7 @@ import type {
   GstConfiguration,
   GstRate,
   GstTaxabilityType,
+  InvoiceDocumentType,
   PricingMode,
   RoundingMode,
   SupplyType,
@@ -76,6 +77,8 @@ export interface InvoiceCalculationInput {
   discountValue?: number; // bps if PERCENTAGE, paise if FIXED
   items: InvoiceLineInput[];
   tds?: TdsOverrideInput;
+  documentType?: InvoiceDocumentType;
+  originalInvoiceId?: number | null;
   reverseCharge?: boolean;
   lutArn?: string | null;
   actualCashReceivedPaise?: number;
@@ -319,6 +322,7 @@ export function calculateInvoiceFinancials(
   const tdsConfig = selectEffectiveTdsConfig(db, input.businessId, input.invoiceDate);
 
   const gstEnabled = gstConfig ? gstConfig.gst_enabled === 1 : false;
+  const reverseCharge = Boolean(input.reverseCharge && gstEnabled);
   const registrationType = gstConfig?.registration_type || 'UNREGISTERED';
   const businessStateCode = (gstConfig?.state_code || business.state_code).padStart(2, '0');
   const businessStateName =
@@ -512,12 +516,12 @@ export function calculateInvoiceFinancials(
       serviceValuePreDiscount = mulDivRoundHalfUp(line.enteredBeforeDiscount, 10000n, denom);
       taxableValue = mulDivRoundHalfUp(netAmount, 10000n, denom);
       totalGst = netAmount - taxableValue;
-      lineTotal = netAmount;
+      lineTotal = reverseCharge ? taxableValue : netAmount;
     } else {
       serviceValuePreDiscount = line.enteredBeforeDiscount;
       taxableValue = netAmount;
       totalGst = mulDivRoundHalfUp(taxableValue, BigInt(line.effectiveRateBps), 10000n);
-      lineTotal = taxableValue + totalGst;
+      lineTotal = reverseCharge ? taxableValue : taxableValue + totalGst;
     }
 
     const lineDiscountInTaxableTerms =
@@ -626,8 +630,8 @@ export function calculateInvoiceFinancials(
     };
   });
 
-  // Step 5: Gross invoice amount & rounding
-  const unroundedGross = sumTaxableValue + sumTotalGst;
+  // Step 5: Gross invoice amount & rounding (exclude GST from payable total under RCM)
+  const unroundedGross = reverseCharge ? sumTaxableValue : sumTaxableValue + sumTotalGst;
   const { roundedPaise: grossInvoiceAmount, adjustmentPaise: roundingAdjustment } =
     roundPaiseToRupee(unroundedGross, roundingMode);
 
@@ -698,7 +702,21 @@ export function calculateInvoiceFinancials(
       input.excludeInvoiceIdForThreshold ?? null
     ) as { total_base: number };
 
-  const cumulativeClientFyBasePaise = Number(prevFyRow.total_base) + Number(sumTaxableValue);
+  const isCreditNote = input.documentType === 'CREDIT_NOTE';
+  const origInvoiceForTds =
+    isCreditNote && input.originalInvoiceId
+      ? (db
+          .prepare('SELECT tds_deduction_paise FROM invoices WHERE id = ? AND business_id = ?')
+          .get(input.originalInvoiceId, input.businessId) as
+          { tds_deduction_paise: number } | undefined)
+      : undefined;
+  const origHadNoTds = Boolean(
+    isCreditNote && origInvoiceForTds && origInvoiceForTds.tds_deduction_paise <= 0
+  );
+
+  const cumulativeClientFyBasePaise =
+    Number(prevFyRow.total_base) +
+    (isCreditNote ? -Number(sumTaxableValue) : Number(sumTaxableValue));
   const thresholdPaise = tdsRule?.threshold_paise ?? 0;
   const singleTxnThreshold = tdsRule?.single_transaction_threshold_paise ?? thresholdPaise;
   const thresholdExceeded =
@@ -707,6 +725,7 @@ export function calculateInvoiceFinancials(
     cumulativeClientFyBasePaise >= thresholdPaise;
 
   const tdsApplicable =
+    !origHadNoTds &&
     resolvedDeductionMode !== 'NO_TDS' &&
     effectiveTdsRateBps > 0 &&
     deductionBase > 0n &&
@@ -723,7 +742,6 @@ export function calculateInvoiceFinancials(
 
   const effectiveLutArn =
     input.lutArn !== undefined ? input.lutArn?.trim() || null : (gstConfig?.lut_arn ?? null);
-  const reverseCharge = Boolean(input.reverseCharge && gstEnabled);
 
   return {
     financialYear,

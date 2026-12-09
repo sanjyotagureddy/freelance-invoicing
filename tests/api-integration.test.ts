@@ -3235,7 +3235,11 @@ test('Dashboard summary aggregates period totals, credit notes, drafts, overdue,
     assert.equal(stats.overdueAmountPaise, invApr.remaining_balance_paise);
     assert.ok(stats.openInvoiceCount >= 2);
     assert.ok(stats.remainingBalancePaise >= invApr.remaining_balance_paise);
-    assert.ok(stats.tdsPendingReconciliationCount >= 2);
+    assert.equal(stats.tdsPendingReconciliationCount, 1);
+    assert.equal(
+      stats.tdsPendingAmountPaise,
+      invJune.tds_deduction_paise - cnJune.tds_deduction_paise
+    );
     assert.equal(
       stats.recentInvoices.some((r: any) => r.id === invApr.id),
       false

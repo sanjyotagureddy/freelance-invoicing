@@ -26,6 +26,7 @@ interface Props {
 }
 
 export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefresh }) => {
+  const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<BankAccountPublic | null>(null);
   const [deletingAccount, setDeletingAccount] = useState<BankAccountPublic | null>(null);
   const [accountHolder, setAccountHolder] = useState('');
@@ -45,6 +46,7 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const resetForm = () => {
+    setIsFormOpen(false);
     setEditingAccount(null);
     setAccountHolder('');
     setBankName('');
@@ -66,6 +68,12 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
     setRevealed({});
   }, [businessId]);
 
+  const openCreateModal = () => {
+    resetForm();
+    setMsg(null);
+    setIsFormOpen(true);
+  };
+
   const startEditAccount = (acc: BankAccountPublic) => {
     setEditingAccount(acc);
     setAccountHolder(acc.account_holder);
@@ -81,6 +89,7 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
     setIsDefault(acc.is_default === 1);
     setIsActive(acc.is_active === 1);
     setMsg(null);
+    setIsFormOpen(true);
   };
 
   const saveAccount = async (e: React.FormEvent) => {
@@ -205,302 +214,308 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
 
       {msg && <Alert variant={msg.type === 'success' ? 'success' : 'danger'}>{msg.text}</Alert>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-        <Card>
-          <CardHeader>
+      <Card>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
             <CardTitle>Business Bank Accounts ({bankAccounts.length})</CardTitle>
             <CardDescription>
               Accounts printed on PDFs and available during payment allocation
             </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {bankAccounts.length === 0 ? (
-              <EmptyState
-                icon={<Bank className="h-6 w-6" weight="duotone" aria-hidden="true" />}
-                title="No bank accounts configured"
-                description="Add a business Current or Savings bank account on the right to print remittance details on invoices."
-              />
-            ) : (
-              bankAccounts.map((acc) => (
-                <div
-                  key={acc.id}
-                  className={`rounded-xl border p-4 transition-colors ${
-                    acc.is_default === 1
-                      ? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)]'
-                      : 'border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <strong className="text-sm text-[var(--text-primary)]">
-                        {acc.bank_name}
-                      </strong>
-                      <Badge variant="neutral">{acc.account_type}</Badge>
-                      {acc.is_default === 1 && (
-                        <Badge variant="info">
-                          <Star className="h-3 w-3" weight="fill" aria-hidden="true" />
-                          <span>Default</span>
-                        </Badge>
-                      )}
-                      <Badge variant={acc.is_active === 1 ? 'success' : 'neutral'}>
-                        {acc.is_active === 1 ? 'Active' : 'Inactive'}
+          </div>
+          <Button variant="primary" onClick={openCreateModal}>
+            <PlusCircle className="h-4 w-4" aria-hidden="true" />
+            <span>Add Bank Account</span>
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {bankAccounts.length === 0 ? (
+            <EmptyState
+              icon={<Bank className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+              title="No bank accounts configured"
+              description="Add a business Current or Savings bank account to print remittance details on invoices."
+              action={
+                <Button variant="primary" onClick={openCreateModal}>
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                  <span>Add Bank Account</span>
+                </Button>
+              }
+            />
+          ) : (
+            bankAccounts.map((acc) => (
+              <div
+                key={acc.id}
+                className={`rounded-xl border p-4 transition-colors ${
+                  acc.is_default === 1
+                    ? 'border-[var(--accent-primary-border)] bg-[var(--accent-primary-soft)]'
+                    : 'border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <strong className="text-sm text-[var(--text-primary)]">{acc.bank_name}</strong>
+                    <Badge variant="neutral">{acc.account_type}</Badge>
+                    {acc.is_default === 1 && (
+                      <Badge variant="info">
+                        <Star className="h-3 w-3" weight="fill" aria-hidden="true" />
+                        <span>Default</span>
                       </Badge>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        size="sm"
-                        variant={editingAccount?.id === acc.id ? 'primary' : 'outline'}
-                        onClick={() => startEditAccount(acc)}
-                      >
-                        <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Edit</span>
+                    )}
+                    <Badge variant={acc.is_active === 1 ? 'success' : 'neutral'}>
+                      {acc.is_active === 1 ? 'Active' : 'Inactive'}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant={editingAccount?.id === acc.id ? 'primary' : 'outline'}
+                      onClick={() => startEditAccount(acc)}
+                    >
+                      <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Edit</span>
+                    </Button>
+                    {acc.is_default !== 1 && acc.is_active === 1 && (
+                      <Button size="sm" variant="outline" onClick={() => setDefaultAccount(acc.id)}>
+                        Set Default
                       </Button>
-                      {acc.is_default !== 1 && acc.is_active === 1 && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setDefaultAccount(acc.id)}
-                        >
-                          Set Default
-                        </Button>
+                    )}
+                    <Button size="sm" variant="outline" onClick={() => toggleActive(acc)}>
+                      {acc.is_active === 1 ? 'Disable' : 'Enable'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => setDeletingAccount(acc)}
+                      title={`Delete ${acc.bank_name}`}
+                    >
+                      <Trash className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="text-xs text-[var(--text-secondary)] space-y-1.5">
+                  <div>
+                    Holder:{' '}
+                    <strong className="text-[var(--text-primary)]">{acc.account_holder}</strong>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      Account #:{' '}
+                      <strong className="font-mono text-[var(--text-primary)]">
+                        {revealed[acc.id] || acc.masked_account_number}
+                      </strong>
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => toggleReveal(acc.id)}
+                      title="Audited reveal"
+                    >
+                      {revealed[acc.id] ? (
+                        <EyeSlash className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
-                      <Button size="sm" variant="outline" onClick={() => toggleActive(acc)}>
-                        {acc.is_active === 1 ? 'Disable' : 'Enable'}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => setDeletingAccount(acc)}
-                        title={`Delete ${acc.bank_name}`}
-                      >
-                        <Trash className="h-3.5 w-3.5" aria-hidden="true" />
-                      </Button>
-                    </div>
+                      <span>{revealed[acc.id] ? 'Hide' : 'Reveal'}</span>
+                    </Button>
                   </div>
-
-                  <div className="text-xs text-[var(--text-secondary)] space-y-1.5">
+                  <div className="font-mono text-xs">
+                    IFSC: <strong className="text-[var(--text-primary)]">{acc.ifsc}</strong>
+                    {acc.branch ? ` • Branch: ${acc.branch}` : ''}
+                    {acc.swift_bic ? ` • SWIFT: ${acc.swift_bic}` : ''}
+                  </div>
+                  {acc.upi_id && (
                     <div>
-                      Holder:{' '}
-                      <strong className="text-[var(--text-primary)]">{acc.account_holder}</strong>
+                      UPI ID:{' '}
+                      <strong className="font-mono text-[var(--text-primary)]">{acc.upi_id}</strong>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span>
-                        Account #:{' '}
-                        <strong className="font-mono text-[var(--text-primary)]">
-                          {revealed[acc.id] || acc.masked_account_number}
-                        </strong>
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => toggleReveal(acc.id)}
-                        title="Audited reveal"
-                      >
-                        {revealed[acc.id] ? (
-                          <EyeSlash className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        <span>{revealed[acc.id] ? 'Hide' : 'Reveal'}</span>
-                      </Button>
+                  )}
+                  {acc.payment_instructions && (
+                    <div className="pt-1 italic text-[var(--text-muted)]">
+                      Instructions: {acc.payment_instructions}
                     </div>
-                    <div className="font-mono text-xs">
-                      IFSC: <strong className="text-[var(--text-primary)]">{acc.ifsc}</strong>
-                      {acc.branch ? ` • Branch: ${acc.branch}` : ''}
-                      {acc.swift_bic ? ` • SWIFT: ${acc.swift_bic}` : ''}
-                    </div>
-                    {acc.upi_id && (
-                      <div>
-                        UPI ID:{' '}
-                        <strong className="font-mono text-[var(--text-primary)]">
-                          {acc.upi_id}
-                        </strong>
-                      </div>
-                    )}
-                    {acc.payment_instructions && (
-                      <div className="pt-1 italic text-[var(--text-muted)]">
-                        Instructions: {acc.payment_instructions}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>
-              {editingAccount
-                ? `Edit Bank Account: ${editingAccount.bank_name} (${editingAccount.masked_account_number})`
-                : 'Add Encrypted Bank Account'}
-            </CardTitle>
-            <CardDescription>
-              Protected with AES-256-GCM encryption bound to your local key
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={saveAccount} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <Label htmlFor="bank-holder">Account Holder Name</Label>
-                  <Input
-                    id="bank-holder"
-                    value={accountHolder}
-                    onChange={(e) => setAccountHolder(e.target.value)}
-                    required
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="bank-name">Bank Name</Label>
-                  <Input
-                    id="bank-name"
-                    value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    required
-                  />
+                  )}
                 </div>
               </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <Label htmlFor="bank-acc-num">
-                    {editingAccount
-                      ? `New Account Number (Optional — keeps ${editingAccount.masked_account_number} if blank)`
-                      : 'Account Number (Stored Encrypted)'}
-                  </Label>
-                  <Input
-                    id="bank-acc-num"
-                    value={accountNumber}
-                    onChange={(e) => setAccountNumber(e.target.value)}
-                    placeholder={
-                      editingAccount
-                        ? `Leave blank to keep ${editingAccount.masked_account_number}`
-                        : 'Enter account number'
-                    }
-                    required={!editingAccount}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="bank-ifsc">IFSC Code</Label>
-                  <Input
-                    id="bank-ifsc"
-                    value={ifsc}
-                    onChange={(e) => setIfsc(e.target.value.toUpperCase())}
-                    placeholder="HDFC0000240"
-                    className="font-mono"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                <div>
-                  <Label htmlFor="bank-branch">Branch</Label>
-                  <Input
-                    id="bank-branch"
-                    value={branch}
-                    onChange={(e) => setBranch(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="bank-type">Account Type</Label>
-                  <Select
-                    id="bank-type"
-                    value={accountType}
-                    onChange={(e) => setAccountType(e.target.value as BankAccountType)}
-                  >
-                    <option value="CURRENT">Current</option>
-                    <option value="SAVINGS">Savings</option>
-                    <option value="OD">Overdraft</option>
-                    <option value="CC">Cash Credit</option>
-                    <option value="OTHER">Other</option>
-                  </Select>
-                </div>
-                <div>
-                  <Label htmlFor="bank-currency">Currency</Label>
-                  <Input
-                    id="bank-currency"
-                    value={currency}
-                    onChange={(e) => setCurrency(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <Label htmlFor="bank-upi">UPI ID (Optional)</Label>
-                  <Input
-                    id="bank-upi"
-                    value={upiId}
-                    onChange={(e) => setUpiId(e.target.value)}
-                    placeholder="name@bank"
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="bank-swift">SWIFT / BIC (Optional)</Label>
-                  <Input
-                    id="bank-swift"
-                    value={swiftBic}
-                    onChange={(e) => setSwiftBic(e.target.value.toUpperCase())}
-                    className="font-mono"
-                  />
-                </div>
-              </div>
-
+      <Dialog
+        open={isFormOpen}
+        onOpenChange={(open) => {
+          if (!open) resetForm();
+        }}
+        labelledBy="bank-form-dialog-title"
+        maxWidthClassName="max-w-2xl"
+      >
+        <DialogHeader
+          titleId="bank-form-dialog-title"
+          title={
+            editingAccount
+              ? `Edit Bank Account: ${editingAccount.bank_name} (${editingAccount.masked_account_number})`
+              : 'Add Encrypted Bank Account'
+          }
+          subtitle="Protected with AES-256-GCM encryption bound to your local key"
+          onClose={resetForm}
+        />
+        <form onSubmit={saveAccount}>
+          <DialogBody className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <Label htmlFor="bank-inst">Payment Instructions for Invoice PDF</Label>
-                <Textarea
-                  id="bank-inst"
-                  rows={2}
-                  value={instructions}
-                  onChange={(e) => setInstructions(e.target.value)}
-                  placeholder="Quote invoice number in transfer remarks."
+                <Label htmlFor="bank-holder">Account Holder Name</Label>
+                <Input
+                  id="bank-holder"
+                  value={accountHolder}
+                  onChange={(e) => setAccountHolder(e.target.value)}
+                  required
                 />
               </div>
+              <div>
+                <Label htmlFor="bank-name">Bank Name</Label>
+                <Input
+                  id="bank-name"
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <Label htmlFor="bank-acc-num">
+                  {editingAccount
+                    ? `New Account Number (Optional — keeps ${editingAccount.masked_account_number} if blank)`
+                    : 'Account Number (Stored Encrypted)'}
+                </Label>
+                <Input
+                  id="bank-acc-num"
+                  value={accountNumber}
+                  onChange={(e) => setAccountNumber(e.target.value)}
+                  placeholder={
+                    editingAccount
+                      ? `Leave blank to keep ${editingAccount.masked_account_number}`
+                      : 'Enter account number'
+                  }
+                  required={!editingAccount}
+                />
+              </div>
+              <div>
+                <Label htmlFor="bank-ifsc">IFSC Code</Label>
+                <Input
+                  id="bank-ifsc"
+                  value={ifsc}
+                  onChange={(e) => setIfsc(e.target.value.toUpperCase())}
+                  placeholder="HDFC0000240"
+                  className="font-mono"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div>
+                <Label htmlFor="bank-branch">Branch</Label>
+                <Input
+                  id="bank-branch"
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="bank-type">Account Type</Label>
+                <Select
+                  id="bank-type"
+                  value={accountType}
+                  onChange={(e) => setAccountType(e.target.value as BankAccountType)}
+                >
+                  <option value="CURRENT">Current</option>
+                  <option value="SAVINGS">Savings</option>
+                  <option value="OD">Overdraft</option>
+                  <option value="CC">Cash Credit</option>
+                  <option value="OTHER">Other</option>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="bank-currency">Currency</Label>
+                <Input
+                  id="bank-currency"
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <Label htmlFor="bank-upi">UPI ID (Optional)</Label>
+                <Input
+                  id="bank-upi"
+                  value={upiId}
+                  onChange={(e) => setUpiId(e.target.value)}
+                  placeholder="name@bank"
+                />
+              </div>
+              <div>
+                <Label htmlFor="bank-swift">SWIFT / BIC (Optional)</Label>
+                <Input
+                  id="bank-swift"
+                  value={swiftBic}
+                  onChange={(e) => setSwiftBic(e.target.value.toUpperCase())}
+                  className="font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <Label htmlFor="bank-inst">Payment Instructions for Invoice PDF</Label>
+              <Textarea
+                id="bank-inst"
+                rows={2}
+                value={instructions}
+                onChange={(e) => setInstructions(e.target.value)}
+                placeholder="Quote invoice number in transfer remarks."
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 px-3 py-2.5">
+              <label
+                htmlFor="bank-default"
+                className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+              >
+                Set as default bank account for this business
+              </label>
+              <Switch id="bank-default" checked={isDefault} onCheckedChange={setIsDefault} />
+            </div>
+
+            {editingAccount && (
               <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 px-3 py-2.5">
                 <label
-                  htmlFor="bank-default"
+                  htmlFor="bank-active"
                   className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
                 >
-                  Set as default bank account for this business
+                  Account is active for invoices and payments
                 </label>
-                <Switch id="bank-default" checked={isDefault} onCheckedChange={setIsDefault} />
+                <Switch id="bank-active" checked={isActive} onCheckedChange={setIsActive} />
               </div>
-
-              {editingAccount && (
-                <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/40 px-3 py-2.5">
-                  <label
-                    htmlFor="bank-active"
-                    className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Account is active for invoices and payments
-                  </label>
-                  <Switch id="bank-active" checked={isActive} onCheckedChange={setIsActive} />
-                </div>
+            )}
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={resetForm}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit">
+              {editingAccount ? (
+                <Check className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <PlusCircle className="h-4 w-4" aria-hidden="true" />
               )}
-
-              <div className="flex flex-wrap gap-2">
-                <Button variant="primary" type="submit" className="w-full sm:w-auto">
-                  {editingAccount ? (
-                    <Check className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  <span>{editingAccount ? 'Save Changes' : 'Save Bank Account'}</span>
-                </Button>
-                {editingAccount && (
-                  <Button type="button" variant="outline" onClick={resetForm}>
-                    Cancel Edit
-                  </Button>
-                )}
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-      </div>
+              <span>{editingAccount ? 'Save Changes' : 'Save Bank Account'}</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
 
       {/* Delete Bank Account Confirmation Dialog */}
       <Dialog

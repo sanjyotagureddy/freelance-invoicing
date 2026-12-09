@@ -693,14 +693,21 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         )
         .get(businessId, ...payDateParams) as { cash: number };
 
-      const tdsPending = db
+      const tdsPendingRow = db
         .prepare(
-          `SELECT COUNT(*) AS cnt, COALESCE(SUM(t.deducted_amount_paise), 0) AS amt
+          `SELECT
+             COALESCE(SUM(CASE WHEN i.document_type = 'CREDIT_NOTE' THEN -t.deducted_amount_paise ELSE t.deducted_amount_paise END), 0) AS amt,
+             COALESCE(SUM(CASE WHEN i.document_type != 'CREDIT_NOTE' THEN 1 ELSE 0 END), 0) AS non_cn_cnt
            FROM tds_transactions t
            JOIN invoices i ON i.id = t.invoice_id AND i.business_id = t.business_id
            WHERE t.business_id = ? AND i.status NOT IN ('CANCELLED', 'DRAFT') AND t.reconciliation_status != 'RECONCILED'${invDateClause}`
         )
-        .get(businessId, ...invDateParams) as { cnt: number; amt: number };
+        .get(businessId, ...invDateParams) as { amt: number; non_cn_cnt: number };
+      const tdsPendingAmt = Math.max(0, Number(tdsPendingRow.amt || 0));
+      const tdsPending = {
+        amt: tdsPendingAmt,
+        cnt: tdsPendingAmt > 0 ? Number(tdsPendingRow.non_cn_cnt || 0) : 0,
+      };
 
       const recentInvoices = db
         .prepare(
@@ -714,6 +721,57 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
            LIMIT 8`
         )
         .all(businessId, ...invDateParams) as DashboardStatsDTO['recentInvoices'];
+
+      const recentPayments = db
+        .prepare(
+          `SELECT p.id, p.payment_date, c.name AS client_name, p.amount_paise,
+                  p.payment_mode, p.reference_number
+           FROM payments p
+           JOIN clients c ON c.id = p.client_id AND c.business_id = p.business_id
+           WHERE p.business_id = ? AND COALESCE(p.is_reversed, 0) = 0${payDateClause}
+           ORDER BY p.payment_date DESC, p.id DESC
+           LIMIT 6`
+        )
+        .all(businessId, ...payDateParams) as NonNullable<DashboardStatsDTO['recentPayments']>;
+
+      const trendMonths: Array<{ month: string; label: string }> = [];
+      const anchor = new Date(`${todayIso}T00:00:00Z`);
+      for (let offset = 5; offset >= 0; offset--) {
+        const d = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() - offset, 1));
+        const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        const label = d.toLocaleDateString('en-IN', {
+          month: 'short',
+          year: '2-digit',
+          timeZone: 'UTC',
+        });
+        trendMonths.push({ month: ym, label });
+      }
+      const earliestMonthStart = `${trendMonths[0].month}-01`;
+      const trendRows = db
+        .prepare(
+          `SELECT substr(p.payment_date, 1, 7) AS ym,
+                  COALESCE(SUM(p.amount_paise), 0) AS collected_paise,
+                  COUNT(*) AS payment_count
+           FROM payments p
+           WHERE p.business_id = ? AND COALESCE(p.is_reversed, 0) = 0
+             AND p.payment_date >= ?
+           GROUP BY substr(p.payment_date, 1, 7)`
+        )
+        .all(businessId, earliestMonthStart) as Array<{
+        ym: string;
+        collected_paise: number;
+        payment_count: number;
+      }>;
+      const trendMap = new Map(trendRows.map((r) => [r.ym, r]));
+      const collectionsTrend = trendMonths.map((m) => {
+        const hit = trendMap.get(m.month);
+        return {
+          month: m.month,
+          label: m.label,
+          collectedPaise: Number(hit?.collected_paise || 0),
+          paymentCount: Number(hit?.payment_count || 0),
+        };
+      });
 
       const stats: DashboardStatsDTO = {
         businessId,
@@ -736,6 +794,8 @@ export function registerBusinessRoutes(router: express.Router, ctx: DbContext): 
         cashReceivedPaise: cashAgg.cash,
         remainingBalancePaise: liveAgg.rem,
         recentInvoices,
+        recentPayments,
+        collectionsTrend,
       };
       res.json({ stats });
     } catch (err: unknown) {

@@ -27,6 +27,7 @@ import { apiRequest, downloadAuthenticatedFile, openAuthenticatedPdf } from '../
 import { useToast } from '../lib/toast';
 import { formatInr } from '../utils/format';
 import { Alert } from '../components/ui/alert';
+import { AnimatedNumber } from '../components/ui/animated-number';
 import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -53,6 +54,7 @@ interface Props {
   bankAccounts: BankAccountPublic[];
   canWrite: boolean;
   onOpenInvoice: (invoiceId: number) => void;
+  openPaymentTrigger?: number;
 }
 
 const PAYMENT_MODES: PaymentMode[] = [
@@ -97,11 +99,13 @@ export const ReceivablesPage: React.FC<Props> = ({
   bankAccounts,
   canWrite,
   onOpenInvoice,
+  openPaymentTrigger,
 }) => {
   const { notify } = useToast();
 
   const [activeSubTab, setActiveSubTab] = useState<'invoices' | 'clients' | 'payments'>('invoices');
   const [summary, setSummary] = useState<ReceivablesSummaryDTO | null>(null);
+  const [eligibleOpenInvoices, setEligibleOpenInvoices] = useState<ReceivableInvoiceDTO[]>([]);
   const [payments, setPayments] = useState<PaymentDTO[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -168,15 +172,24 @@ export const ReceivablesPage: React.FC<Props> = ({
       if (filterFromDate) payParams.set('fromDate', filterFromDate);
       if (filterToDate) payParams.set('toDate', filterToDate);
 
-      const [recRes, payRes] = await Promise.all([
+      const hasFilters = Boolean(
+        filterClientId || filterStatus !== 'ALL' || filterFromDate || filterToDate
+      );
+      const [recRes, payRes, openRes] = await Promise.all([
         apiRequest<{ receivables: ReceivablesSummaryDTO }>(
           `/businesses/${business.id}/receivables?${recParams.toString()}`
         ),
         apiRequest<{ payments: PaymentDTO[] }>(
           `/businesses/${business.id}/payments?${payParams.toString()}`
         ),
+        hasFilters
+          ? apiRequest<{ receivables: ReceivablesSummaryDTO }>(
+              `/businesses/${business.id}/receivables`
+            )
+          : Promise.resolve(null),
       ]);
       setSummary(recRes.receivables);
+      setEligibleOpenInvoices(openRes ? openRes.receivables.invoices : recRes.receivables.invoices);
       setPayments(payRes.payments);
     } catch (err: unknown) {
       setLoadError(err instanceof Error ? err.message : 'Failed to load receivables');
@@ -189,17 +202,23 @@ export const ReceivablesPage: React.FC<Props> = ({
     void loadData();
   }, [loadData]);
 
-  // All open invoices for the business (used in Record Payment / Apply Credit)
+  useEffect(() => {
+    if (openPaymentTrigger && openPaymentTrigger > 0 && canWrite) {
+      setPayOpen(true);
+    }
+  }, [openPaymentTrigger, canWrite]);
+
+  // All eligible open invoices for the business (independent of active receivables filters)
   const clientOpenInvoices = useMemo(() => {
     const cid = Number(payClientId);
-    if (!cid || !summary) return [];
-    return summary.invoices.filter((inv) => inv.client_id === cid);
-  }, [payClientId, summary]);
+    if (!cid) return [];
+    return eligibleOpenInvoices.filter((inv) => inv.client_id === cid);
+  }, [payClientId, eligibleOpenInvoices]);
 
   const unappliedTargetInvoices = useMemo(() => {
-    if (!allocModalPayment || !summary) return [];
-    return summary.invoices.filter((inv) => inv.client_id === allocModalPayment.client_id);
-  }, [allocModalPayment, summary]);
+    if (!allocModalPayment) return [];
+    return eligibleOpenInvoices.filter((inv) => inv.client_id === allocModalPayment.client_id);
+  }, [allocModalPayment, eligibleOpenInvoices]);
 
   const openRecordPayment = (opts?: { clientId?: number; invoice?: ReceivableInvoiceDTO }) => {
     const defaultClientId = opts?.invoice?.client_id ?? opts?.clientId ?? clients[0]?.id ?? '';
@@ -474,27 +493,27 @@ export const ReceivablesPage: React.FC<Props> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
           label="Total Outstanding"
-          value={formatInr(summary?.totalOutstandingPaise ?? 0)}
+          value={<AnimatedNumber value={summary?.totalOutstandingPaise ?? 0} format={formatInr} />}
           detail={`${summary?.openInvoiceCount ?? 0} open invoice(s)`}
           icon={<CurrencyInr className="h-5 w-5" weight="duotone" aria-hidden="true" />}
         />
         <StatCard
           label="Overdue"
-          value={formatInr(summary?.overduePaise ?? 0)}
+          value={<AnimatedNumber value={summary?.overduePaise ?? 0} format={formatInr} />}
           detail={`${summary?.overdueInvoiceCount ?? 0} overdue invoice(s)`}
           icon={<Warning className="h-5 w-5" weight="duotone" aria-hidden="true" />}
           tone={summary && summary.overduePaise > 0 ? 'danger' : 'neutral'}
         />
         <StatCard
           label="Due Within 7 Days"
-          value={formatInr(summary?.dueSoonPaise ?? 0)}
+          value={<AnimatedNumber value={summary?.dueSoonPaise ?? 0} format={formatInr} />}
           detail={`${summary?.dueSoonInvoiceCount ?? 0} due soon`}
           icon={<CalendarBlank className="h-5 w-5" weight="duotone" aria-hidden="true" />}
           tone={summary && summary.dueSoonPaise > 0 ? 'warning' : 'neutral'}
         />
         <StatCard
           label="Unapplied Credits"
-          value={formatInr(summary?.unappliedCreditPaise ?? 0)}
+          value={<AnimatedNumber value={summary?.unappliedCreditPaise ?? 0} format={formatInr} />}
           detail="Available to allocate"
           icon={<HandCoins className="h-5 w-5" weight="duotone" aria-hidden="true" />}
           tone={summary && summary.unappliedCreditPaise > 0 ? 'success' : 'neutral'}
@@ -1083,8 +1102,13 @@ export const ReceivablesPage: React.FC<Props> = ({
                 )}
 
                 <div className="flex flex-wrap justify-between text-xs pt-2 text-[var(--text-muted)]">
-                  <span>Allocated: {formatInr(totalAllocatedPaise)}</span>
-                  <span>Unapplied Credit: {formatInr(unappliedPreviewPaise)}</span>
+                  <span className="tabular-nums">
+                    Allocated: <AnimatedNumber value={totalAllocatedPaise} format={formatInr} />
+                  </span>
+                  <span className="tabular-nums">
+                    Unapplied Credit:{' '}
+                    <AnimatedNumber value={unappliedPreviewPaise} format={formatInr} />
+                  </span>
                 </div>
 
                 {overAllocated && (
