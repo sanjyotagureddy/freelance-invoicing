@@ -1,5 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
@@ -217,6 +218,42 @@ export function createApp(
   return app;
 }
 
+function resolveLocalTlsOptions(): https.ServerOptions | null {
+  if (process.env.DISABLE_HTTPS === '1') return null;
+
+  const keyPath = process.env.HTTPS_KEY_PATH?.trim();
+  const certPath = process.env.HTTPS_CERT_PATH?.trim();
+  if (keyPath && certPath && fs.existsSync(keyPath) && fs.existsSync(certPath)) {
+    return {
+      key: fs.readFileSync(keyPath),
+      cert: fs.readFileSync(certPath),
+    };
+  }
+
+  const envPfx = process.env.HTTPS_PFX_PATH?.trim();
+  const candidateRoots = [process.cwd(), path.resolve(__dirname, '../..')];
+  const pfxPath =
+    (envPfx && fs.existsSync(envPfx) ? envPfx : undefined) ??
+    candidateRoots
+      .map((root) => path.join(root, 'certs', 'lekhyra-local-https.pfx'))
+      .find((p) => fs.existsSync(p));
+
+  if (!pfxPath) return null;
+
+  let passphrase = process.env.HTTPS_PFX_PASSPHRASE;
+  if (passphrase === undefined) {
+    const passPath = pfxPath.replace(/\.pfx$/i, '.pass');
+    if (fs.existsSync(passPath)) {
+      passphrase = fs.readFileSync(passPath, 'utf8').trim();
+    }
+  }
+
+  return {
+    pfx: fs.readFileSync(pfxPath),
+    ...(passphrase !== undefined ? { passphrase } : {}),
+  };
+}
+
 const isEntryPoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 
 if (isEntryPoint) {
@@ -236,6 +273,10 @@ if (isEntryPoint) {
         'http://127.0.0.1:5173',
         'http://lekhyra.com:5173',
         'http://www.lekhyra.com:5173',
+        'https://localhost:5173',
+        'https://127.0.0.1:5173',
+        'https://lekhyra.com:5173',
+        'https://www.lekhyra.com:5173',
         ...DEFAULT_WEB_ALLOWED_ORIGINS,
         ...parseCommaSeparatedEnv(process.env.ALLOWED_ORIGINS),
         ...(process.env.DEV_CLIENT_ORIGIN ? [process.env.DEV_CLIENT_ORIGIN] : []),
@@ -258,8 +299,12 @@ if (isEntryPoint) {
     }
   );
 
-  app.listen(port, bindHost, () => {
-    console.log(`Lekhyra API listening on http://localhost:${port} (${bindHost}:${port})`);
+  const tlsOptions = resolveLocalTlsOptions();
+  const protocol = tlsOptions ? 'https' : 'http';
+  const onListening = () => {
+    console.log(
+      `Lekhyra API listening on ${protocol}://lekhyra.com:${port} and ${protocol}://localhost:${port} (${bindHost}:${port})`
+    );
     if (setupCode) {
       console.log('');
       console.log('============================================================');
@@ -268,10 +313,18 @@ if (isEntryPoint) {
       console.log('============================================================');
       console.log('');
     }
-  });
+  };
+
+  if (tlsOptions) {
+    https.createServer(tlsOptions, app).listen(port, bindHost, onListening);
+  } else {
+    app.listen(port, bindHost, onListening);
+  }
   // Listen on IPv6 ::1 as well (ignoring if IPv6 loopback is unavailable) so localhost resolves seamlessly
   try {
-    const v6App = app.listen(port, '::1');
+    const v6App = tlsOptions
+      ? https.createServer(tlsOptions, app).listen(port, '::1')
+      : app.listen(port, '::1');
     v6App.on('error', () => {
       // ignore if IPv6 loopback disabled or already bound
     });

@@ -171,12 +171,14 @@ export const InvoiceLineItemsSection: React.FC<InvoiceLineItemsSectionProps> = (
                       }}
                     >
                       <option value="">Custom Item</option>
-                      {services.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.item_kind === 'EXPENSE' ? '[Expense] ' : ''}
-                          {s.name} ({formatInr(s.default_unit_price_paise)})
-                        </option>
-                      ))}
+                      {services
+                        .filter((s) => s.is_active === 1 || String(s.id) === line.serviceId)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.item_kind === 'EXPENSE' ? '[Expense] ' : ''}
+                            {s.name} ({formatInr(s.default_unit_price_paise)})
+                          </option>
+                        ))}
                     </Select>
                     {(() => {
                       const selectedSrv = services.find((s) => String(s.id) === line.serviceId);

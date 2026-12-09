@@ -333,6 +333,11 @@ CREATE TABLE IF NOT EXISTS invoices (
   revision_number INTEGER NOT NULL DEFAULT 0,
   last_revision_reason TEXT,
   last_revised_at TEXT,
+  follow_up_status TEXT NOT NULL DEFAULT 'NONE' CHECK (follow_up_status IN ('NONE', 'REMINDED', 'PROMISED', 'DISPUTED', 'ESCALATED')),
+  follow_up_notes TEXT,
+  next_follow_up_date TEXT,
+  follow_up_updated_at TEXT,
+  follow_up_updated_by TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
@@ -498,23 +503,38 @@ CREATE TABLE IF NOT EXISTS tds_transactions (
 CREATE TABLE IF NOT EXISTS payments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   business_id INTEGER NOT NULL,
-  invoice_id INTEGER NOT NULL,
+  invoice_id INTEGER,
   client_id INTEGER NOT NULL,
   bank_account_id INTEGER,
   payment_date TEXT NOT NULL,
   amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+  unapplied_paise INTEGER NOT NULL DEFAULT 0 CHECK (unapplied_paise >= 0),
   payment_mode TEXT NOT NULL DEFAULT 'NEFT' CHECK (payment_mode IN ('NEFT', 'RTGS', 'IMPS', 'UPI', 'CHEQUE', 'WIRE', 'CASH', 'OTHER')),
   reference_number TEXT,
   notes TEXT,
+  idempotency_key TEXT,
   is_reversed INTEGER NOT NULL DEFAULT 0 CHECK (is_reversed IN (0, 1)),
   reversed_at TEXT,
   reversed_by TEXT,
   reversal_reason TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
-  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE SET NULL,
   FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
   FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS payment_allocations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id INTEGER NOT NULL,
+  payment_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL,
+  allocated_paise INTEGER NOT NULL CHECK (allocated_paise > 0),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (payment_id) REFERENCES payments(id) ON DELETE CASCADE,
+  FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+  UNIQUE (payment_id, invoice_id)
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -556,6 +576,8 @@ CREATE INDEX IF NOT EXISTS idx_tds_tx_client ON tds_transactions(business_id, cl
 CREATE INDEX IF NOT EXISTS idx_tds_certs_business_fy ON tds_certificates(business_id, financial_year, client_id);
 CREATE INDEX IF NOT EXISTS idx_payments_business_bank ON payments(business_id, bank_account_id, payment_date);
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(business_id, invoice_id);
+CREATE INDEX IF NOT EXISTS idx_payment_allocations_payment ON payment_allocations(business_id, payment_id);
+CREATE INDEX IF NOT EXISTS idx_payment_allocations_invoice ON payment_allocations(business_id, invoice_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_business_entity ON audit_logs(business_id, entity_type, entity_id, created_at);
 
 CREATE TABLE IF NOT EXISTS quotes (

@@ -3,6 +3,7 @@ import {
   Buildings,
   FolderOpen,
   House,
+  Keyboard,
   List,
   LockKey,
   PlusCircle,
@@ -30,6 +31,7 @@ import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScree
 import { GstTab } from './components/GstTab';
 import { InvoiceDetailModal } from './components/InvoiceDetailModal';
 import { InvoicesTab } from './components/InvoicesTab';
+import { KeyboardShortcutsDialog } from './components/KeyboardShortcutsDialog';
 import { PdfPreviewModal, type PdfPreviewItem } from './components/PdfPreviewModal';
 import { ReportsTab } from './components/ReportsTab';
 import { SetupTab } from './components/SetupTab';
@@ -47,11 +49,19 @@ import { BusinessesPage } from './pages/BusinessesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FirstRunSetupPage } from './pages/FirstRunSetupPage';
 import { LoginPage } from './pages/LoginPage';
+import { ReceivablesPage } from './pages/ReceivablesPage';
+import { ClientDetailPage } from './pages/ClientDetailPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { DesignSystemPage } from './pages/DesignSystemPage';
 import { AuthenticatedLayout } from './layouts/AuthenticatedLayout';
 import { OnboardingChecklist } from './components/OnboardingChecklist';
-import { invoiceIdFromPath, isNewInvoicePath, pathForTab, tabForPath } from './lib/routes';
+import {
+  clientIdFromPath,
+  invoiceIdFromPath,
+  isNewInvoicePath,
+  pathForTab,
+  tabForPath,
+} from './lib/routes';
 
 const LOCK_STORAGE_KEY = 'lekhyra_screen_locked';
 
@@ -127,6 +137,8 @@ function AppShell() {
   });
 
   const [detailInvoiceId, setDetailInvoiceId] = useState<number | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const gChordTimerRef = useRef<number | null>(null);
   const [invoiceRefreshKey, setInvoiceRefreshKey] = useState(0);
   const [newInvoiceTrigger, setNewInvoiceTrigger] = useState(0);
   const [reviseRequest, setReviseRequest] = useState<{
@@ -250,6 +262,18 @@ function AppShell() {
         tag === 'SELECT' ||
         Boolean(target?.isContentEditable);
 
+      if ((e.ctrlKey || e.metaKey) && e.key === '/') {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        lockWorkspace();
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setActiveTab('invoices');
@@ -262,6 +286,42 @@ function AppShell() {
       }
 
       if (isTyping) return;
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+
+      // Two-key "g then <key>" navigation chord
+      if (gChordTimerRef.current !== null) {
+        window.clearTimeout(gChordTimerRef.current);
+        gChordTimerRef.current = null;
+        const chordMap: Record<string, TabId> = {
+          o: 'dashboard',
+          i: 'invoices',
+          r: 'receivables',
+          c: 'setup',
+          g: 'gst',
+          t: 'tds',
+          b: 'banking',
+          p: 'reports',
+          s: 'settings',
+        };
+        const targetTab = chordMap[e.key.toLowerCase()];
+        if (targetTab) {
+          e.preventDefault();
+          setActiveTab(targetTab);
+          return;
+        }
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'g') {
+        gChordTimerRef.current = window.setTimeout(() => {
+          gChordTimerRef.current = null;
+        }, 900);
+        return;
+      }
 
       if (e.key === '/') {
         e.preventDefault();
@@ -290,8 +350,14 @@ function AppShell() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user, isLocked, setActiveTab]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (gChordTimerRef.current !== null) {
+        window.clearTimeout(gChordTimerRef.current);
+        gChordTimerRef.current = null;
+      }
+    };
+  }, [user, isLocked, setActiveTab, lockWorkspace]);
 
   const autoLockMinutes = settings?.autoLockMinutes ?? 0;
 
@@ -532,6 +598,7 @@ function AppShell() {
   const routeLabels: Record<TabId, string> = {
     dashboard: 'Overview',
     invoices: 'Invoices',
+    receivables: 'Receivables',
     gst: 'GST',
     tds: 'TDS',
     banking: 'Banking',
@@ -633,7 +700,18 @@ function AppShell() {
             <Button
               size="sm"
               variant="outline"
-              title="Lock workspace"
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              onClick={() => setShortcutsOpen(true)}
+            >
+              <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">Shortcuts</span>
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              title="Lock workspace (Ctrl+Shift+L)"
               aria-label="Lock workspace"
               onClick={lockWorkspace}
             >
@@ -872,7 +950,10 @@ function AppShell() {
               business={activeBusiness}
               gstConfig={gstConfig}
               onNavigate={(tab) => setActiveTab(tab as TabId)}
+              onNavigatePath={(path) => navigate(path)}
               onOpenInvoice={openInvoice}
+              backupConfigured={settings.backupFolderConfigured}
+              userRole={user.role}
             />
           )}
 
@@ -910,26 +991,49 @@ function AppShell() {
               </Card>
             )}
 
-          {!routeDenied && activeTab === 'invoices' && selectedBusinessId && (
-            <InvoicesTab
-              businessId={selectedBusinessId}
-              businessName={activeBusiness?.name}
-              invoicePrefix={activeBusiness?.invoice_prefix}
-              nextInvoiceSeq={activeBusiness?.next_invoice_seq}
-              seqPadding={activeBusiness?.seq_padding}
+          {!routeDenied &&
+            activeTab === 'invoices' &&
+            selectedBusinessId &&
+            (() => {
+              const params = new URLSearchParams(location.search);
+              const initialStatusFilter = params.get('status') || 'ALL';
+              const initialFromDate = params.get('from') || '';
+              const initialToDate = params.get('to') || '';
+              return (
+                <InvoicesTab
+                  businessId={selectedBusinessId}
+                  businessName={activeBusiness?.name}
+                  invoicePrefix={activeBusiness?.invoice_prefix}
+                  nextInvoiceSeq={activeBusiness?.next_invoice_seq}
+                  seqPadding={activeBusiness?.seq_padding}
+                  clients={clients}
+                  services={services}
+                  gstRates={gstRates}
+                  tdsRules={tdsRules}
+                  bankAccounts={bankAccounts}
+                  templates={templates}
+                  onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+                  onOpenInvoice={openInvoice}
+                  refreshTrigger={invoiceRefreshKey}
+                  reviseRequest={reviseRequest}
+                  newInvoiceTrigger={newInvoiceTrigger}
+                  initialStatusFilter={initialStatusFilter}
+                  initialFromDate={initialFromDate}
+                  initialToDate={initialToDate}
+                  filterSyncKey={location.search}
+                  readOnly={user.role === 'viewer'}
+                  onNavigate={(path) => navigate(path)}
+                />
+              );
+            })()}
+
+          {!routeDenied && activeTab === 'receivables' && activeBusiness && (
+            <ReceivablesPage
+              business={activeBusiness}
               clients={clients}
-              services={services}
-              gstRates={gstRates}
-              tdsRules={tdsRules}
               bankAccounts={bankAccounts}
-              templates={templates}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+              canWrite={user.role !== 'viewer'}
               onOpenInvoice={openInvoice}
-              refreshTrigger={invoiceRefreshKey}
-              reviseRequest={reviseRequest}
-              newInvoiceTrigger={newInvoiceTrigger}
-              readOnly={user.role === 'viewer'}
-              onNavigate={(path) => navigate(path)}
             />
           )}
 
@@ -960,18 +1064,35 @@ function AppShell() {
             />
           )}
 
-          {!routeDenied && activeTab === 'setup' && selectedBusinessId && (
-            <SetupTab
-              businessId={selectedBusinessId}
-              clients={clients}
-              services={services}
-              templates={templates}
-              gstRates={gstRates}
-              tdsRules={tdsRules}
-              bankAccounts={bankAccounts}
-              onRefresh={() => void loadBusinessContext(selectedBusinessId)}
-            />
-          )}
+          {!routeDenied &&
+            activeTab === 'setup' &&
+            selectedBusinessId &&
+            (() => {
+              const selectedClientId = clientIdFromPath(location.pathname);
+              if (selectedClientId !== null) {
+                return (
+                  <ClientDetailPage
+                    businessId={selectedBusinessId}
+                    clientId={selectedClientId}
+                    onBack={() => navigate('/catalog')}
+                    onOpenInvoice={openInvoice}
+                  />
+                );
+              }
+              return (
+                <SetupTab
+                  businessId={selectedBusinessId}
+                  clients={clients}
+                  services={services}
+                  templates={templates}
+                  gstRates={gstRates}
+                  tdsRules={tdsRules}
+                  bankAccounts={bankAccounts}
+                  onRefresh={() => void loadBusinessContext(selectedBusinessId)}
+                  onOpenClient={(id) => navigate(`/clients/${id}`)}
+                />
+              );
+            })()}
 
           {!routeDenied && activeTab === 'businesses' && (
             <BusinessesPage
@@ -1046,6 +1167,8 @@ function AppShell() {
           }
         }}
       />
+
+      <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
 
       <PdfPreviewModal
         item={pdfPreview}

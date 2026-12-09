@@ -37,6 +37,7 @@ interface ClientsSectionProps {
   bankAccounts: BankAccountPublic[];
   onRefresh: () => void;
   onMessage: (msg: { type: 'success' | 'error'; text: string } | null) => void;
+  onOpenClient?: (clientId: number) => void;
 }
 
 export const ClientsSection: React.FC<ClientsSectionProps> = ({
@@ -47,6 +48,7 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
   bankAccounts,
   onRefresh,
   onMessage,
+  onOpenClient,
 }) => {
   const { notify } = useToast();
   const [editingClient, setEditingClient] = useState<Client | null>(null);
@@ -78,6 +80,7 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
   >([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTagFilter, setSelectedTagFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'ARCHIVED'>('ALL');
 
   useEffect(() => {
     setEditingClient(null);
@@ -639,19 +642,33 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
           <CardContent className="pt-0 space-y-3">
             {clients.length > 0 && (
               <div className="space-y-2">
-                <div className="relative">
-                  <MagnifyingGlass
-                    className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <Input
-                    id="client-directory-search"
-                    aria-label="Search clients"
-                    className="pl-9"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search by client name, GSTIN, PAN, contact, note, or tag..."
-                  />
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <MagnifyingGlass
+                      className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      id="client-directory-search"
+                      aria-label="Search clients"
+                      className="pl-9"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search by client name, GSTIN, PAN, contact, note, or tag..."
+                    />
+                  </div>
+                  <Select
+                    aria-label="Filter clients by status"
+                    className="sm:w-36"
+                    value={statusFilter}
+                    onChange={(e) =>
+                      setStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'ARCHIVED')
+                    }
+                  >
+                    <option value="ALL">All Status</option>
+                    <option value="ACTIVE">Active</option>
+                    <option value="ARCHIVED">Archived</option>
+                  </Select>
                 </div>
                 {(() => {
                   const allTags = Array.from(new Set(clients.flatMap((c) => c.tags || []))).sort(
@@ -698,6 +715,8 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
               (() => {
                 const q = searchQuery.trim().toLowerCase();
                 const filteredClients = clients.filter((c) => {
+                  if (statusFilter === 'ACTIVE' && c.is_active !== 1) return false;
+                  if (statusFilter === 'ARCHIVED' && c.is_active === 1) return false;
                   if (selectedTagFilter && !(c.tags || []).includes(selectedTagFilter)) {
                     return false;
                   }
@@ -777,6 +796,11 @@ export const ClientsSection: React.FC<ClientsSectionProps> = ({
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {onOpenClient && (
+                            <Button size="sm" variant="primary" onClick={() => onOpenClient(c.id)}>
+                              <span>Details</span>
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant={editingClient?.id === c.id ? 'primary' : 'outline'}

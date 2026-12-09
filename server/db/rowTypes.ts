@@ -161,6 +161,11 @@ export interface InvoiceRow {
   revision_number: number;
   last_revision_reason: string | null;
   last_revised_at: string | null;
+  follow_up_status?: string;
+  follow_up_notes?: string | null;
+  next_follow_up_date?: string | null;
+  follow_up_updated_at?: string | null;
+  follow_up_updated_by?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -255,18 +260,29 @@ export interface InvoiceRevisionRow {
 export interface PaymentRow {
   id: number;
   business_id: number;
-  invoice_id: number;
+  invoice_id: number | null;
   client_id: number;
   bank_account_id: number | null;
   payment_date: string;
   amount_paise: number;
+  unapplied_paise: number;
   payment_mode: PaymentMode;
   reference_number: string | null;
   notes: string | null;
+  idempotency_key: string | null;
   is_reversed: number;
   reversed_at: string | null;
   reversed_by: string | null;
   reversal_reason: string | null;
+  created_at: string;
+}
+
+export interface PaymentAllocationRow {
+  id: number;
+  business_id: number;
+  payment_id: number;
+  invoice_id: number;
+  allocated_paise: number;
   created_at: string;
 }
 

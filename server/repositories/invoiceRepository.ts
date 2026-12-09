@@ -157,10 +157,11 @@ export function getInvoiceDetailRecords(db: DatabaseSync, businessId: number, in
     .get(invoiceId, businessId) as InvoiceTdsDetailRow | undefined;
   const payments = db
     .prepare(
-      `SELECT p.*, ba.bank_name, ba.account_number_last4
-       FROM payments p
+      `SELECT p.*, pa.allocated_paise, ba.bank_name, ba.account_number_last4
+       FROM payment_allocations pa
+       JOIN payments p ON p.id = pa.payment_id AND p.business_id = pa.business_id
        LEFT JOIN bank_accounts ba ON ba.id = p.bank_account_id AND ba.business_id = p.business_id
-       WHERE p.invoice_id = ? AND p.business_id = ?
+       WHERE pa.invoice_id = ? AND pa.business_id = ?
        ORDER BY p.payment_date DESC, p.id DESC`
     )
     .all(invoiceId, businessId) as unknown as InvoicePaymentJoinedRow[];

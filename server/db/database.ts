@@ -854,6 +854,114 @@ const MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    version: 15,
+    name: 'payments_allocations_and_followups_v1',
+    disableForeignKeys: true,
+    up: (db) => {
+      const invCols = db.prepare('PRAGMA table_info(invoices)').all() as Array<{ name: string }>;
+      const invColNames = new Set(invCols.map((c) => c.name));
+      if (!invColNames.has('follow_up_status')) {
+        db.exec(
+          "ALTER TABLE invoices ADD COLUMN follow_up_status TEXT NOT NULL DEFAULT 'NONE' CHECK (follow_up_status IN ('NONE', 'REMINDED', 'PROMISED', 'DISPUTED', 'ESCALATED'))"
+        );
+      }
+      if (!invColNames.has('follow_up_notes')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN follow_up_notes TEXT');
+      }
+      if (!invColNames.has('next_follow_up_date')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN next_follow_up_date TEXT');
+      }
+      if (!invColNames.has('follow_up_updated_at')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN follow_up_updated_at TEXT');
+      }
+      if (!invColNames.has('follow_up_updated_by')) {
+        db.exec('ALTER TABLE invoices ADD COLUMN follow_up_updated_by TEXT');
+      }
+
+      const payCols = db.prepare('PRAGMA table_info(payments)').all() as Array<{
+        name: string;
+        notnull: number;
+      }>;
+      const payColMap = new Map(payCols.map((c) => [c.name, c]));
+      const invoiceIdCol = payColMap.get('invoice_id');
+      const needsPaymentRebuild =
+        (invoiceIdCol && invoiceIdCol.notnull === 1) ||
+        !payColMap.has('unapplied_paise') ||
+        !payColMap.has('idempotency_key');
+
+      if (needsPaymentRebuild) {
+        db.exec(`
+          CREATE TABLE payments_v14_mig (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER NOT NULL,
+            invoice_id INTEGER,
+            client_id INTEGER NOT NULL,
+            bank_account_id INTEGER,
+            payment_date TEXT NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+            unapplied_paise INTEGER NOT NULL DEFAULT 0 CHECK (unapplied_paise >= 0),
+            payment_mode TEXT NOT NULL DEFAULT 'NEFT' CHECK (payment_mode IN ('NEFT', 'RTGS', 'IMPS', 'UPI', 'CHEQUE', 'WIRE', 'CASH', 'OTHER')),
+            reference_number TEXT,
+            notes TEXT,
+            idempotency_key TEXT,
+            is_reversed INTEGER NOT NULL DEFAULT 0 CHECK (is_reversed IN (0, 1)),
+            reversed_at TEXT,
+            reversed_by TEXT,
+            reversal_reason TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+            FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE SET NULL,
+            FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE RESTRICT,
+            FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+          );
+
+          INSERT INTO payments_v14_mig (
+            id, business_id, invoice_id, client_id, bank_account_id, payment_date,
+            amount_paise, unapplied_paise, payment_mode, reference_number, notes,
+            idempotency_key, is_reversed, reversed_at, reversed_by, reversal_reason, created_at
+          )
+          SELECT
+            id, business_id, invoice_id, client_id, bank_account_id, payment_date,
+            amount_paise, 0, payment_mode, reference_number, notes,
+            NULL, is_reversed, reversed_at, reversed_by, reversal_reason, created_at
+          FROM payments;
+
+          DROP TABLE payments;
+          ALTER TABLE payments_v14_mig RENAME TO payments;
+
+          CREATE INDEX IF NOT EXISTS idx_payments_business_bank ON payments(business_id, bank_account_id, payment_date);
+          CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(business_id, invoice_id);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(business_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+        `);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS payment_allocations (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          business_id INTEGER NOT NULL,
+          payment_id INTEGER NOT NULL,
+          invoice_id INTEGER NOT NULL,
+          allocated_paise INTEGER NOT NULL CHECK (allocated_paise > 0),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+          FOREIGN KEY (payment_id) REFERENCES payments(id) ON DELETE CASCADE,
+          FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+          UNIQUE (payment_id, invoice_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_payment_allocations_payment ON payment_allocations(business_id, payment_id);
+        CREATE INDEX IF NOT EXISTS idx_payment_allocations_invoice ON payment_allocations(business_id, invoice_id);
+
+        INSERT OR IGNORE INTO payment_allocations (
+          business_id, payment_id, invoice_id, allocated_paise, created_at
+        )
+        SELECT business_id, id, invoice_id, amount_paise, created_at
+        FROM payments
+        WHERE invoice_id IS NOT NULL;
+      `);
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -1003,6 +1111,9 @@ export function openDatabase(dbPath?: string): DatabaseSync {
 
     db.exec(SCHEMA_SQL);
     runVersionedMigrations(db, { snapshotDir, isExistingDatabase });
+    db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(business_id, idempotency_key) WHERE idempotency_key IS NOT NULL;'
+    );
     ensureSystemDefaults(db, paths);
     // Purge any expired session rows on every startup
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());

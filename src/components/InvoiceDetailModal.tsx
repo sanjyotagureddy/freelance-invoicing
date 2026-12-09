@@ -768,7 +768,12 @@ export const InvoiceDetailModal: React.FC<Props> = ({
                                   : 'text-[var(--status-success)]'
                               }`}
                             >
-                              {formatInr(p.amount_paise)}
+                              {formatInr(p.allocated_paise ?? p.amount_paise)}
+                              {p.allocated_paise && p.allocated_paise < p.amount_paise && (
+                                <div className="text-[11px] font-normal text-[var(--text-muted)]">
+                                  of {formatInr(p.amount_paise)}
+                                </div>
+                              )}
                             </TableCell>
                             <TableCell className="text-right">
                               {reversed ? (

@@ -158,10 +158,11 @@ export function loadInvoicePdfPayload(
 
   const payments = db
     .prepare(
-      `SELECT id, payment_date, amount_paise, payment_mode, reference_number, notes
-       FROM payments
-       WHERE invoice_id = ? AND business_id = ? AND COALESCE(is_reversed, 0) = 0
-       ORDER BY payment_date ASC, id ASC`
+      `SELECT p.id, p.payment_date, pa.allocated_paise AS amount_paise, p.payment_mode, p.reference_number, p.notes
+       FROM payment_allocations pa
+       JOIN payments p ON p.id = pa.payment_id AND p.business_id = pa.business_id
+       WHERE pa.invoice_id = ? AND pa.business_id = ? AND COALESCE(p.is_reversed, 0) = 0
+       ORDER BY p.payment_date ASC, p.id ASC`
     )
     .all(invoiceId, businessId) as DbRow[];
 

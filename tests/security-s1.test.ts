@@ -172,6 +172,17 @@ test('S1: security headers, Host header validation, and strict CORS policy', asy
     assert.equal(sameOriginRes.status, 200);
     assert.equal(sameOriginRes.headers['access-control-allow-origin'], undefined);
 
+    const sameHttpsLoopbackOriginRes = await rawHttpRequest({
+      port: srv.port,
+      path: '/api/health',
+      headers: {
+        Host: `localhost:${srv.port}`,
+        Origin: `https://localhost:${srv.port}`,
+      },
+    });
+    assert.equal(sameHttpsLoopbackOriginRes.status, 200);
+    assert.equal(sameHttpsLoopbackOriginRes.headers['access-control-allow-origin'], undefined);
+
     // 6. lekhyra.com and www.lekhyra.com hosts & HTTP/HTTPS origins allowed in web mode; lookalikes rejected
     for (const validHost of [
       'lekhyra.com',

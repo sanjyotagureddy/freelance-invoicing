@@ -205,6 +205,12 @@ export const GstTab: React.FC<Props> = ({ businessId, gstConfig, gstRates, onRef
     <div className="space-y-5">
       {msg && <Alert variant={msg.type === 'success' ? 'success' : 'danger'}>{msg.text}</Alert>}
 
+      <Alert variant="info" title="Period & Calculation Basis">
+        GST figures are calculated on an accrual basis (invoice date) from non-cancelled tax
+        invoices net of credit notes. Workspace summaries assist with review and reconciliation and
+        do not submit directly to the GST portal.
+      </Alert>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
         <Card>
           <CardHeader className="flex-row items-center justify-between gap-2">

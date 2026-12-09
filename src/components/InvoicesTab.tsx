@@ -98,6 +98,10 @@ interface Props {
     nonce: number;
   } | null;
   newInvoiceTrigger?: number;
+  initialStatusFilter?: string;
+  initialFromDate?: string;
+  initialToDate?: string;
+  filterSyncKey?: string;
   readOnly?: boolean;
   onNavigate?: (path: string) => void;
 }
@@ -119,6 +123,10 @@ export const InvoicesTab: React.FC<Props> = ({
   refreshTrigger,
   reviseRequest,
   newInvoiceTrigger,
+  initialStatusFilter = 'ALL',
+  initialFromDate = '',
+  initialToDate = '',
+  filterSyncKey,
   readOnly = false,
   onNavigate,
 }) => {
@@ -127,7 +135,9 @@ export const InvoicesTab: React.FC<Props> = ({
   const [workflowRefreshKey, setWorkflowRefreshKey] = useState(0);
   const [builderGoal, setBuilderGoal] = useState<'invoice' | 'quote' | 'recurring'>('invoice');
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState(initialStatusFilter);
+  const [fromDate, setFromDate] = useState(initialFromDate);
+  const [toDate, setToDate] = useState(initialToDate);
   const [showBuilder, setShowBuilder] = useState(false);
   const [builderStep, setBuilderStep] = useState(1);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
@@ -229,6 +239,12 @@ export const InvoicesTab: React.FC<Props> = ({
       setLoadingInvoices(false);
     }
   };
+
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+    setFromDate(initialFromDate);
+    setToDate(initialToDate);
+  }, [filterSyncKey, initialStatusFilter, initialFromDate, initialToDate]);
 
   useEffect(() => {
     void loadInvoices();
@@ -1644,6 +1660,10 @@ export const InvoicesTab: React.FC<Props> = ({
               onSearchChange={setSearchQuery}
               statusFilter={statusFilter}
               onStatusFilterChange={setStatusFilter}
+              fromDate={fromDate}
+              onFromDateChange={setFromDate}
+              toDate={toDate}
+              onToDateChange={setToDate}
               onNewInvoice={() => openNewBuilder('invoice')}
               onOpenInvoice={onOpenInvoice}
               onModifyInvoice={(id) => void startModifyInvoice(id, 'revise')}

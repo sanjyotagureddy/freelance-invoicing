@@ -3006,3 +3006,245 @@ test('Recurring schedules generate non-duplicate draft invoices when due and pay
     await srv.close();
   }
 });
+
+test('Dashboard summary aggregates period totals, credit notes, drafts, overdue, TDS, and rejects invalid dates', async () => {
+  const srv = await startTestServer();
+  try {
+    const adminToken = await setupAdmin(srv.baseUrl);
+    const bizRes = await jsonReq(
+      srv.baseUrl,
+      '/businesses',
+      'POST',
+      {
+        name: 'Dashboard Studio',
+        legal_name: 'Dashboard Studio LLP',
+        state_code: '27',
+        address: 'Pune, Maharashtra',
+      },
+      adminToken
+    );
+    assert.equal(bizRes.status, 201);
+    const bizId = bizRes.data.business.id;
+
+    // Fresh business should flag setup gaps and reject malformed ranges
+    const initialDash = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/dashboard`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(initialDash.status, 200);
+    assert.equal(initialDash.data.stats.bankAccountCount, 0);
+    assert.equal(initialDash.data.stats.clientCount, 0);
+
+    const badDateDash = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/dashboard?from=bad-date`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(badDateDash.status, 400);
+
+    const reversedRangeDash = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/dashboard?from=2026-07-01&to=2026-06-01`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(reversedRangeDash.status, 400);
+
+    // Add client and bank account to resolve setup flags
+    const clientRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/clients`,
+      'POST',
+      {
+        name: 'Kaveri Systems',
+        billing_address: 'Pune',
+        state_code: '27',
+        gst_treatment: 'REGISTERED',
+        gstin: '27AAACK9999K1Z2',
+        tds_applicable: 1,
+        tds_rate_bps: 1000,
+        tds_section: '194J',
+      },
+      adminToken
+    );
+    assert.equal(clientRes.status, 201);
+    const clientId = clientRes.data.client.id;
+
+    const bankRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/bank-accounts`,
+      'POST',
+      {
+        account_holder: 'Dashboard Studio LLP',
+        bank_name: 'HDFC Bank',
+        account_number: '50200099887766',
+        ifsc: 'HDFC0000123',
+        upi_id: 'studio@hdfcbank',
+        is_default: true,
+      },
+      adminToken
+    );
+    assert.equal(bankRes.status, 201);
+
+    // 1. Overdue invoice in April (outside June filter, still inside live open/overdue receivables)
+    const overdueInvRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-04-10',
+        dueDate: '2026-04-20',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'April Audit',
+            quantityMilli: 1000,
+            unitPricePaise: 1000000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(overdueInvRes.status, 201);
+    const invApr = overdueInvRes.data.invoice;
+
+    // 2. June issued invoice + partial payment
+    const juneInvRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-06-10',
+        dueDate: '2099-12-31',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'June Retainer',
+            quantityMilli: 1000,
+            unitPricePaise: 2000000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(juneInvRes.status, 201);
+    const invJune = juneInvRes.data.invoice;
+
+    const payRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices/${invJune.id}/payments`,
+      'POST',
+      {
+        paymentDate: '2026-06-15',
+        amountPaise: 1000000,
+        paymentMode: 'NEFT',
+        referenceNumber: 'UTR-JUNE-01',
+      },
+      adminToken
+    );
+    assert.equal(payRes.status, 201);
+
+    // 3. June Credit Note against June invoice (subtracts from period billed gross)
+    const cnRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        documentType: 'CREDIT_NOTE',
+        originalInvoiceId: invJune.id,
+        invoiceDate: '2026-06-20',
+        status: 'ISSUED',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Scope Credit Adjustment',
+            quantityMilli: 1000,
+            unitPricePaise: 500000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(cnRes.status, 201);
+    const cnJune = cnRes.data.invoice;
+
+    // 4. Draft invoice (must appear in draftCount/draftAmountPaise, excluded from billed gross)
+    const draftRes = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/invoices`,
+      'POST',
+      {
+        clientId,
+        invoiceDate: '2026-06-25',
+        status: 'DRAFT',
+        discountType: 'NONE',
+        discountValue: 0,
+        items: [
+          {
+            itemKind: 'SERVICE',
+            description: 'Upcoming July Draft',
+            quantityMilli: 1000,
+            unitPricePaise: 800000,
+          },
+        ],
+      },
+      adminToken
+    );
+    assert.equal(draftRes.status, 201);
+    const invDraft = draftRes.data.invoice;
+
+    const juneDash = await jsonReq(
+      srv.baseUrl,
+      `/businesses/${bizId}/dashboard?from=2026-06-01&to=2026-06-30`,
+      'GET',
+      undefined,
+      adminToken
+    );
+    assert.equal(juneDash.status, 200);
+    const stats = juneDash.data.stats;
+    assert.equal(stats.periodFrom, '2026-06-01');
+    assert.equal(stats.periodTo, '2026-06-30');
+    assert.equal(stats.bankAccountCount, 1);
+    assert.equal(stats.clientCount, 1);
+    assert.equal(stats.invoiceCount, 2); // June invoice + June credit note only
+    assert.equal(
+      stats.grossInvoicedPaise,
+      invJune.gross_invoice_amount_paise - cnJune.gross_invoice_amount_paise
+    );
+    assert.equal(stats.cashReceivedPaise, 1000000);
+    assert.equal(stats.draftCount, 1);
+    assert.equal(stats.draftAmountPaise, invDraft.gross_invoice_amount_paise);
+    assert.equal(stats.overdueCount, 1);
+    assert.equal(stats.overdueAmountPaise, invApr.remaining_balance_paise);
+    assert.ok(stats.openInvoiceCount >= 2);
+    assert.ok(stats.remainingBalancePaise >= invApr.remaining_balance_paise);
+    assert.ok(stats.tdsPendingReconciliationCount >= 2);
+    assert.equal(
+      stats.recentInvoices.some((r: any) => r.id === invApr.id),
+      false
+    );
+    assert.equal(
+      stats.recentInvoices.some((r: any) => r.id === invJune.id),
+      true
+    );
+  } finally {
+    await srv.close();
+  }
+});

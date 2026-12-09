@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { findStateByCode, validateGstinAndPan } from '../../shared/indianStates.js';
 import { logAudit, withTransaction } from '../db/database.js';
 import type { DbContext } from '../services/backupService.js';
+import { listPayments } from '../services/paymentService.js';
+import { getClientStatement } from '../services/receivablesService.js';
 import {
   decryptSensitiveText,
   encryptSensitiveText,
@@ -701,6 +703,79 @@ export function registerCatalogRoutes(router: express.Router, ctx: DbContext): v
         oldValues: { name: existing.name },
       });
       res.json({ deletedClientId: clientId });
+    } catch (err: unknown) {
+      sendRouteError(res, err);
+    }
+  });
+
+  router.get('/businesses/:businessId/clients/:clientId/summary', (req, res) => {
+    const db = ctx.db;
+    try {
+      const businessId = parseId(req.params.businessId);
+      const clientId = parseId(req.params.clientId);
+      if (!getBusinessOr404(db, businessId, res)) return;
+
+      const row = db
+        .prepare('SELECT * FROM clients WHERE id = ? AND business_id = ?')
+        .get(clientId, businessId) as Record<string, any> | undefined;
+      if (!row) return res.status(404).json({ error: 'Client not found' });
+
+      const [client] = hydrateClients(db, businessId, [row]);
+
+      const invoices = db
+        .prepare(
+          `SELECT id, invoice_number, invoice_date, due_date,
+                  COALESCE(document_type, 'INVOICE') AS document_type,
+                  status, gross_invoice_amount_paise, net_payable_paise,
+                  actual_cash_received_paise, remaining_balance_paise
+           FROM invoices
+           WHERE business_id = ? AND client_id = ?
+           ORDER BY invoice_date DESC, id DESC`
+        )
+        .all(businessId, clientId) as Array<Record<string, any>>;
+
+      const payments = listPayments(db, businessId, {
+        clientId,
+        includeReversed: true,
+      });
+
+      const statement = getClientStatement(db, businessId, clientId);
+
+      const nonDraftNonCancelled = invoices.filter(
+        (i) => i.status !== 'DRAFT' && i.status !== 'CANCELLED'
+      );
+      const totalInvoicedPaise = nonDraftNonCancelled.reduce((sum, i) => {
+        const amt = Number(i.net_payable_paise || 0);
+        return i.document_type === 'CREDIT_NOTE' ? sum - amt : sum + amt;
+      }, 0);
+      const totalCollectedPaise = payments
+        .filter((p) => p.is_reversed === 0)
+        .reduce((sum, p) => sum + Number(p.amount_paise || 0), 0);
+      const outstandingPaise = nonDraftNonCancelled
+        .filter((i) => i.document_type !== 'CREDIT_NOTE')
+        .reduce((sum, i) => sum + Number(i.remaining_balance_paise || 0), 0);
+      const unappliedCreditPaise = statement.totalUnappliedPaise;
+      const openInvoiceCount = nonDraftNonCancelled.filter(
+        (i) => i.document_type !== 'CREDIT_NOTE' && Number(i.remaining_balance_paise || 0) > 0
+      ).length;
+
+      res.json({
+        summary: {
+          client,
+          totals: {
+            totalInvoicedPaise,
+            totalCollectedPaise,
+            outstandingPaise,
+            unappliedCreditPaise,
+            invoiceCount: invoices.length,
+            openInvoiceCount,
+            paymentCount: payments.filter((p) => p.is_reversed === 0).length,
+          },
+          invoices,
+          payments,
+          statement,
+        },
+      });
     } catch (err: unknown) {
       sendRouteError(res, err);
     }

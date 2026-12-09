@@ -14,6 +14,10 @@ export function registerReportRoutes(router: express.Router, ctx: DbContext): vo
   // REPORTS (JSON, CSV, PDF)
   // =========================================================================
   const VALID_REPORTS: ReportType[] = [
+    'revenue-summary',
+    'invoice-register',
+    'collections',
+    'receivables-aging',
     'gst-collected',
     'gst-rate-wise',
     'gstr1-summary',

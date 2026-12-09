@@ -24,6 +24,8 @@ import {
 } from '../../src/components/InvoiceListSection';
 import { AboutLegalSection } from '../../src/pages/settings/AboutLegalSection';
 import { DesignSystemPage } from '../../src/pages/DesignSystemPage';
+import { DashboardPage } from '../../src/pages/DashboardPage';
+import { ReceivablesPage } from '../../src/pages/ReceivablesPage';
 import { DensitySwitcher } from '../../src/components/DensitySwitcher';
 import { ThemeSwitcher } from '../../src/components/ThemeSwitcher';
 import { Dialog, DialogBody, DialogHeader } from '../../src/components/ui/dialog';
@@ -1228,5 +1230,261 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
       '/api/businesses/1/recurring-invoices/run-due',
       expect.objectContaining({ method: 'POST' })
     );
+  });
+
+  it('DashboardPage renders 5 clickable KPIs, dynamic attention items, date range switching, and passes axe', async () => {
+    const mockStats = {
+      businessId: 1,
+      periodFrom: '2026-04-01',
+      periodTo: '2027-03-31',
+      clientCount: 2,
+      serviceCount: 1,
+      bankAccountCount: 1,
+      remainingBalancePaise: 5400000,
+      openInvoiceCount: 2,
+      overdueCount: 1,
+      overdueAmountPaise: 1400000,
+      grossInvoicedPaise: 11800000,
+      gstCollectedPaise: 1800000,
+      cashReceivedPaise: 5400000,
+      invoiceCount: 3,
+      draftCount: 1,
+      draftAmountPaise: 2500000,
+      tdsCreditReceivablePaise: 1000000,
+      tdsPendingReconciliationCount: 2,
+      tdsPendingAmountPaise: 600000,
+      recentInvoices: [
+        {
+          id: 42,
+          invoice_number: 'INV-2026-27-0001',
+          invoice_date: '2026-05-10',
+          due_date: '2026-05-25',
+          client_name: 'Kaveri Systems',
+          gross_invoice_amount_paise: 5900000,
+          tds_deduction_paise: 500000,
+          net_payable_paise: 5400000,
+          remaining_balance_paise: 1400000,
+          status: 'PARTIALLY_PAID',
+        },
+      ],
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ stats: mockStats }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    );
+
+    const onNavigate = vi.fn();
+    const onNavigatePath = vi.fn();
+    const onOpenInvoice = vi.fn();
+
+    const { container } = renderWithProviders(
+      <DashboardPage
+        business={{
+          id: 1,
+          name: 'Lekhyra Studio',
+          legal_name: 'Lekhyra Studio LLP',
+          state_code: '27',
+          address: 'Pune',
+          invoice_prefix: 'INV',
+          next_invoice_seq: 1,
+          seq_padding: 4,
+          is_active: 1,
+          created_at: '2026-04-01',
+          updated_at: '2026-04-01',
+        }}
+        backupConfigured={false}
+        userRole="admin"
+        onNavigate={onNavigate}
+        onNavigatePath={onNavigatePath}
+        onOpenInvoice={onOpenInvoice}
+      />
+    );
+
+    await screen.findByText('Outstanding Receivables');
+    expect(screen.getByText('Lekhyra Studio')).toBeTruthy();
+    expect(screen.getByText(/Client-deducted TDS awaiting Form 16A match/i)).toBeTruthy();
+    expect(screen.getByText('Overdue Invoices')).toBeTruthy();
+    expect(screen.getByText('Drafts Awaiting Issue')).toBeTruthy();
+    expect(screen.getByText('Backup Folder Not Configured')).toBeTruthy();
+
+    await assertAccessible(container);
+
+    // Clickable KPI navigation
+    fireEvent.click(screen.getByRole('button', { name: /outstanding receivables/i }));
+    expect(onNavigatePath).toHaveBeenCalledWith('/invoices?status=OPEN');
+
+    fireEvent.click(screen.getByRole('button', { name: /draft invoices/i }));
+    expect(onNavigatePath).toHaveBeenCalledWith('/invoices?status=DRAFT');
+
+    fireEvent.click(screen.getByRole('button', { name: /tds pending/i }));
+    expect(onNavigatePath).toHaveBeenCalledWith('/tax/tds');
+
+    // Click recent invoice opens invoice detail
+    fireEvent.click(screen.getByRole('button', { name: 'INV-2026-27-0001' }));
+    expect(onOpenInvoice).toHaveBeenCalledWith(42);
+
+    // Switch preset to All Time removes date bounds on API call
+    fireEvent.click(screen.getByRole('button', { name: 'All Time' }));
+    await waitFor(() => {
+      const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+      expect(urls.some((u) => u === '/api/businesses/1/dashboard')).toBe(true);
+    });
+  });
+
+  it('InvoiceListSection supports OPEN status filter covering ISSUED and PARTIALLY_PAID', async () => {
+    const sampleInvoices: InvoiceSummaryRow[] = [
+      {
+        id: 1,
+        client_id: 10,
+        invoice_number: 'INV-001',
+        invoice_date: '2026-05-01',
+        financial_year: '2026-27',
+        client_name: 'Alpha Co',
+        place_of_supply_state_name: 'Maharashtra',
+        supply_type: 'INTRA_STATE',
+        taxable_value_paise: 100000,
+        gst_amount_paise: 18000,
+        gross_invoice_amount_paise: 118000,
+        tds_deduction_paise: 0,
+        tds_section: null,
+        net_payable_paise: 118000,
+        actual_cash_received_paise: 0,
+        tds_credit_receivable_paise: 0,
+        remaining_balance_paise: 118000,
+        status: 'ISSUED',
+      },
+      {
+        id: 2,
+        client_id: 10,
+        invoice_number: 'INV-002',
+        invoice_date: '2026-05-05',
+        financial_year: '2026-27',
+        client_name: 'Beta Co',
+        place_of_supply_state_name: 'Maharashtra',
+        supply_type: 'INTRA_STATE',
+        taxable_value_paise: 100000,
+        gst_amount_paise: 18000,
+        gross_invoice_amount_paise: 118000,
+        tds_deduction_paise: 0,
+        tds_section: null,
+        net_payable_paise: 118000,
+        actual_cash_received_paise: 50000,
+        tds_credit_receivable_paise: 0,
+        remaining_balance_paise: 68000,
+        status: 'PARTIALLY_PAID',
+      },
+      {
+        id: 3,
+        client_id: 10,
+        invoice_number: 'INV-003',
+        invoice_date: '2026-05-08',
+        financial_year: '2026-27',
+        client_name: 'Gamma Co',
+        place_of_supply_state_name: 'Maharashtra',
+        supply_type: 'INTRA_STATE',
+        taxable_value_paise: 100000,
+        gst_amount_paise: 18000,
+        gross_invoice_amount_paise: 118000,
+        tds_deduction_paise: 0,
+        tds_section: null,
+        net_payable_paise: 118000,
+        actual_cash_received_paise: 118000,
+        tds_credit_receivable_paise: 0,
+        remaining_balance_paise: 0,
+        status: 'PAID',
+      },
+    ];
+
+    renderWithProviders(
+      <InvoiceListSection
+        businessId={1}
+        invoices={sampleInvoices}
+        bankAccounts={[]}
+        searchQuery=""
+        onSearchChange={() => {}}
+        statusFilter="OPEN"
+        onStatusFilterChange={() => {}}
+        onNewInvoice={() => {}}
+        onModifyInvoice={() => {}}
+        onError={() => {}}
+        payInvoice={null}
+        payAmount=""
+        payDate="2026-05-10"
+        payBankId=""
+        payMode="NEFT"
+        payRef=""
+        onOpenPaymentModal={() => {}}
+        onClosePaymentModal={() => {}}
+        onPayAmountChange={() => {}}
+        onPayDateChange={() => {}}
+        onPayBankIdChange={() => {}}
+        onPayModeChange={() => {}}
+        onPayRefChange={() => {}}
+        onSubmitPayment={() => {}}
+      />
+    );
+
+    expect(screen.getByText('INV-001')).toBeTruthy();
+    expect(screen.getByText('INV-002')).toBeTruthy();
+    expect(screen.queryByText('INV-003')).toBeNull();
+  });
+
+  it('ReceivablesPage renders KPIs, empty states, and tabs without crashing and passes axe', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/receivables')) {
+        return new Response(
+          JSON.stringify({
+            receivables: {
+              totalOutstandingPaise: 1180000,
+              openInvoiceCount: 1,
+              overduePaise: 1180000,
+              overdueInvoiceCount: 1,
+              dueSoonPaise: 0,
+              dueSoonInvoiceCount: 0,
+              unappliedCreditPaise: 0,
+              invoices: [],
+              clients: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ payments: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const { container } = renderWithProviders(
+      <ReceivablesPage
+        business={{
+          id: 1,
+          name: 'Lekhyra Studio',
+          legal_name: 'Lekhyra Studio LLP',
+          state_code: '27',
+          address: 'Pune',
+          invoice_prefix: 'INV',
+          next_invoice_seq: 1,
+          seq_padding: 4,
+          is_active: 1,
+          created_at: '2026-04-01',
+          updated_at: '2026-04-01',
+        }}
+        clients={[]}
+        bankAccounts={[]}
+        canWrite={true}
+        onOpenInvoice={() => {}}
+      />
+    );
+
+    await screen.findByText('Payments & Receivables');
+    expect(screen.getByText('Total Outstanding')).toBeTruthy();
+    expect(screen.getByText('No matching outstanding invoices')).toBeTruthy();
+    await assertAccessible(container);
   });
 });

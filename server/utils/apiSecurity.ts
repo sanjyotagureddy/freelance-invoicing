@@ -163,10 +163,14 @@ export function isSameLoopbackOrigin(originHeader: string, localPort?: number): 
   try {
     const parsed = new URL(trimmed);
     if (parsed.origin !== trimmed) return false;
-    if (parsed.protocol !== 'http:') return false;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false;
     if (localPort !== undefined && Number.isInteger(localPort) && localPort > 0) {
-      const originPort = parsed.port ? Number(parsed.port) : 80;
+      const originPort = parsed.port
+        ? Number(parsed.port)
+        : parsed.protocol === 'https:'
+          ? 443
+          : 80;
       return originPort === localPort;
     }
     return true;

@@ -149,14 +149,17 @@ function renderInvoicePdfFromRecords(
 
     const drawPageChrome = () => {
       if (palette.inkSaver) {
-        doc.moveTo(left, 14).lineTo(rightEdge, 14).strokeColor('#d1d5db').lineWidth(0.75).stroke();
-      } else if (palette.style === 'EXECUTIVE_BAND') {
-        doc.rect(0, 0, doc.page.width, 3).fill('#93c5fd');
-        doc.rect(0, 3, doc.page.width, 1).fill('#bfdbfe');
-      } else if (palette.style === 'MINIMAL_SLATE') {
-        doc.rect(0, 0, doc.page.width, 3).fill('#99f6e4');
+        doc
+          .moveTo(left, 14)
+          .lineTo(rightEdge, 14)
+          .strokeColor(palette.ruleSubtle)
+          .lineWidth(0.75)
+          .stroke();
       } else {
-        doc.rect(0, 0, doc.page.width, 2).fill('#94a3b8');
+        doc.rect(0, 0, doc.page.width, 3).fill(palette.topStripPrimary);
+        if (palette.topStripSecondary !== '#ffffff') {
+          doc.rect(0, 3, doc.page.width, 1.2).fill(palette.topStripSecondary);
+        }
       }
     };
 
@@ -260,7 +263,7 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(11.5)
-        .fillColor('#0f172a')
+        .fillColor(palette.headerText)
         .text(invoiceHeading, left, bannerY + 5, { width: pageWidth, align: 'center' });
 
       const topRowY = bannerY + 22;
@@ -278,29 +281,29 @@ function renderInvoicePdfFromRecords(
       const metaContentH = measuredMetaRows.reduce((acc, r) => acc + r.h, 0);
       const metaH = Math.max(supH, 16 + metaContentH + 8);
 
-      doc.rect(left, topRowY, leftW, metaH).stroke('#334155');
-      doc.rect(splitX, topRowY, rightW, metaH).stroke('#334155');
+      doc.rect(left, topRowY, leftW, metaH).stroke(palette.border);
+      doc.rect(splitX, topRowY, rightW, metaH).stroke(palette.border);
 
       doc
         .font('Helvetica-Bold')
         .fontSize(13)
-        .fillColor('#0f172a')
+        .fillColor(palette.inkPrimary)
         .text(bizDisplay, left + 9, topRowY + 8, { width: leftW - 18 });
       doc
         .font('Helvetica')
         .fontSize(8.2)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text(String(invoice.biz_address || ''), left + 9, doc.y + 2, { width: leftW - 18 });
       doc
         .font('Helvetica-Bold')
         .fontSize(8)
-        .fillColor('#0f172a')
+        .fillColor(palette.inkPrimary)
         .text(bizTaxLineParts.join('  |  '), left + 9, doc.y + 3, { width: leftW - 18 });
       if (invoice.biz_email || invoice.biz_phone) {
         doc
           .font('Helvetica')
           .fontSize(7.8)
-          .fillColor('#475569')
+          .fillColor(palette.inkMuted)
           .text(
             [invoice.biz_email, invoice.biz_phone].filter(Boolean).join('  |  '),
             left + 9,
@@ -316,12 +319,12 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica')
           .fontSize(8)
-          .fillColor('#475569')
+          .fillColor(palette.inkMuted)
           .text(k, splitX + 9, my, { width: 72 });
         doc
           .font('Helvetica-Bold')
           .fontSize(8.3)
-          .fillColor('#0f172a')
+          .fillColor(palette.inkPrimary)
           .text(v, splitX + 79, my, { width: rightW - 88, align: 'right' });
         my += h;
       }
@@ -333,28 +336,28 @@ function renderInvoicePdfFromRecords(
       });
       const row2H = Math.max(76, 30 + buyerAddrH + 34, 24 + supplyRows.length * 13 + 8);
 
-      doc.rect(left, row2Y, leftW, row2H).stroke('#334155');
-      doc.rect(splitX, row2Y, rightW, row2H).stroke('#334155');
+      doc.rect(left, row2Y, leftW, row2H).stroke(palette.border);
+      doc.rect(splitX, row2Y, rightW, row2H).stroke(palette.border);
 
       doc
         .font('Helvetica-Bold')
         .fontSize(7.8)
-        .fillColor('#475569')
+        .fillColor(palette.inkMuted)
         .text('BUYER (BILL TO)', left + 9, row2Y + 7);
       doc
         .font('Helvetica-Bold')
         .fontSize(9.5)
-        .fillColor('#0f172a')
+        .fillColor(palette.inkPrimary)
         .text(String(invoice.client_name), left + 9, row2Y + 19, { width: leftW - 18 });
       doc
         .font('Helvetica')
         .fontSize(8)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text(String(invoice.client_address || ''), left + 9, doc.y + 2, { width: leftW - 18 });
       doc
         .font('Helvetica')
         .fontSize(7.8)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text(
           `State: ${invoice.client_state_name} (${invoice.client_state_code})   |   ${clientTaxIdLine}`,
           left + 9,
@@ -365,19 +368,19 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(7.8)
-        .fillColor('#475569')
+        .fillColor(palette.inkMuted)
         .text('SUPPLY & DURATION', splitX + 9, row2Y + 7);
       let sry = row2Y + 20;
       for (const [k, v] of supplyRows) {
         doc
           .font('Helvetica')
           .fontSize(7.8)
-          .fillColor('#475569')
+          .fillColor(palette.inkMuted)
           .text(k, splitX + 9, sry, { width: 82 });
         doc
           .font('Helvetica-Bold')
           .fontSize(8)
-          .fillColor('#0f172a')
+          .fillColor(palette.inkPrimary)
           .text(v, splitX + 90, sry, { width: rightW - 99, align: 'right' });
         sry += 13;
       }
@@ -385,13 +388,17 @@ function renderInvoicePdfFromRecords(
     } else if (palette.style === 'MINIMAL_SLATE' || palette.style === 'PRINTER_FRIENDLY') {
       // Open Clean Minimal / Printer-Friendly Layout
       const headerY = 24;
-      doc.font('Helvetica-Bold').fontSize(17).fillColor('#0f172a').text(bizDisplay, left, headerY, {
-        width: 315,
-      });
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(17)
+        .fillColor(palette.inkPrimary)
+        .text(bizDisplay, left, headerY, {
+          width: 315,
+        });
       doc
         .font('Helvetica')
         .fontSize(8.3)
-        .fillColor('#475569')
+        .fillColor(palette.inkMuted)
         .text(String(invoice.biz_address || ''), left, doc.y + 3, { width: 315 });
       doc
         .font('Helvetica-Bold')
@@ -408,7 +415,7 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(10.5)
-        .fillColor('#0f172a')
+        .fillColor(palette.inkPrimary)
         .text(`# ${invoice.invoice_number}${revSuffix}`, rightEdge - 190, headerY + 24, {
           width: 190,
           align: 'right',
@@ -417,7 +424,7 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica')
           .fontSize(8.2)
-          .fillColor('#475569')
+          .fillColor(palette.inkMuted)
           .text(`Status: ${statusText}`, rightEdge - 190, headerY + 39, {
             width: 190,
             align: 'right',
@@ -454,7 +461,7 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica-Bold')
           .fontSize(8.2)
-          .fillColor('#0f172a')
+          .fillColor(palette.inkPrimary)
           .text(val, cx, stripY + 17, {
             width: cellW - 14,
             ellipsis: true,
@@ -474,17 +481,17 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(10.5)
-        .fillColor('#0f172a')
+        .fillColor(palette.inkPrimary)
         .text(String(invoice.client_name), left, partnerY + 13, { width: colW });
       doc
         .font('Helvetica')
         .fontSize(8.3)
-        .fillColor('#475569')
+        .fillColor(palette.inkMuted)
         .text(String(invoice.client_address || ''), left, doc.y + 2, { width: colW });
       doc
         .font('Helvetica')
         .fontSize(8)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text(
           `State: ${invoice.client_state_name} (${invoice.client_state_code}) • ${clientTaxIdLine.replace(/\s+\|\s+/g, ' • ')}`,
           left,
@@ -503,12 +510,12 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica')
           .fontSize(8)
-          .fillColor('#64748b')
+          .fillColor(palette.inkSubtle)
           .text(k, rightColX, sry, { width: 88 });
         doc
           .font('Helvetica-Bold')
           .fontSize(8.2)
-          .fillColor('#0f172a')
+          .fillColor(palette.inkPrimary)
           .text(v, rightColX + 88, sry, { width: colW - 88, align: 'right' });
         sry += 13;
       }
@@ -517,7 +524,7 @@ function renderInvoicePdfFromRecords(
       doc
         .moveTo(left, afterPartnerY - 4)
         .lineTo(rightEdge, afterPartnerY - 4)
-        .strokeColor('#cbd5e1')
+        .strokeColor(palette.ruleDefault)
         .lineWidth(0.75)
         .stroke();
     } else {
@@ -528,7 +535,7 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(16.5)
-        .fillColor('#0f172a')
+        .fillColor(palette.inkPrimary)
         .text(bizDisplay, left, headerY, {
           width: leftHeaderW,
         });
@@ -537,7 +544,7 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica')
         .fontSize(8.5)
-        .fillColor('#475569')
+        .fillColor(palette.inkMuted)
         .text(String(invoice.biz_address || ''), left, hy, {
           width: leftHeaderW,
         });
@@ -545,7 +552,7 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(8.3)
-        .fillColor('#1e293b')
+        .fillColor(palette.inkSecondary)
         .text(bizTaxLineParts.join('   |   '), left, hy, {
           width: leftHeaderW,
         });
@@ -554,7 +561,7 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica')
           .fontSize(8)
-          .fillColor('#64748b')
+          .fillColor(palette.inkSubtle)
           .text([invoice.biz_email, invoice.biz_phone].filter(Boolean).join('   •   '), left, hy, {
             width: leftHeaderW,
           });
@@ -590,12 +597,12 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica')
           .fontSize(8)
-          .fillColor('#64748b')
+          .fillColor(palette.inkSubtle)
           .text(k, metaX + 10, my, { width: 66 });
         doc
           .font('Helvetica-Bold')
           .fontSize(8.3)
-          .fillColor('#0f172a')
+          .fillColor(palette.inkPrimary)
           .text(v, metaX + 74, my, {
             width: metaW - 84,
             align: 'right',
@@ -623,29 +630,29 @@ function renderInvoicePdfFromRecords(
       doc
         .moveTo(left, partnerY + 18)
         .lineTo(left + cardW, partnerY + 18)
-        .strokeColor('#e2e8f0')
+        .strokeColor(palette.ruleSubtle)
         .lineWidth(0.5)
         .stroke();
       doc
         .font('Helvetica-Bold')
         .fontSize(7.8)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text('BILL TO (RECIPIENT)', left + 10, partnerY + 5);
 
       doc
         .font('Helvetica-Bold')
         .fontSize(10)
-        .fillColor('#0f172a')
+        .fillColor(palette.inkPrimary)
         .text(String(invoice.client_name), left + 10, partnerY + 24, { width: cardW - 20 });
       doc
         .font('Helvetica')
         .fontSize(8.4)
-        .fillColor('#475569')
+        .fillColor(palette.inkMuted)
         .text(String(invoice.client_address || ''), left + 10, doc.y + 2, { width: cardW - 20 });
       doc
         .font('Helvetica')
         .fontSize(8)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text(
           `State: ${invoice.client_state_name} (${invoice.client_state_code})`,
           left + 10,
@@ -655,7 +662,7 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(8)
-        .fillColor('#1e293b')
+        .fillColor(palette.inkPrimary)
         .text(clientTaxIdLine, left + 10, doc.y + 2, { width: cardW - 20 });
 
       // Right Card: SUPPLY & COMPLIANCE DETAILS
@@ -668,13 +675,13 @@ function renderInvoicePdfFromRecords(
       doc
         .moveTo(rightCardX, partnerY + 18)
         .lineTo(rightCardX + cardW, partnerY + 18)
-        .strokeColor('#e2e8f0')
+        .strokeColor(palette.ruleSubtle)
         .lineWidth(0.5)
         .stroke();
       doc
         .font('Helvetica-Bold')
         .fontSize(7.8)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text('SUPPLY & COMPLIANCE DETAILS', rightCardX + 10, partnerY + 5);
 
       let sry = partnerY + 23;
@@ -682,12 +689,12 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica')
           .fontSize(8)
-          .fillColor('#64748b')
+          .fillColor(palette.inkSubtle)
           .text(k, rightCardX + 10, sry, { width: 82 });
         doc
           .font('Helvetica-Bold')
           .fontSize(8.1)
-          .fillColor('#0f172a')
+          .fillColor(palette.inkPrimary)
           .text(v, rightCardX + 92, sry, { width: cardW - 102, align: 'right' });
         sry += 12.2;
       }
@@ -752,7 +759,7 @@ function renderInvoicePdfFromRecords(
         doc
           .moveTo(left, y + 21)
           .lineTo(rightEdge, y + 21)
-          .strokeColor('#94a3b8')
+          .strokeColor(palette.border)
           .lineWidth(0.75)
           .stroke();
       } else if (palette.fullFrame) {
@@ -804,13 +811,13 @@ function renderInvoicePdfFromRecords(
       doc
         .moveTo(left, tableY)
         .lineTo(rightEdge, tableY)
-        .strokeColor(palette.verticalGrid ? palette.border : '#cbd5e1')
+        .strokeColor(palette.verticalGrid ? palette.border : palette.ruleDefault)
         .lineWidth(0.6)
         .stroke();
       doc
         .moveTo(left, tableY + bannerH)
         .lineTo(rightEdge, tableY + bannerH)
-        .strokeColor(palette.verticalGrid ? palette.border : '#cbd5e1')
+        .strokeColor(palette.verticalGrid ? palette.border : palette.ruleDefault)
         .lineWidth(0.6)
         .stroke();
       if (palette.verticalGrid) {
@@ -830,13 +837,13 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(7.4)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text(title, left + 6, tableY + 5, { width: 260 });
       if (subtotalPaise !== null) {
         doc
           .font('Helvetica-Bold')
           .fontSize(7.4)
-          .fillColor('#0f172a')
+          .fillColor(palette.inkPrimary)
           .text(`Subtotal: ${formatInrPaise(subtotalPaise)}`, rightEdge - 190, tableY + 5, {
             width: 184,
             align: 'right',
@@ -950,7 +957,7 @@ function renderInvoicePdfFromRecords(
         );
 
         const cellY = tableY + 5;
-        doc.font('Helvetica').fontSize(8.2).fillColor('#475569');
+        doc.font('Helvetica').fontSize(8.2).fillColor(palette.inkMuted);
         doc.text(String(indexInSection + 1), cols[0].x + 2, cellY, {
           width: cols[0].w - 4,
           align: 'center',
@@ -960,7 +967,7 @@ function renderInvoicePdfFromRecords(
         const rateColIdx = qtyColIdx + 1;
         const taxableColIdx = qtyColIdx + 2;
 
-        doc.font('Helvetica-Bold').fontSize(8.2).fillColor('#0f172a');
+        doc.font('Helvetica-Bold').fontSize(8.2).fillColor(palette.inkPrimary);
         doc.text(headline, cols[1].x + 3, cellY, { width: cols[1].w - 6 });
         if (measuredSubs.length > 0) {
           const subStartY = cellY + headH + 2.5;
@@ -969,13 +976,13 @@ function renderInvoicePdfFromRecords(
             doc
               .font('Helvetica')
               .fontSize(7.0)
-              .fillColor('#475569')
+              .fillColor(palette.inkMuted)
               .text(sub.displayLabel, cols[1].x + 10, sy, { width: subLabelW });
             if (sub.qtyText) {
               doc
                 .font('Helvetica')
                 .fontSize(6.9)
-                .fillColor('#475569')
+                .fillColor(palette.inkMuted)
                 .text(sub.qtyText, cols[qtyColIdx].x + 3, sy, {
                   width: cols[qtyColIdx].w - 6,
                   align: 'right',
@@ -985,7 +992,7 @@ function renderInvoicePdfFromRecords(
               doc
                 .font('Helvetica')
                 .fontSize(6.9)
-                .fillColor('#475569')
+                .fillColor(palette.inkMuted)
                 .text(sub.rateText, cols[rateColIdx].x + 3, sy, {
                   width: cols[rateColIdx].w - 6,
                   align: 'right',
@@ -995,7 +1002,7 @@ function renderInvoicePdfFromRecords(
               doc
                 .font('Helvetica')
                 .fontSize(6.9)
-                .fillColor('#334155')
+                .fillColor(palette.inkSecondary)
                 .text(sub.amountText, cols[taxableColIdx].x + 3, sy, {
                   width: cols[taxableColIdx].w - 6,
                   align: 'right',
@@ -1007,13 +1014,13 @@ function renderInvoicePdfFromRecords(
           doc
             .moveTo(cols[1].x + 6, subStartY + 1)
             .lineTo(cols[1].x + 6, subEndY)
-            .strokeColor('#cbd5e1')
+            .strokeColor(palette.ruleDefault)
             .lineWidth(0.9)
             .stroke();
         }
         doc.fontSize(8.2);
 
-        doc.font('Helvetica').fillColor('#334155');
+        doc.font('Helvetica').fillColor(palette.inkSecondary);
         let ci = 2;
         if (showSac) {
           doc.text(item.sac_code || '-', cols[ci].x + 3, cellY, { width: cols[ci].w - 6 });
@@ -1034,14 +1041,14 @@ function renderInvoicePdfFromRecords(
           doc.text(taxAmtStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
           ci++;
         }
-        doc.font('Helvetica-Bold').fillColor('#0f172a');
+        doc.font('Helvetica-Bold').fillColor(palette.inkPrimary);
         doc.text(totalStr, cols[ci].x + 3, cellY, { width: cols[ci].w - 6, align: 'right' });
 
         tableY += rowHeight;
         doc
           .moveTo(left, tableY)
           .lineTo(rightEdge, tableY)
-          .strokeColor(palette.verticalGrid ? palette.border : '#e2e8f0')
+          .strokeColor(palette.verticalGrid ? palette.border : palette.ruleSubtle)
           .lineWidth(0.5)
           .stroke();
       });
@@ -1078,7 +1085,7 @@ function renderInvoicePdfFromRecords(
       if (palette.inkSaver) {
         doc.roundedRect(left, cursorY, pageWidth, boxH, 3).fillAndStroke('#ffffff', palette.border);
       } else if (palette.fullFrame) {
-        doc.rect(left, cursorY, pageWidth, boxH).fillAndStroke('#f8fafc', palette.border);
+        doc.rect(left, cursorY, pageWidth, boxH).fillAndStroke(palette.softFill, palette.border);
       } else {
         doc
           .roundedRect(left, cursorY, pageWidth, boxH, 3)
@@ -1089,18 +1096,18 @@ function renderInvoicePdfFromRecords(
       doc
         .font('Helvetica-Bold')
         .fontSize(8.2)
-        .fillColor('#0f172a')
+        .fillColor(palette.inkPrimary)
         .text('NET PAYABLE IN WORDS: ', left + 10, cursorY + 7, {
           continued: true,
           width: pageWidth - 20,
         });
-      doc.font('Helvetica').fillColor('#1e293b').text(netWords);
+      doc.font('Helvetica').fillColor(palette.inkSecondary).text(netWords);
 
       if (grossWords) {
         doc
           .font('Helvetica-Bold')
           .fontSize(7.6)
-          .fillColor('#64748b')
+          .fillColor(palette.inkSubtle)
           .text('GROSS INVOICE VALUE IN WORDS: ', left + 10, doc.y + 3, {
             continued: true,
             width: pageWidth - 20,
@@ -1166,7 +1173,7 @@ function renderInvoicePdfFromRecords(
       totalsRows.push({
         label: `Less: TDS (${tdsDetails.tds_section || 'TDS'} @ ${bpsToPercentString(tdsDetails.rate_bps)})`,
         val: `-${formatInrPaise(tdsDetails.tds_amount_paise)}`,
-        color: '#b45309',
+        color: palette.warning,
       });
     }
     totalsRows.push({
@@ -1179,7 +1186,7 @@ function renderInvoicePdfFromRecords(
     totalsRows.push({
       label: 'Cash Received',
       val: formatInrPaise(invoice.actual_cash_received_paise),
-      color: '#15803d',
+      color: palette.success,
     });
     totalsRows.push({
       label: 'Remaining Balance',
@@ -1217,13 +1224,13 @@ function renderInvoicePdfFromRecords(
       doc
         .moveTo(left, row1Y + 18)
         .lineTo(left + leftPaneW, row1Y + 18)
-        .strokeColor('#e2e8f0')
+        .strokeColor(palette.ruleSubtle)
         .lineWidth(0.5)
         .stroke();
       doc
         .font('Helvetica-Bold')
         .fontSize(7.8)
-        .fillColor('#334155')
+        .fillColor(palette.inkSecondary)
         .text(
           hasBankInfo && showQr
             ? 'BANK REMITTANCE & SCAN QR'
@@ -1239,12 +1246,12 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica-Bold')
           .fontSize(8.2)
-          .fillColor('#0f172a')
+          .fillColor(palette.inkPrimary)
           .text(bankAccount.bank_name, left + 10, by, {
             width: bankTextW,
           });
         by = doc.y + 2;
-        doc.font('Helvetica').fontSize(7.7).fillColor('#334155');
+        doc.font('Helvetica').fontSize(7.7).fillColor(palette.inkSecondary);
         doc.text(`Holder: ${bankAccount.account_holder}`, left + 10, by, { width: bankTextW });
         by = doc.y + 2;
         doc.text(`A/C: ${decryptedAccountNumber}`, left + 10, by, { width: bankTextW });
@@ -1264,13 +1271,13 @@ function renderInvoicePdfFromRecords(
             .font('Helvetica-Bold')
             .fillColor(palette.primary)
             .text(`UPI: ${bankAccount.upi_id}`, left + 10, by, { width: bankTextW });
-          doc.font('Helvetica').fillColor('#475569');
+          doc.font('Helvetica').fillColor(palette.inkMuted);
           by = doc.y + 2;
         }
         if (bankAccount.payment_instructions && by < row1Y + row1H - 18) {
           doc
             .fontSize(7.2)
-            .fillColor('#64748b')
+            .fillColor(palette.inkSubtle)
             .text(bankAccount.payment_instructions, left + 10, by + 2, {
               width: bankTextW,
               height: row1Y + row1H - by - 6,
@@ -1281,7 +1288,7 @@ function renderInvoicePdfFromRecords(
         doc
           .font('Helvetica')
           .fontSize(7.8)
-          .fillColor('#475569')
+          .fillColor(palette.inkMuted)
           .text(
             `Scan the QR code to verify invoice ${invoice.invoice_number} details offline.`,
             left + 10,
@@ -1315,17 +1322,17 @@ function renderInvoicePdfFromRecords(
             ? `LEKHYRA-SEAL|INV:${invoice.invoice_number}|DT:${invoice.invoice_date}|NET:${paiseToDecimalString(invoice.net_payable_paise)}|FP:${sealProof.signerFingerprint}|DIGEST:${sealProof.digest}|SIG:${sealProof.signature}`
             : `LEKHYRA|INV:${invoice.invoice_number}|DT:${invoice.invoice_date}|NET:${paiseToDecimalString(invoice.net_payable_paise)}|GSTIN:${taxDetails?.gstin || 'NA'}|PAN:${invoice.biz_pan || 'NA'}${sigSuffix}`;
 
-        drawVectorQr(doc, qrPayload, qrX, qrY, qrBoxSize);
+        drawVectorQr(doc, qrPayload, qrX, qrY, qrBoxSize, palette.inkPrimary);
         doc
           .roundedRect(qrX - 3, qrY - 3, qrBoxSize + 6, qrBoxSize + 6, 2)
-          .strokeColor('#cbd5e1')
+          .strokeColor(palette.ruleDefault)
           .lineWidth(0.75)
           .stroke();
 
         doc
           .font('Helvetica-Bold')
           .fontSize(6.5)
-          .fillColor('#1e293b')
+          .fillColor(palette.inkPrimary)
           .text(
             hasUpiQr ? 'SCAN TO PAY VIA UPI' : 'INVOICE QR VERIFY',
             qrX - 5,
@@ -1336,7 +1343,7 @@ function renderInvoicePdfFromRecords(
           doc
             .font('Helvetica')
             .fontSize(6.5)
-            .fillColor('#475569')
+            .fillColor(palette.inkMuted)
             .text(formatInrPaise(payPaise), qrX - 5, qrY + qrBoxSize + 15, {
               width: qrBoxSize + 10,
               align: 'center',
@@ -1351,26 +1358,28 @@ function renderInvoicePdfFromRecords(
     if (palette.fullFrame) {
       doc.rect(totalsBoxX, row1Y, totalsBoxW, row1H).fillAndStroke('#ffffff', palette.border);
     } else {
-      doc.roundedRect(totalsBoxX, row1Y, totalsBoxW, row1H, 4).fillAndStroke('#ffffff', '#cbd5e1');
+      doc
+        .roundedRect(totalsBoxX, row1Y, totalsBoxW, row1H, 4)
+        .fillAndStroke('#ffffff', palette.border);
     }
 
     const innerTotalsPad = Math.max(10, Math.floor((row1H - totalsRows.length * 16) / 2));
     let sy = row1Y + innerTotalsPad;
     for (const row of totalsRows) {
       if (row.highlight && !palette.inkSaver) {
-        doc.rect(totalsBoxX + 1, sy - 3, totalsBoxW - 2, 18).fill(palette.softFill);
+        doc.rect(totalsBoxX + 1, sy - 3, totalsBoxW - 2, 18).fill(palette.headerBg);
       } else if (row.highlight && palette.inkSaver) {
         doc
           .moveTo(totalsBoxX + 6, sy - 3)
           .lineTo(totalsBoxX + totalsBoxW - 6, sy - 3)
-          .strokeColor('#6b7280')
+          .strokeColor(palette.border)
           .lineWidth(0.6)
           .stroke();
       }
       doc
         .font(row.bold ? 'Helvetica-Bold' : 'Helvetica')
         .fontSize(row.highlight ? 9.2 : 8.3)
-        .fillColor(row.color || '#0f172a');
+        .fillColor(row.color || palette.inkPrimary);
       doc.text(row.label, totalsBoxX + 10, sy, { width: 135, align: 'left' });
       doc.text(row.val, totalsBoxX + 145, sy, { width: totalsBoxW - 155, align: 'right' });
       sy += 16;
@@ -1420,7 +1429,7 @@ function renderInvoicePdfFromRecords(
 
     if (String(invoice.status || '').toUpperCase() === 'CANCELLED') {
       const { start, count } = doc.bufferedPageRange();
-      const watermarkColor = palette.inkSaver ? '#6b7280' : '#dc2626';
+      const watermarkColor = palette.inkSaver ? palette.border : palette.danger;
       const watermarkOpacity = palette.inkSaver ? 0.1 : 0.12;
       for (let pageIdx = start; pageIdx < start + count; pageIdx += 1) {
         doc.switchToPage(pageIdx);

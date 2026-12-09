@@ -7,6 +7,7 @@ import {
   ChartBar,
   FileText,
   GearSix,
+  HandCoins,
   HardDrive,
   House,
   Percent,
@@ -19,6 +20,7 @@ import { APP_NAME, type UserDTO } from '../../shared/types';
 export type TabId =
   | 'dashboard'
   | 'invoices'
+  | 'receivables'
   | 'gst'
   | 'tds'
   | 'banking'
@@ -43,16 +45,22 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'dashboard', label: 'Overview', icon: House },
       { id: 'invoices', label: 'Invoices', icon: FileText },
+      { id: 'receivables', label: 'Payments & Receivables', icon: HandCoins },
       { id: 'setup', label: 'Clients & Services', icon: Users },
     ],
   },
   {
-    label: 'Finance',
+    label: 'Tax & Compliance',
     items: [
       { id: 'gst', label: 'GST', icon: Percent },
       { id: 'tds', label: 'TDS', icon: Receipt },
-      { id: 'reports', label: 'Reports', icon: ChartBar },
+    ],
+  },
+  {
+    label: 'Finance & Reports',
+    items: [
       { id: 'banking', label: 'Banking', icon: Bank },
+      { id: 'reports', label: 'Reports', icon: ChartBar },
     ],
   },
   {

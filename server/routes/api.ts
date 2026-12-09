@@ -11,6 +11,7 @@ import { registerCatalogRoutes } from './catalogRoutes.js';
 import { registerInvoiceRoutes } from './invoiceRoutes.js';
 import { attachAuth, requireAuth, requireBusinessAccess, requireWriteRole } from './middleware.js';
 import { createPlatformRouter } from './platformRoutes.js';
+import { registerPaymentRoutes } from './paymentRoutes.js';
 import type { WebAuthnServerConfig } from '../services/webauthnService.js';
 import { registerReportRoutes } from './reportRoutes.js';
 import { registerTaxRoutes } from './taxRoutes.js';
@@ -60,6 +61,7 @@ export function createApiRouter(
   registerTaxRoutes(router, ctx);
   registerCatalogRoutes(router, ctx);
   registerInvoiceRoutes(router, ctx);
+  registerPaymentRoutes(router, ctx);
   registerWorkflowRoutes(router, ctx);
   registerReportRoutes(router, ctx);
 
