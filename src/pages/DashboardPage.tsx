@@ -674,12 +674,12 @@ export const DashboardPage: React.FC<Props> = ({
 
           <section
             aria-labelledby="dashboard-activity-heading"
-            className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+            className="grid grid-cols-1 gap-4 lg:grid-cols-5"
           >
             <h2 id="dashboard-activity-heading" className="sr-only">
               Follow-ups and Recent Activity
             </h2>
-            <Card className="lg:col-span-5">
+            <Card className="lg:col-span-2">
               <CardHeader>
                 <CardTitle>Needs Attention</CardTitle>
                 <CardDescription>
@@ -731,7 +731,7 @@ export const DashboardPage: React.FC<Props> = ({
               </CardContent>
             </Card>
 
-            <Card className="lg:col-span-7">
+            <Card className="lg:col-span-3">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <div>
                   <CardTitle>Recent Invoices</CardTitle>
@@ -828,12 +828,12 @@ export const DashboardPage: React.FC<Props> = ({
 
           <section
             aria-labelledby="dashboard-trends-heading"
-            className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+            className="grid grid-cols-1 gap-4 lg:grid-cols-5"
           >
             <h2 id="dashboard-trends-heading" className="sr-only">
               Six-Month Collections Trend and Recent Payments
             </h2>
-            <Card className="lg:col-span-6">
+            <Card className="lg:col-span-2">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <div>
                   <CardTitle>6-Month Collections Trend</CardTitle>
@@ -937,7 +937,7 @@ export const DashboardPage: React.FC<Props> = ({
               </CardContent>
             </Card>
 
-            <Card className="lg:col-span-6">
+            <Card className="lg:col-span-3">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <div>
                   <CardTitle>Recent Payments</CardTitle>

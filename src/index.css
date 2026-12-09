@@ -59,6 +59,7 @@
   --bl-font-label: 0.75rem;
   --bl-leading-tight: 1.25;
   --bl-leading-normal: 1.5;
+  --font-sans: 'Manrope', 'Segoe UI', system-ui, sans-serif;
 
   /* Layer 2: Semantic Tokens (Forest default — 60% Oat Milk / 30% Deep Forest / 10% Forest Green & Tomato Red) */
   --bg-canvas: #f6f5ef;
@@ -120,6 +121,39 @@
   --card-padding: var(--bl-space-5);
   --dialog-radius: var(--bl-radius-2xl);
   --content-max-width: 90rem;
+}
+
+:root,
+[data-font='manrope'] {
+  --font-sans: 'Manrope', 'Segoe UI', system-ui, sans-serif;
+}
+
+[data-font='inter'] {
+  --font-sans: 'Inter', 'Segoe UI', system-ui, sans-serif;
+}
+
+[data-font='ibm-plex-sans'] {
+  --font-sans: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+}
+
+[data-font='plus-jakarta-sans'] {
+  --font-sans: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+}
+
+[data-font='dm-sans'] {
+  --font-sans: 'DM Sans', 'Segoe UI', system-ui, sans-serif;
+}
+
+[data-font='nunito-sans'] {
+  --font-sans: 'Nunito Sans', 'Segoe UI', system-ui, sans-serif;
+}
+
+[data-font='roboto'] {
+  --font-sans: 'Roboto', 'Segoe UI', system-ui, sans-serif;
+}
+
+[data-font='ubuntu'] {
+  --font-sans: 'Ubuntu', 'Segoe UI', system-ui, sans-serif;
 }
 
 :root,
@@ -367,10 +401,12 @@
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family: 'Manrope', 'Segoe UI', system-ui, sans-serif;
+    font-family: var(--font-sans);
+    font-weight: var(--font-weight-body, 400);
     -webkit-font-smoothing: antialiased;
   }
 
+  :root,
   button,
   input,
   select,

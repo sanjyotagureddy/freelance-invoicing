@@ -96,9 +96,9 @@ export function AppSidebar({
 }) {
   return (
     <aside
-      className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar-bg)] text-[var(--sidebar-text)] transition-[transform,width] duration-150 motion-reduce:transition-none md:static md:z-auto md:translate-x-0 ${
+      className={`fixed inset-y-0 left-0 z-40 flex h-full w-64 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar-bg)] text-[var(--sidebar-text)] transition-[transform,width] duration-150 motion-reduce:transition-none md:static md:z-auto md:translate-x-0 ${
         mobileOpen ? 'translate-x-0' : '-translate-x-full'
-      } ${sidebarCollapsed ? 'md:w-[68px]' : 'md:w-64'} md:flex shrink-0`}
+      } ${sidebarCollapsed ? 'md:w-[68px]' : 'md:w-56 lg:w-64 xl:w-72'} md:flex shrink-0`}
     >
       <div
         className={`px-3 py-3.5 border-b border-[var(--sidebar-border)] flex items-center ${

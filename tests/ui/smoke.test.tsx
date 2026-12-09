@@ -736,6 +736,7 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     const { container } = renderWithProviders(<DisplayPreferencesSection />);
     await assertAccessible(container);
 
+    fireEvent.click(screen.getByRole('button', { name: /browse themes/i }));
     const graphiteCard = screen.getByRole('radio', { name: /Graphite/i });
     fireEvent.click(graphiteCard);
     expect(document.documentElement.dataset.theme).toBe('graphite');

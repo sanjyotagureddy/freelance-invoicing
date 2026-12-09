@@ -206,7 +206,7 @@ export const BankingTab: React.FC<Props> = ({ businessId, bankAccounts, onRefres
   };
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-6xl space-y-5">
       <Alert variant="info" title="AES-256-GCM Local Encryption">
         Account numbers are AES-256-GCM encrypted at rest locally, masked in the UI, and strictly
         isolated to the active business entity. Reveals are recorded in the security audit trail.
