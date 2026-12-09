@@ -70,7 +70,6 @@ export const SettingsPage: React.FC<Props> = ({
     nextPageSize = auditPageSize,
     nextSearch = auditSearch
   ) => {
-    if (!isAdmin) return;
     try {
       const res = await apiRequest<{
         logs: AuditRow[];
@@ -126,7 +125,11 @@ export const SettingsPage: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    void loadAdminData();
+    if (isAdmin) {
+      void loadAdminData();
+    } else {
+      void loadAuditLogs();
+    }
   }, [isAdmin]);
 
   const loadBiometrics = async () => {
@@ -198,14 +201,14 @@ export const SettingsPage: React.FC<Props> = ({
                 icon: <Users className="h-4 w-4 shrink-0" aria-hidden="true" />,
                 badge: users.length,
               },
-              {
-                id: 'audit' as const,
-                label: 'Audit Trail',
-                icon: <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />,
-                badge: auditTotal || auditLogs.length,
-              },
             ]
           : []),
+        {
+          id: 'audit' as const,
+          label: 'Audit Trail',
+          icon: <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />,
+          badge: auditTotal || auditLogs.length,
+        },
       ],
     },
     {
@@ -325,8 +328,9 @@ export const SettingsPage: React.FC<Props> = ({
               />
             )}
 
-            {subTab === 'audit' && isAdmin && (
+            {subTab === 'audit' && (
               <AuditTrailSection
+                isAdmin={isAdmin}
                 logs={auditLogs}
                 total={auditTotal}
                 page={auditPage}

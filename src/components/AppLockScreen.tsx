@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Key, LockKey, SignOut } from '@phosphor-icons/react';
+import { Fingerprint, Key, LockKey, SignOut } from '@phosphor-icons/react';
+import {
+  browserSupportsWebAuthn,
+  platformAuthenticatorIsAvailable,
+  startAuthentication,
+} from '@simplewebauthn/browser';
 import { APP_NAME, type UserDTO } from '../../shared/types';
 import { apiRequest } from '../api';
 import { Alert } from './ui/alert';
@@ -18,9 +23,34 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({ user, onUnlocked, 
   const [secret, setSecret] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
+  const autoPromptedRef = useRef(false);
   const lastAutoCheckedRef = useRef<string>('');
   const onUnlockedRef = useRef(onUnlocked);
   onUnlockedRef.current = onUnlocked;
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        if (!browserSupportsWebAuthn() || !(await platformAuthenticatorIsAvailable())) return;
+        const res = await apiRequest<{ credentials: unknown[] }>('/auth/webauthn/credentials');
+        if (active && res.credentials.length > 0) setBiometricAvailable(true);
+      } catch {
+        // Biometric option stays hidden when unsupported or not enrolled
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!biometricAvailable || autoPromptedRef.current) return;
+    autoPromptedRef.current = true;
+    void handleBiometricUnlock();
+  }, [biometricAvailable]);
 
   useEffect(() => {
     if (mode !== 'pin') return;
@@ -70,6 +100,31 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({ user, onUnlocked, 
       setError((err as Error).message);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleBiometricUnlock = async () => {
+    setError(null);
+    setBiometricBusy(true);
+    try {
+      const optRes = await apiRequest<{ challengeId: string; options: any }>(
+        '/auth/webauthn/unlock/options',
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      const authResponse = await startAuthentication({ optionsJSON: optRes.options });
+      const res = await apiRequest<{ user: UserDTO }>('/auth/webauthn/unlock/verify', {
+        method: 'POST',
+        body: JSON.stringify({ challengeId: optRes.challengeId, response: authResponse }),
+      });
+      onUnlocked(res.user);
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError') {
+        setError('Biometric verification was cancelled or timed out.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Biometric unlock failed.');
+      }
+    } finally {
+      setBiometricBusy(false);
     }
   };
 
@@ -137,6 +192,20 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({ user, onUnlocked, 
             </Button>
           </form>
 
+          {biometricAvailable && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={biometricBusy || submitting}
+              onClick={() => void handleBiometricUnlock()}
+            >
+              <Fingerprint className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {biometricBusy ? 'Verifying Biometrics...' : 'Unlock with Fingerprint / Device'}
+              </span>
+            </Button>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-default)]">
             {user.hasPin ? (
               <Button

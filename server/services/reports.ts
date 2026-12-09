@@ -1058,6 +1058,32 @@ function computeReportColumnWidths(report: ReportTableResult, pageWidth: number)
   return weights.map((w) => (w / totalWeight) * pageWidth);
 }
 
+function getPdfTableReport(report: ReportTableResult): ReportTableResult {
+  if (report.reportType !== 'gst-collected') return report;
+
+  return {
+    ...report,
+    columns: [
+      { key: 'document', label: 'Document' },
+      { key: 'invoice_date', label: 'Date' },
+      { key: 'client', label: 'Client' },
+      { key: 'supply_type', label: 'Supply Type' },
+      { key: 'reverse_charge', label: 'RCM' },
+      { key: 'taxable_amount', label: 'Taxable (INR)', align: 'right' },
+      { key: 'cgst_sgst', label: 'CGST / SGST (INR)', align: 'right' },
+      { key: 'igst', label: 'IGST (INR)', align: 'right' },
+      { key: 'total_gst', label: 'Total GST (INR)', align: 'right' },
+      { key: 'gross_amount', label: 'Gross (INR)', align: 'right' },
+    ],
+    rows: report.rows.map((row) => ({
+      ...row,
+      document: `${row.invoice_number}\n${String(row.doc_type || 'INVOICE').replace(/_/g, ' ')}`,
+      client: `${row.client_name}\nGSTIN: ${row.client_gstin}`,
+      cgst_sgst: `CGST ${row.cgst}\nSGST ${row.sgst}`,
+    })),
+  };
+}
+
 export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const marginX = 34;
@@ -1124,7 +1150,8 @@ export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
       y += basisH + 10;
     }
 
-    const colWidths = computeReportColumnWidths(report, pageWidth);
+    const tableReport = getPdfTableReport(report);
+    const colWidths = computeReportColumnWidths(tableReport, pageWidth);
     const colXs: number[] = [];
     let runningX = marginX;
     for (const w of colWidths) {
@@ -1135,7 +1162,7 @@ export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
     const drawHeader = () => {
       doc.rect(marginX, y, pageWidth, 22).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
       doc.font('Helvetica-Bold').fontSize(7.4).fillColor(palette.tableHeaderText);
-      report.columns.forEach((c, idx) => {
+      tableReport.columns.forEach((c, idx) => {
         doc.text(c.label.toUpperCase(), colXs[idx] + 4, y + 7, {
           width: colWidths[idx] - 8,
           align: c.align || 'left',
@@ -1148,10 +1175,10 @@ export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
     drawHeader();
 
     let rowIdx = 0;
-    for (const row of report.rows) {
+    for (const row of tableReport.rows) {
       doc.font('Helvetica').fontSize(7.6);
       let maxCellH = 11;
-      report.columns.forEach((c, idx) => {
+      tableReport.columns.forEach((c, idx) => {
         const val = String(row[c.key] ?? '');
         const h = doc.heightOfString(val, { width: Math.max(20, colWidths[idx] - 8) });
         if (h > maxCellH) maxCellH = h;
@@ -1168,8 +1195,8 @@ export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
         doc.rect(marginX, y, pageWidth, rowH).fill(palette.zebraBg);
       }
       doc.font('Helvetica').fontSize(7.6).fillColor(palette.inkPrimary);
-      report.columns.forEach((c, idx) => {
-        const isLastCol = idx === report.columns.length - 1;
+      tableReport.columns.forEach((c, idx) => {
+        const isLastCol = idx === tableReport.columns.length - 1;
         doc
           .font(c.align === 'right' && isLastCol ? 'Helvetica-Bold' : 'Helvetica')
           .fillColor(palette.inkPrimary)
@@ -1189,7 +1216,7 @@ export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
       rowIdx += 1;
     }
 
-    if (report.rows.length === 0) {
+    if (tableReport.rows.length === 0) {
       doc
         .roundedRect(marginX, y + 6, pageWidth, 34, 4)
         .fillAndStroke(palette.softFill, palette.ruleDefault);

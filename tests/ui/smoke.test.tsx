@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axe from 'axe-core';
-import { ThemeProvider, normalizeThemePreference } from '../../src/lib/theme';
+import { ThemeProvider, normalizeThemePreference, useTheme } from '../../src/lib/theme';
 import { ToastProvider } from '../../src/lib/toast';
 import { LoginPage } from '../../src/pages/LoginPage';
 import { DisplayPreferencesSection } from '../../src/pages/settings/DisplayPreferencesSection';
@@ -729,6 +729,35 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     renderWithProviders(<ThemeSwitcher />);
     expect(document.documentElement.dataset.theme).toBe('plum');
     expect(window.localStorage.getItem('lekhyra_theme')).toBe('plum');
+  });
+
+  it('keeps display preferences isolated between users', async () => {
+    function PreferenceHarness() {
+      const { theme, setTheme, setPreferenceUserId } = useTheme();
+      return (
+        <div>
+          <span data-testid="active-theme">{theme}</span>
+          <button onClick={() => setPreferenceUserId(1)}>User 1</button>
+          <button onClick={() => setPreferenceUserId(2)}>User 2</button>
+          <button onClick={() => setTheme('ocean')}>Use Ocean</button>
+        </div>
+      );
+    }
+
+    render(
+      <ThemeProvider>
+        <PreferenceHarness />
+      </ThemeProvider>
+    );
+
+    fireEvent.click(screen.getByText('User 1'));
+    fireEvent.click(screen.getByText('Use Ocean'));
+    await waitFor(() => expect(localStorage.getItem('lekhyra_theme_user_1')).toBe('ocean'));
+
+    fireEvent.click(screen.getByText('User 2'));
+    expect(screen.getByTestId('active-theme')).toHaveTextContent('forest');
+    fireEvent.click(screen.getByText('User 1'));
+    expect(screen.getByTestId('active-theme')).toHaveTextContent('ocean');
   });
 
   it('DisplayPreferencesSection previews all 5 themes and switches cleanly with no axe issues', async () => {

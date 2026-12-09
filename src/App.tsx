@@ -46,6 +46,7 @@ import { Button } from './components/ui/button';
 import { Select } from './components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './components/ui/card';
 import { ToastProvider, useToast } from './lib/toast';
+import { useTheme } from './lib/theme';
 import { useAppUpdater } from './lib/useAppUpdater';
 import { useWorkspace } from './lib/useWorkspace';
 import { DashboardPage } from './pages/DashboardPage';
@@ -96,6 +97,7 @@ const LOCK_STORAGE_KEY = 'lekhyra_screen_locked';
 
 function AppShell() {
   const { notify } = useToast();
+  const { setPreferenceUserId } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
   const [user, setUser] = useState<UserDTO | null>(null);
@@ -118,6 +120,9 @@ function AppShell() {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [hasExistingBusinesses, setHasExistingBusinesses] = useState(false);
   const [requiresSetupCode, setRequiresSetupCode] = useState(false);
+  useEffect(() => {
+    setPreferenceUserId(user?.id ?? null);
+  }, [setPreferenceUserId, user?.id]);
   const routeTab = tabForPath(location.pathname);
   const activeTab: TabId = routeTab ?? 'dashboard';
   const [loadingDemo, setLoadingDemo] = useState(false);

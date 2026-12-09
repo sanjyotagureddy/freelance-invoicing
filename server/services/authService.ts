@@ -26,7 +26,7 @@ export const SESSION_SLIDE_THRESHOLD_MS = 6 * 24 * 60 * 60 * 1000;
 // Constant scrypt hash used to equalize login timing for unknown and deactivated accounts
 const DUMMY_PASSWORD_HASH = hashPassword('__lekhyra_timing_padding_secret__');
 
-function toUserDTO(row: UserRow): UserDTO {
+export function toUserDTO(row: UserRow): UserDTO {
   const role = row.role as UserRole;
   const accessScope: UserAccessScope =
     role === 'admin' || row.access_scope === 'ALL' ? 'ALL' : 'SELECTED';

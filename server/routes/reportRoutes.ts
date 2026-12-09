@@ -66,23 +66,4 @@ export function registerReportRoutes(router: express.Router, ctx: DbContext): vo
       sendRouteError(res, err, 400);
     }
   });
-
-  // =========================================================================
-  // AUDIT LOGS
-  // =========================================================================
-  router.get('/businesses/:businessId/audit-logs', (req, res) => {
-    const db = ctx.db;
-    try {
-      const businessId = parseId(req.params.businessId);
-      if (!getBusinessOr404(db, businessId, res)) return;
-      const logs = db
-        .prepare(
-          'SELECT * FROM audit_logs WHERE business_id = ? ORDER BY created_at DESC, id DESC LIMIT 100'
-        )
-        .all(businessId);
-      res.json({ logs });
-    } catch (err: unknown) {
-      sendRouteError(res, err, 400);
-    }
-  });
 }

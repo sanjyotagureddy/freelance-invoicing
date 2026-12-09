@@ -348,6 +348,8 @@ export function renderPdfTermsAndFooter(params: RenderPdfFooterParams): void {
         .fillColor(sealBodyColor)
         .text(`Entity: ${invoice.signed_by || bizDisplay}${userTag}`, sealX + 6, sealY + 14.5, {
           width: sealW - 12,
+          height: 7,
+          lineBreak: false,
           ellipsis: true,
         })
         .text(

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
 export type Theme = 'forest' | 'ocean' | 'plum' | 'sand' | 'graphite';
 
@@ -195,6 +195,7 @@ const ThemeContext = createContext<{
   setFont: (font: AppFont) => void;
   setFontSize: (size: AppFontSize) => void;
   setFontWeight: (weight: AppFontWeight) => void;
+  setPreferenceUserId: (userId: number | null) => void;
 }>({
   theme: DEFAULT_THEME,
   themeMeta: THEME_OPTIONS[0],
@@ -207,9 +208,14 @@ const ThemeContext = createContext<{
   setFont: () => {},
   setFontSize: () => {},
   setFontWeight: () => {},
+  setPreferenceUserId: () => {},
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const [preferenceUserId, setPreferenceUserIdState] = useState<number | null>(null);
+  const preferenceKey = (baseKey: string) =>
+    preferenceUserId === null ? baseKey : `${baseKey}_user_${preferenceUserId}`;
+
   const [density, setDensity] = useState<Density>(() => {
     try {
       const saved = localStorage.getItem(DENSITY_KEY);
@@ -282,6 +288,40 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setThemeState(normalizeThemePreference(nextTheme));
   };
 
+  const setPreferenceUserId = useCallback((userId: number | null) => {
+    const nextUserId =
+      typeof userId === 'number' && Number.isInteger(userId) && userId > 0 ? userId : null;
+    const key = (baseKey: string) =>
+      nextUserId === null ? baseKey : `${baseKey}_user_${nextUserId}`;
+
+    try {
+      const savedTheme = localStorage.getItem(key(THEME_KEY));
+      const savedDensity = localStorage.getItem(key(DENSITY_KEY));
+      const savedFont = localStorage.getItem(key(FONT_KEY));
+      const savedFontSize = localStorage.getItem(key(FONT_SIZE_KEY));
+      const savedFontWeight = localStorage.getItem(key(FONT_WEIGHT_KEY));
+
+      setThemeState(normalizeThemePreference(savedTheme));
+      setDensity(
+        savedDensity === 'comfortable' || savedDensity === 'spacious' ? savedDensity : 'compact'
+      );
+      setFontState(
+        FONT_OPTIONS.some((option) => option.id === savedFont) ? (savedFont as AppFont) : 'manrope'
+      );
+      setFontSize(savedFontSize === 'sm' || savedFontSize === 'lg' ? savedFontSize : 'md');
+      setFontWeight(
+        savedFontWeight === 'medium' || savedFontWeight === 'semibold' ? savedFontWeight : 'regular'
+      );
+    } catch {
+      setThemeState(DEFAULT_THEME);
+      setDensity('compact');
+      setFontState('manrope');
+      setFontSize('md');
+      setFontWeight('regular');
+    }
+    setPreferenceUserIdState(nextUserId);
+  }, []);
+
   const themeMeta = THEME_MAP.get(theme) || THEME_OPTIONS[0];
 
   useEffect(() => {
@@ -289,20 +329,20 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.dataset.theme = theme;
     root.classList.toggle('dark', theme === 'graphite');
     try {
-      localStorage.setItem(THEME_KEY, theme);
+      localStorage.setItem(preferenceKey(THEME_KEY), theme);
     } catch {
       // ignore
     }
-  }, [theme]);
+  }, [theme, preferenceUserId]);
 
   useEffect(() => {
     document.documentElement.dataset.density = density;
     try {
-      localStorage.setItem(DENSITY_KEY, density);
+      localStorage.setItem(preferenceKey(DENSITY_KEY), density);
     } catch {
       // ignore
     }
-  }, [density]);
+  }, [density, preferenceUserId]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -310,33 +350,33 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const fontMeta = FONT_OPTIONS.find((f) => f.id === font) || FONT_OPTIONS[0];
     root.style.setProperty('--font-sans', fontMeta.stack);
     try {
-      localStorage.setItem(FONT_KEY, font);
+      localStorage.setItem(preferenceKey(FONT_KEY), font);
     } catch {
       // ignore
     }
-  }, [font]);
+  }, [font, preferenceUserId]);
 
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.fontSize = fontSize;
     root.style.fontSize = FONT_SIZE_MAP[fontSize].rootPx;
     try {
-      localStorage.setItem(FONT_SIZE_KEY, fontSize);
+      localStorage.setItem(preferenceKey(FONT_SIZE_KEY), fontSize);
     } catch {
       // ignore
     }
-  }, [fontSize]);
+  }, [fontSize, preferenceUserId]);
 
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.fontWeight = fontWeight;
     root.style.setProperty('--font-weight-body', FONT_WEIGHT_MAP[fontWeight].weight);
     try {
-      localStorage.setItem(FONT_WEIGHT_KEY, fontWeight);
+      localStorage.setItem(preferenceKey(FONT_WEIGHT_KEY), fontWeight);
     } catch {
       // ignore
     }
-  }, [fontWeight]);
+  }, [fontWeight, preferenceUserId]);
 
   return (
     <ThemeContext.Provider
@@ -352,6 +392,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         setFont,
         setFontSize,
         setFontWeight,
+        setPreferenceUserId,
       }}
     >
       {children}

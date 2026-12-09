@@ -60,8 +60,10 @@ import { checkLatestRelease, getCurrentAppVersion } from '../services/updateServ
 import {
   beginPasskeyAuthentication,
   beginPasskeyRegistration,
+  beginPasskeyUnlock,
   finishPasskeyAuthentication,
   finishPasskeyRegistration,
+  finishPasskeyUnlock,
   getPasskeyStatus,
   listUserPasskeys,
   removeUserPasskey,
@@ -381,6 +383,22 @@ export function createPlatformRouter(
     res.json({ user, token });
   });
 
+  router.post('/auth/webauthn/unlock/options', requireAuth, async (req, res) => {
+    enforcePasskeyLimit(req, 'unlock_options');
+    res.json(await beginPasskeyUnlock(ctx.db, req.authUser!, req, webauthnConfig));
+  });
+
+  router.post('/auth/webauthn/unlock/verify', requireAuth, async (req, res) => {
+    enforcePasskeyLimit(req, 'unlock_verify');
+    const challengeId = String(req.body?.challengeId || '');
+    const response = req.body?.response;
+    if (!challengeId || !response) {
+      throw badRequest('challengeId and WebAuthn response are required.');
+    }
+    const user = await finishPasskeyUnlock(ctx.db, req.authUser!.id, challengeId, response);
+    res.json({ ok: true, user });
+  });
+
   router.get('/auth/webauthn/credentials', requireAuth, (req, res) => {
     res.json({ credentials: listUserPasskeys(ctx.db, req.authUser!.id) });
   });
@@ -693,7 +711,7 @@ export function createPlatformRouter(
     res.json({ ok: true, openedPath });
   });
 
-  router.get('/audit-logs', requireAdmin, (req, res) => {
+  router.get('/audit-logs', requireAuth, (req, res) => {
     const rawPage = Number(req.query.page || 1);
     const rawSize = Number(req.query.pageSize || 25);
     const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
@@ -704,6 +722,11 @@ export function createPlatformRouter(
 
     const whereClauses: string[] = [];
     const params: Array<string | number> = [];
+    const isAdmin = req.authUser!.role === 'admin';
+    if (!isAdmin) {
+      whereClauses.push('changed_by = ?');
+      params.push(req.authUser!.username);
+    }
     if (search) {
       const escapedSearch = search.replace(/[\\%_]/g, (ch) => `\\${ch}`);
       const pattern = `%${escapedSearch}%`;
@@ -727,8 +750,8 @@ export function createPlatformRouter(
       )
       .all(...params, pageSize, offset);
 
-    const chainStatus = verifyAuditLogChain(ctx.db);
-    res.json({ logs, total, page: safePage, pageSize, chainStatus });
+    const chainStatus = isAdmin ? verifyAuditLogChain(ctx.db) : undefined;
+    res.json({ logs, total, page: safePage, pageSize, ...(chainStatus ? { chainStatus } : {}) });
   });
 
   router.get('/updates/check', requireAuth, async (_req, res) => {
