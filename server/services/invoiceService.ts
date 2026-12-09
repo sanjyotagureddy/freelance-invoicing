@@ -11,6 +11,7 @@ import { logAudit, withTransaction } from '../db/database.js';
 import type { InvoiceRow, PaymentMode, PaymentRow } from '../db/rowTypes.js';
 import {
   getInvoiceAllocatedTotalPaise,
+  recalculateInvoicePaymentStatus,
   recordClientPayment,
   reversePayment,
 } from './paymentService.js';
@@ -24,8 +25,10 @@ import {
   getInvoiceRevisions,
   getLatestIssuedInvoiceDate,
   listInvoicesByBusiness,
+  listInvoicesPaginated,
   resolveInvoiceParties,
   syncInvoiceDerivedRecords,
+  type InvoiceListQueryOptions,
 } from '../repositories/invoiceRepository.js';
 import { toPublicBankAccount } from '../routes/routeHelpers.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
@@ -99,9 +102,52 @@ function buildCalcInput(businessId: number, data: InvoiceRequestInput) {
     discountValue: data.discountValue,
     items: data.items,
     tds: data.tds,
+    documentType: data.documentType,
+    originalInvoiceId: data.originalInvoiceId,
     reverseCharge: data.reverseCharge,
     lutArn: data.lutArn,
   };
+}
+
+function validateCreditNoteConstraints(
+  db: DatabaseSync,
+  businessId: number,
+  orig: InvoiceRow,
+  invoiceDate: string,
+  placeOfSupplyStateCode: string,
+  grossInvoiceAmountPaise: number,
+  taxableValuePaise: number,
+  excludeInvoiceId?: number
+) {
+  if (invoiceDate < orig.invoice_date) {
+    throw badRequest(
+      `Credit Note date (${invoiceDate}) cannot be earlier than the original invoice date (${orig.invoice_date}).`
+    );
+  }
+  if (placeOfSupplyStateCode !== orig.place_of_supply_state_code) {
+    throw badRequest(
+      `Credit Note place of supply (${placeOfSupplyStateCode}) must match the original invoice place of supply (${orig.place_of_supply_state_code}).`
+    );
+  }
+  const priorCnAgg = db
+    .prepare(
+      `SELECT COALESCE(SUM(gross_invoice_amount_paise), 0) AS credited_gross,
+              COALESCE(SUM(taxable_value_paise), 0) AS credited_taxable
+       FROM invoices
+       WHERE business_id = ? AND original_invoice_id = ? AND document_type = 'CREDIT_NOTE'
+         AND status != 'CANCELLED'
+         AND (? IS NULL OR id != ?)`
+    )
+    .get(businessId, orig.id, excludeInvoiceId ?? null, excludeInvoiceId ?? null) as {
+    credited_gross: number;
+    credited_taxable: number;
+  };
+  if (
+    priorCnAgg.credited_gross + grossInvoiceAmountPaise > orig.gross_invoice_amount_paise ||
+    priorCnAgg.credited_taxable + taxableValuePaise > orig.taxable_value_paise
+  ) {
+    throw badRequest('Cumulative Credit Notes cannot exceed 100% of the original invoice amount.');
+  }
 }
 
 export function previewInvoiceCalculation(
@@ -116,6 +162,15 @@ export function previewInvoiceCalculation(
 export function listInvoices(db: DatabaseSync, businessId: number) {
   assertBusinessExists(db, businessId);
   return listInvoicesByBusiness(db, businessId);
+}
+
+export function listInvoicesWithPagination(
+  db: DatabaseSync,
+  businessId: number,
+  options: InvoiceListQueryOptions
+) {
+  assertBusinessExists(db, businessId);
+  return listInvoicesPaginated(db, businessId, options);
 }
 
 export function getInvoiceDetail(db: DatabaseSync, businessId: number, invoiceId: number) {
@@ -147,6 +202,7 @@ export function createInvoice(
   const { client, bankAccountId, templateId } = resolveInvoiceParties(db, businessId, data);
   const documentType: InvoiceDocumentType = data.documentType || 'INVOICE';
   let originalInvoiceId: number | null = null;
+  let origInvoice: InvoiceRow | null = null;
   if (documentType === 'CREDIT_NOTE' || documentType === 'DEBIT_NOTE') {
     if (!data.originalInvoiceId) {
       throw badRequest(
@@ -164,9 +220,21 @@ export function createInvoice(
       throw badRequest('Credit/Debit Note client must match the original invoice client.');
     }
     originalInvoiceId = orig.id;
+    origInvoice = orig;
   }
 
   const calc = calculateInvoiceFinancials(db, buildCalcInput(businessId, data));
+  if (documentType === 'CREDIT_NOTE' && origInvoice) {
+    validateCreditNoteConstraints(
+      db,
+      businessId,
+      origInvoice,
+      data.invoiceDate,
+      calc.placeOfSupplyStateCode,
+      calc.grossInvoiceAmountPaise,
+      calc.taxableValuePaise
+    );
+  }
   const warnings: string[] = [];
   if (data.status !== 'DRAFT' && documentType === 'INVOICE') {
     const latestIssuedDate = getLatestIssuedInvoiceDate(db, businessId);
@@ -295,6 +363,10 @@ export function createInvoice(
       digitallySignInvoice(db, businessId, invoiceId, actorUsername);
     }
 
+    if (documentType === 'CREDIT_NOTE' && data.status !== 'DRAFT' && originalInvoiceId) {
+      recalculateInvoicePaymentStatus(db, businessId, originalInvoiceId);
+    }
+
     return db
       .prepare('SELECT * FROM invoices WHERE id = ?')
       .get(invoiceId) as unknown as InvoiceRow;
@@ -321,7 +393,31 @@ export function updateOrReviseInvoice(
 
   const revisionReason = data.revisionReason || 'Invoice revised by user';
   const { client, bankAccountId, templateId } = resolveInvoiceParties(db, businessId, data);
-  const calc = calculateInvoiceFinancials(db, buildCalcInput(businessId, data));
+  const effectiveDocType: InvoiceDocumentType = existing.document_type || 'INVOICE';
+  const effectiveOriginalId = existing.original_invoice_id ?? data.originalInvoiceId ?? null;
+  const calc = calculateInvoiceFinancials(
+    db,
+    buildCalcInput(businessId, {
+      ...data,
+      documentType: effectiveDocType,
+      originalInvoiceId: effectiveOriginalId,
+    })
+  );
+  if (effectiveDocType === 'CREDIT_NOTE' && effectiveOriginalId) {
+    const orig = findInvoiceById(db, businessId, effectiveOriginalId);
+    if (orig) {
+      validateCreditNoteConstraints(
+        db,
+        businessId,
+        orig,
+        data.invoiceDate,
+        calc.placeOfSupplyStateCode,
+        calc.grossInvoiceAmountPaise,
+        calc.taxableValuePaise,
+        invoiceId
+      );
+    }
+  }
   const warnings: string[] = [];
   if (data.status !== 'DRAFT') {
     const latestIssuedDate = getLatestIssuedInvoiceDate(db, businessId, invoiceId);
@@ -418,6 +514,10 @@ export function updateOrReviseInvoice(
 
       if (data.digitallySign && data.status === 'ISSUED') {
         digitallySignInvoice(db, businessId, invoiceId, actorUsername);
+      }
+
+      if (docType === 'CREDIT_NOTE' && data.status !== 'DRAFT' && effectiveOriginalId) {
+        recalculateInvoicePaymentStatus(db, businessId, effectiveOriginalId);
       }
 
       logAudit(db, {
@@ -526,6 +626,12 @@ export function updateOrReviseInvoice(
 
     if (data.digitallySign && nextStatus !== 'DRAFT') {
       digitallySignInvoice(db, businessId, invoiceId, actorUsername);
+    }
+
+    if (existing.document_type === 'CREDIT_NOTE' && existing.original_invoice_id) {
+      recalculateInvoicePaymentStatus(db, businessId, existing.original_invoice_id);
+    } else if (existing.document_type === 'INVOICE') {
+      recalculateInvoicePaymentStatus(db, businessId, invoiceId);
     }
 
     const newSnapshot = captureInvoiceSnapshot(db, businessId, invoiceId);
@@ -661,6 +767,19 @@ export function cancelInvoice(
       throw conflict('Invoice is already cancelled.');
     }
 
+    const activeCn = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM invoices
+         WHERE business_id = ? AND original_invoice_id = ? AND document_type = 'CREDIT_NOTE'
+           AND status != 'CANCELLED'`
+      )
+      .get(businessId, invoiceId) as { cnt: number };
+    if (activeCn.cnt > 0) {
+      throw conflict(
+        'Cannot cancel an invoice that has active Credit Notes. Cancel the Credit Notes first.'
+      );
+    }
+
     const activePaid = getInvoiceAllocatedTotalPaise(db, businessId, invoiceId);
     if (invoice.status === 'PAID' || invoice.status === 'PARTIALLY_PAID' || activePaid > 0) {
       throw conflict(
@@ -671,6 +790,9 @@ export function cancelInvoice(
     db.prepare(
       `UPDATE invoices SET status = 'CANCELLED', updated_at = datetime('now') WHERE id = ? AND business_id = ?`
     ).run(invoiceId, businessId);
+    if (invoice.document_type === 'CREDIT_NOTE' && invoice.original_invoice_id) {
+      recalculateInvoicePaymentStatus(db, businessId, invoice.original_invoice_id);
+    }
     logAudit(db, {
       businessId,
       entityType: 'invoice',

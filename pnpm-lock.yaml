@@ -8,9 +8,30 @@ importers:
 
   .:
     dependencies:
+      '@fontsource/dm-sans':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/ibm-plex-sans':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/inter':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@fontsource/manrope':
         specifier: ^5.3.2
         version: 5.3.2
+      '@fontsource/nunito-sans':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/plus-jakarta-sans':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/roboto':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/ubuntu':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -411,8 +432,29 @@ packages:
       '@noble/hashes':
         optional: true
 
+  '@fontsource/dm-sans@5.3.1':
+    resolution: {integrity: sha512-qe5M3z4+aqz7XsfqUCCNnLDnjb1K/NbejQMdgtEECgT2skQLzFpStZrJFPkNRUoNhZaejt6xba57uA+FRyEzJg==}
+
+  '@fontsource/ibm-plex-sans@5.3.1':
+    resolution: {integrity: sha512-hoPG0UApEs3Ih291ylTaf0nRsX8XJOC6xixDJrjyycEUtsNaEG7u4d2YSljBtxfeMtyBJYITGZXq2ssa1J4nQA==}
+
+  '@fontsource/inter@5.3.1':
+    resolution: {integrity: sha512-RaUCOltVCcHt10SO6RK5+93r+TfQkvgqZNetztdxEfEwb/+nLNGrDryDKg3giaDv5w5b9jL3WGFh4PIBUHhRHw==}
+
   '@fontsource/manrope@5.3.2':
     resolution: {integrity: sha512-XoKwTV3pk08nYlKOwqAIbKeqVUvAy5pmnZU2QzV4L7Jg1V9oyhGeXK23/+OeW80BEdmssChwp+uw1Tl2FGtJDQ==}
+
+  '@fontsource/nunito-sans@5.3.1':
+    resolution: {integrity: sha512-DYKA73P1FIQAJ38WMZc/5rKpmFd6DFFaSmTs40e98ksf3EaGoyAX7ATLWmmmA4SCKsi7aP0GPGuuaQJtAuoMHg==}
+
+  '@fontsource/plus-jakarta-sans@5.3.1':
+    resolution: {integrity: sha512-69CJHuzGRXTqjLASkPMomwWcv/DBC34jMnQulLyag+2hjfFtcCg8MwRcCgquIVRPx99AZq3rqvKBDOu8a/WCaQ==}
+
+  '@fontsource/roboto@5.3.1':
+    resolution: {integrity: sha512-tkzW42hwQnrcWdr3yjZldgTslD3z9l8z93BE478r/hAWTDKoq4fZR6tgAaGVheYH8j+M/ffa8R8iaDPsau2fyw==}
+
+  '@fontsource/ubuntu@5.3.1':
+    resolution: {integrity: sha512-AZ5H+B8rfUn9to13UsIG5olX+PX4f6kEMXqcHdL37n4cQqui8eL5aFvv/DnpLjJkpmZU4vK90yuUuGkUISlANQ==}
 
   '@hexagon/base64@1.1.28':
     resolution: {integrity: sha512-lhqDEAvWixy3bZ+UOYbPwUbBkwBq5C1LAJ/xPC8Oi+lL54oyakv/npbA0aU2hgCsx/1NUd4IBvV03+aUBWxerw==}
@@ -3277,7 +3319,21 @@ snapshots:
     optionalDependencies:
       '@noble/hashes': 2.5.0
 
+  '@fontsource/dm-sans@5.3.1': {}
+
+  '@fontsource/ibm-plex-sans@5.3.1': {}
+
+  '@fontsource/inter@5.3.1': {}
+
   '@fontsource/manrope@5.3.2': {}
+
+  '@fontsource/nunito-sans@5.3.1': {}
+
+  '@fontsource/plus-jakarta-sans@5.3.1': {}
+
+  '@fontsource/roboto@5.3.1': {}
+
+  '@fontsource/ubuntu@5.3.1': {}
 
   '@hexagon/base64@1.1.28': {}
 

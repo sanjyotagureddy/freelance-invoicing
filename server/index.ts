@@ -177,6 +177,25 @@ export function createApp(
 
   app.use(express.json({ limit: '4mb' }));
 
+  // Safe performance telemetry without sensitive payloads or query strings
+  app.use('/api', (req, res, next) => {
+    const startNs = process.hrtime.bigint();
+    const origEnd = res.end.bind(res);
+    res.end = ((...args: Parameters<typeof res.end>) => {
+      const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+      if (!res.headersSent) {
+        res.setHeader('X-Response-Time-Ms', elapsedMs.toFixed(1));
+      }
+      if (elapsedMs > 250 && process.env.NODE_ENV !== 'test') {
+        console.warn(
+          `[telemetry] slow API ${req.method} ${req.path} -> ${res.statusCode} (${elapsedMs.toFixed(1)}ms)`
+        );
+      }
+      return origEnd(...args);
+    }) as typeof res.end;
+    next();
+  });
+
   // Per-launch secret required on every /api request when configured (Electron mode)
   if (apiSecret) {
     app.use('/api', (req, res, next) => {

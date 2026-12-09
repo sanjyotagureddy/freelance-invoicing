@@ -455,6 +455,20 @@ export interface DashboardStatsDTO {
     remaining_balance_paise: number;
     status: string;
   }>;
+  recentPayments?: Array<{
+    id: number;
+    payment_date: string;
+    client_name: string;
+    amount_paise: number;
+    payment_mode: string;
+    reference_number: string | null;
+  }>;
+  collectionsTrend?: Array<{
+    month: string;
+    label: string;
+    collectedPaise: number;
+    paymentCount: number;
+  }>;
 }
 
 export interface InvoiceSignatureVerificationDTO {

@@ -1,13 +1,22 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bank,
   Buildings,
+  ChartBar,
+  FileText,
   FolderOpen,
+  GearSix,
+  HandCoins,
   House,
   Keyboard,
   List,
   LockKey,
+  MagnifyingGlass,
+  Percent,
   PlusCircle,
+  Receipt,
   ShieldCheck,
+  Users,
 } from '@phosphor-icons/react';
 import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -25,6 +34,7 @@ import {
 } from './api';
 import { AppLockScreen } from './components/AppLockScreen';
 import { AppSidebar, type TabId } from './components/AppSidebar';
+import { CommandPalette, type CommandPaletteItem } from './components/CommandPalette';
 import { DirectoryPickerDialog } from './components/DirectoryPickerDialog';
 import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
 import { InvoiceDetailModal } from './components/InvoiceDetailModal';
@@ -157,9 +167,16 @@ function AppShell() {
 
   const [detailInvoiceId, setDetailInvoiceId] = useState<number | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const createMenuRef = useRef<HTMLDivElement | null>(null);
   const gChordTimerRef = useRef<number | null>(null);
   const [invoiceRefreshKey, setInvoiceRefreshKey] = useState(0);
   const [newInvoiceTrigger, setNewInvoiceTrigger] = useState(0);
+  const [newQuoteTrigger, setNewQuoteTrigger] = useState(0);
+  const [newRecurringTrigger, setNewRecurringTrigger] = useState(0);
+  const [newPaymentTrigger, setNewPaymentTrigger] = useState(0);
+  const [newClientTrigger, setNewClientTrigger] = useState(0);
   const [reviseRequest, setReviseRequest] = useState<{
     invoiceId: number;
     mode?: 'revise' | 'duplicate' | 'next_month' | 'credit_note';
@@ -295,12 +312,7 @@ function AppShell() {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setActiveTab('invoices');
-        window.setTimeout(() => {
-          const el = document.querySelector<HTMLInputElement>('[data-search-input="true"]');
-          el?.focus();
-          el?.select();
-        }, 40);
+        setCommandPaletteOpen((prev) => !prev);
         return;
       }
 
@@ -344,19 +356,7 @@ function AppShell() {
 
       if (e.key === '/') {
         e.preventDefault();
-        const existingSearch = document.querySelector<HTMLInputElement>(
-          '[data-search-input="true"]'
-        );
-        if (existingSearch) {
-          existingSearch.focus();
-          existingSearch.select();
-        } else {
-          setActiveTab('invoices');
-          window.setTimeout(() => {
-            const el = document.querySelector<HTMLInputElement>('[data-search-input="true"]');
-            el?.focus();
-          }, 40);
-        }
+        setCommandPaletteOpen(true);
         return;
       }
 
@@ -365,6 +365,24 @@ function AppShell() {
           e.preventDefault();
           setActiveTab('invoices');
           setNewInvoiceTrigger((n) => n + 1);
+        }
+        return;
+      }
+
+      if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (user.role !== 'viewer') {
+          e.preventDefault();
+          setActiveTab('receivables');
+          setNewPaymentTrigger((n) => n + 1);
+        }
+        return;
+      }
+
+      if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (user.role !== 'viewer') {
+          e.preventDefault();
+          setActiveTab('setup');
+          setNewClientTrigger((n) => n + 1);
         }
       }
     };
@@ -406,39 +424,10 @@ function AppShell() {
     };
   }, [user, isLocked, autoLockMinutes, lockWorkspace]);
 
-  const recurringCheckedBizRef = useRef<Set<number>>(new Set());
-
   useEffect(() => {
     if (!user || !selectedBusinessId) return;
     void loadBusinessContext(selectedBusinessId);
-    if (
-      user.role !== 'viewer' &&
-      !user.mustChangePassword &&
-      !recurringCheckedBizRef.current.has(selectedBusinessId)
-    ) {
-      recurringCheckedBizRef.current.add(selectedBusinessId);
-      void apiRequest<{
-        count: number;
-        generated: Array<{ invoiceNumber: string; title: string }>;
-      }>(`/businesses/${selectedBusinessId}/recurring-invoices/run-due`, {
-        method: 'POST',
-        body: '{}',
-      })
-        .then((res) => {
-          if (res.count > 0) {
-            setInvoiceRefreshKey((k) => k + 1);
-            notify({
-              type: 'info',
-              title: `Generated ${res.count} Recurring Invoice Draft(s)`,
-              description: res.generated.map((g) => g.invoiceNumber).join(', '),
-            });
-          }
-        })
-        .catch(() => {
-          // Ignore startup recurring check errors (e.g. offline/uninitialized)
-        });
-    }
-  }, [user, selectedBusinessId, loadBusinessContext, notify]);
+  }, [user, selectedBusinessId, loadBusinessContext]);
 
   useEffect(() => {
     if (selectedBusinessId) {
@@ -512,6 +501,186 @@ function AppShell() {
       setLoadingDemo(false);
     }
   };
+
+  const commandItems = useMemo<CommandPaletteItem[]>(() => {
+    const items: CommandPaletteItem[] = [];
+    if (user && user.role !== 'viewer') {
+      items.push(
+        {
+          id: 'new-invoice',
+          group: 'Actions',
+          label: 'New Invoice',
+          description: 'Open the invoice builder for a new tax invoice',
+          keywords: 'create bill invoice',
+          shortcut: ['N'],
+          icon: <PlusCircle className="h-4 w-4" aria-hidden="true" />,
+          onSelect: () => {
+            setActiveTab('invoices');
+            setNewInvoiceTrigger((n) => n + 1);
+          },
+        },
+        {
+          id: 'record-payment',
+          group: 'Actions',
+          label: 'Record Payment',
+          description: 'Record a client payment and allocate across invoices',
+          keywords: 'receipt collect cash',
+          shortcut: ['P'],
+          icon: <HandCoins className="h-4 w-4" aria-hidden="true" />,
+          onSelect: () => {
+            setActiveTab('receivables');
+            setNewPaymentTrigger((n) => n + 1);
+          },
+        },
+        {
+          id: 'new-client',
+          group: 'Actions',
+          label: 'New Client',
+          description: 'Add a client with GSTIN, PAN, and TDS defaults',
+          keywords: 'customer party add',
+          shortcut: ['C'],
+          icon: <Users className="h-4 w-4" aria-hidden="true" />,
+          onSelect: () => {
+            setActiveTab('setup');
+            setNewClientTrigger((n) => n + 1);
+          },
+        }
+      );
+    }
+    items.push(
+      {
+        id: 'shortcuts',
+        group: 'Actions',
+        label: 'Keyboard Shortcuts',
+        description: 'View all keyboard shortcuts',
+        keywords: 'help keys hotkeys',
+        shortcut: ['?'],
+        icon: <Keyboard className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setShortcutsOpen(true),
+      },
+      {
+        id: 'lock',
+        group: 'Actions',
+        label: 'Lock Workspace',
+        description: 'Lock the workspace screen',
+        keywords: 'security pin',
+        shortcut: ['Ctrl', 'Shift', 'L'],
+        icon: <LockKey className="h-4 w-4" aria-hidden="true" />,
+        onSelect: lockWorkspace,
+      },
+      {
+        id: 'nav-overview',
+        group: 'Navigation',
+        label: 'Overview',
+        description: 'KPIs, attention items, and recent activity',
+        keywords: 'dashboard home',
+        shortcut: ['G', 'O'],
+        icon: <House className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('dashboard'),
+      },
+      {
+        id: 'nav-invoices',
+        group: 'Navigation',
+        label: 'Invoices',
+        description: 'Tax invoices, quotes, and recurring schedules',
+        keywords: 'billing quotes recurring',
+        shortcut: ['G', 'I'],
+        icon: <FileText className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('invoices'),
+      },
+      {
+        id: 'nav-receivables',
+        group: 'Navigation',
+        label: 'Payments & Receivables',
+        description: 'Overdue ageing, collections, and payment allocations',
+        keywords: 'outstanding ageing due',
+        shortcut: ['G', 'R'],
+        icon: <HandCoins className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('receivables'),
+      },
+      {
+        id: 'nav-clients',
+        group: 'Navigation',
+        label: 'Clients & Services',
+        description: 'Client directory, services catalog, and templates',
+        keywords: 'catalog customers items',
+        shortcut: ['G', 'C'],
+        icon: <Users className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('setup'),
+      },
+      {
+        id: 'nav-gst',
+        group: 'Navigation',
+        label: 'GST',
+        description: 'GST registration, defaults, and rate rules',
+        keywords: 'tax sac igst cgst sgst',
+        shortcut: ['G', 'G'],
+        icon: <Percent className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('gst'),
+      },
+      {
+        id: 'nav-tds',
+        group: 'Navigation',
+        label: 'TDS',
+        description: 'TDS ledger, Form 16A certificates, and rules',
+        keywords: '194j 194c tax',
+        shortcut: ['G', 'T'],
+        icon: <Receipt className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('tds'),
+      },
+      {
+        id: 'nav-banking',
+        group: 'Navigation',
+        label: 'Banking',
+        description: 'Encrypted business bank accounts',
+        keywords: 'ifsc upi account',
+        shortcut: ['G', 'B'],
+        icon: <Bank className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('banking'),
+      },
+      {
+        id: 'nav-reports',
+        group: 'Navigation',
+        label: 'Reports',
+        description: 'Revenue, GSTR-1, TDS, and receivables exports',
+        keywords: 'csv pdf export summary',
+        shortcut: ['G', 'P'],
+        icon: <ChartBar className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('reports'),
+      },
+      {
+        id: 'nav-businesses',
+        group: 'Navigation',
+        label: 'Businesses',
+        description: 'Manage business entities and access',
+        keywords: 'tenant entity',
+        icon: <Buildings className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('businesses'),
+      },
+      {
+        id: 'nav-settings',
+        group: 'Navigation',
+        label: 'Settings & Security',
+        description: 'Profile, password, PIN, theme, and density',
+        keywords: 'preferences theme dark',
+        shortcut: ['G', 'S'],
+        icon: <GearSix className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('settings'),
+      }
+    );
+    if (user?.role === 'admin') {
+      items.push({
+        id: 'nav-backup',
+        group: 'Navigation',
+        label: 'Backup & Recovery',
+        description: 'Encrypted local backups and restore',
+        keywords: 'restore key',
+        icon: <FolderOpen className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => setActiveTab('backup'),
+      });
+    }
+    return items;
+  }, [user, setActiveTab, lockWorkspace]);
 
   if (booting) {
     return (
@@ -701,20 +870,116 @@ function AppShell() {
               <span>Works offline</span>
             </Badge>
 
-            {activeTab !== 'invoices' && user.role !== 'viewer' && (
-              <Button
-                size="sm"
-                variant="primary"
-                title="Create new invoice (N or Alt+N)"
-                onClick={() => {
-                  setActiveTab('invoices');
-                  setNewInvoiceTrigger((n) => n + 1);
-                }}
-              >
-                <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>New Invoice</span>
-              </Button>
+            {user.role !== 'viewer' && (
+              <div ref={createMenuRef} className="relative">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  aria-haspopup="menu"
+                  aria-expanded={createMenuOpen}
+                  title="Quick create (Invoice, Client, Payment, Quote, Recurring)"
+                  onClick={() => setCreateMenuOpen((prev) => !prev)}
+                  onBlur={(e) => {
+                    if (!e.currentTarget.parentElement?.contains(e.relatedTarget as Node | null)) {
+                      setCreateMenuOpen(false);
+                    }
+                  }}
+                >
+                  <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Create</span>
+                </Button>
+                {createMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Global create actions"
+                    className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] py-1.5 shadow-[var(--bl-shadow-md)] text-xs animate-dialog-in"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)]"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setCreateMenuOpen(false);
+                        navigate('/invoices/new');
+                        setNewInvoiceTrigger((n) => n + 1);
+                      }}
+                    >
+                      <span>New Invoice</span>
+                      <kbd className="font-mono text-[10px] text-[var(--text-muted)]">N</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)]"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setCreateMenuOpen(false);
+                        setActiveTab('setup');
+                        setNewClientTrigger((n) => n + 1);
+                      }}
+                    >
+                      <span>New Client</span>
+                      <kbd className="font-mono text-[10px] text-[var(--text-muted)]">C</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)]"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setCreateMenuOpen(false);
+                        setActiveTab('receivables');
+                        setNewPaymentTrigger((n) => n + 1);
+                      }}
+                    >
+                      <span>Record Payment</span>
+                      <kbd className="font-mono text-[10px] text-[var(--text-muted)]">P</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)]"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setCreateMenuOpen(false);
+                        setActiveTab('invoices');
+                        setNewQuoteTrigger((n) => n + 1);
+                      }}
+                    >
+                      <span>New Quote / Proforma</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)]"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setCreateMenuOpen(false);
+                        setActiveTab('invoices');
+                        setNewRecurringTrigger((n) => n + 1);
+                      }}
+                    >
+                      <span>New Recurring Schedule</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
+
+            <Button
+              size="sm"
+              variant="outline"
+              title="Command palette & search (/ or Ctrl+K)"
+              aria-label="Open command palette"
+              onClick={() => setCommandPaletteOpen(true)}
+            >
+              <MagnifyingGlass className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden md:inline">Search</span>
+              <kbd className="hidden xl:inline rounded border border-[var(--border-default)] bg-[var(--bg-surface-muted)] px-1 py-0.2 font-mono text-[10px] text-[var(--text-muted)]">
+                /
+              </kbd>
+            </Button>
 
             <Button
               size="sm"
@@ -1041,9 +1306,18 @@ function AppShell() {
                     refreshTrigger={invoiceRefreshKey}
                     reviseRequest={reviseRequest}
                     newInvoiceTrigger={newInvoiceTrigger}
+                    newQuoteTrigger={newQuoteTrigger}
+                    newRecurringTrigger={newRecurringTrigger}
                     initialStatusFilter={initialStatusFilter}
                     initialFromDate={initialFromDate}
                     initialToDate={initialToDate}
+                    initialSubTab={
+                      location.pathname.startsWith('/quotes')
+                        ? 'quotes'
+                        : location.pathname.startsWith('/recurring')
+                          ? 'recurring'
+                          : 'invoices'
+                    }
                     filterSyncKey={location.search}
                     readOnly={user.role === 'viewer'}
                     onNavigate={(path) => navigate(path)}
@@ -1058,6 +1332,7 @@ function AppShell() {
                 bankAccounts={bankAccounts}
                 canWrite={user.role !== 'viewer'}
                 onOpenInvoice={openInvoice}
+                openPaymentTrigger={newPaymentTrigger}
               />
             )}
 
@@ -1114,6 +1389,11 @@ function AppShell() {
                     bankAccounts={bankAccounts}
                     onRefresh={() => void loadBusinessContext(selectedBusinessId)}
                     onOpenClient={(id) => navigate(`/clients/${id}`)}
+                    openClientTrigger={newClientTrigger}
+                    initialSubTab={
+                      location.pathname.startsWith('/services') ? 'services' : 'clients'
+                    }
+                    onNavigate={(path) => navigate(path)}
                   />
                 );
               })()}
@@ -1191,6 +1471,12 @@ function AppShell() {
             });
           }
         }}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+        items={commandItems}
       />
 
       <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />

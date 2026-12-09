@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.0.4] - 2026-12-09
+
+### Financial & Tax Correctness
+
+- **Credit Notes & Balances:** Issuing, revising, or cancelling a Credit Note now recomputes the original invoice's `remaining_balance_paise` and status; added Credit Note guards blocking cumulative notes >100%, notes dated before the original invoice, mismatched place of supply, and cancelling original invoices with active Credit Notes.
+- **Credit Note TDS & Dashboard Netting:** Credit Notes now inherit/gate TDS applicability from the original invoice (preventing TDS on below-threshold notes) and net properly in Dashboard TDS Pending queries.
+- **Reverse Charge (RCM):** Excluded GST from payable invoice totals (`gross_invoice_amount_paise` and `net_payable_paise`) while continuing to disclose GST amounts on RCM invoices.
+
+### Experience, Accessibility & Architecture
+
+- **Shell, Overview & Navigation:** Added Global Create menu, stale business-switch request cancellation, Command Palette (`/` or `Ctrl+K`) with keyboard shortcuts (`N`, `P`, `C`, `G → O/I/R`), 6-month collections trend (Chart/Table), Recent Payments, and first-use checklist.
+- **Invoices & Catalogs:** Added Invoice Saved Views (`All`, `Drafts`, `Awaiting Payment`, `Overdue`, `Partially Paid`, `Paid`, `Cancelled`), filter-aware KPIs, Summary & Review modal with section jumps, list-first + modal create/edit for Clients, Services, Banking, GST, and TDS, plus bundled `SFS-2026-27-0001` sample PDFs for template previews.
+- **Visual System & Backend:** Fixed WCAG contrast tokens across all 5 themes, added `AnimatedNumber` count-up/down transitions and tactile button/tab/dialog animations, added server-side invoice pagination (`GET /businesses/:businessId/invoices`), and added safe API timing telemetry.
+
 ## [1.0.3] - 2026-12-09
 
 ### UI Redesign & Brand System

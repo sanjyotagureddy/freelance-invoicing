@@ -12,9 +12,11 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: ShortcutRow[] }> = [
   {
     title: 'Actions',
     items: [
-      { keys: ['Ctrl / ⌘', 'K'], label: 'Focus invoice search' },
-      { keys: ['/'], label: 'Search current view' },
-      { keys: ['N'], label: 'Create new invoice' },
+      { keys: ['Ctrl / ⌘', 'K'], label: 'Open command palette' },
+      { keys: ['/'], label: 'Open global search & command palette' },
+      { keys: ['N'], label: 'New invoice' },
+      { keys: ['P'], label: 'Record payment' },
+      { keys: ['C'], label: 'New client' },
       { keys: ['Ctrl', 'Shift', 'L'], label: 'Lock workspace (when Quick Lock enabled)' },
       { keys: ['?'], label: 'Show keyboard shortcuts' },
       { keys: ['Esc'], label: 'Close open dialog or drawer' },

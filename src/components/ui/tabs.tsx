@@ -80,7 +80,7 @@ export function TabsList<T extends string>({
             onClick={() => onChange(item.id)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 motion-reduce:transition-none',
+              'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]',
               active
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm border border-[var(--border-default)]'
@@ -125,7 +125,7 @@ export function TabsPanel({
       role="tabpanel"
       aria-labelledby={getTabDomId(baseId, id)}
       tabIndex={0}
-      className={cn('focus:outline-none', className)}
+      className={cn('focus:outline-none animate-tab-in', className)}
     >
       {children}
     </div>

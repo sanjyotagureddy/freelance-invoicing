@@ -17,7 +17,7 @@ export const Label = React.forwardRef<
 Label.displayName = 'Label';
 
 const controlBase =
-  'h-[var(--density-control-height)] w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 motion-reduce:transition-none focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)] focus:border-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50';
+  'h-[var(--density-control-height)] w-full rounded-lg border border-[var(--input-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 motion-reduce:transition-none focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)] focus:border-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50';
 
 export const Input = React.forwardRef<
   HTMLInputElement,

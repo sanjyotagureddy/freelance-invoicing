@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { FileText, GearSix, Users } from '@phosphor-icons/react';
 import type {
   BankAccountPublic,
@@ -25,6 +25,9 @@ interface Props {
   bankAccounts: BankAccountPublic[];
   onRefresh: () => void;
   onOpenClient?: (clientId: number) => void;
+  openClientTrigger?: number;
+  initialSubTab?: 'clients' | 'services' | 'templates';
+  onNavigate?: (path: string) => void;
 }
 
 export const SetupTab: React.FC<Props> = ({
@@ -37,10 +40,23 @@ export const SetupTab: React.FC<Props> = ({
   bankAccounts,
   onRefresh,
   onOpenClient,
+  openClientTrigger,
+  initialSubTab = 'clients',
+  onNavigate,
 }) => {
   const tabsId = useId();
-  const [subTab, setSubTab] = useState<'clients' | 'services' | 'templates'>('clients');
+  const [subTab, setSubTab] = useState<'clients' | 'services' | 'templates'>(initialSubTab);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  useEffect(() => {
+    if (openClientTrigger && openClientTrigger > 0) {
+      setSubTab('clients');
+    }
+  }, [openClientTrigger]);
 
   return (
     <div className="space-y-5">
@@ -50,7 +66,11 @@ export const SetupTab: React.FC<Props> = ({
         baseId={tabsId}
         ariaLabel="Clients, Services and Templates"
         value={subTab}
-        onChange={setSubTab}
+        onChange={(next) => {
+          setSubTab(next);
+          if (next === 'clients') onNavigate?.('/clients');
+          else if (next === 'services') onNavigate?.('/services');
+        }}
         items={[
           {
             id: 'clients',
@@ -84,6 +104,7 @@ export const SetupTab: React.FC<Props> = ({
             onRefresh={onRefresh}
             onMessage={setMsg}
             onOpenClient={onOpenClient}
+            openCreateTrigger={openClientTrigger}
           />
         </TabsPanel>
       )}
@@ -105,6 +126,7 @@ export const SetupTab: React.FC<Props> = ({
           <TemplatesSection
             businessId={businessId}
             templates={templates}
+            sampleClientId={clients[0]?.id ?? null}
             onRefresh={onRefresh}
             onMessage={setMsg}
           />

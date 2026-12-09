@@ -14,6 +14,7 @@ import {
   createInvoice,
   getInvoiceDetail,
   listInvoices,
+  listInvoicesWithPagination,
   previewInvoiceCalculation,
   recordInvoicePayment,
   reverseInvoicePayment,
@@ -155,6 +156,22 @@ export function registerInvoiceRoutes(router: express.Router, ctx: DbContext): v
   router.get('/businesses/:businessId/invoices', (req, res) => {
     try {
       const businessId = parseId(req.params.businessId);
+      const hasPagination = req.query.page !== undefined || req.query.pageSize !== undefined;
+      if (hasPagination) {
+        const result = listInvoicesWithPagination(ctx.db, businessId, {
+          page: req.query.page ? Number(req.query.page) : 1,
+          pageSize: req.query.pageSize ? Number(req.query.pageSize) : 25,
+          status: typeof req.query.status === 'string' ? req.query.status : undefined,
+          clientId: req.query.clientId ? Number(req.query.clientId) : undefined,
+          fromDate: typeof req.query.from === 'string' ? req.query.from : undefined,
+          toDate: typeof req.query.to === 'string' ? req.query.to : undefined,
+          search: typeof req.query.search === 'string' ? req.query.search : undefined,
+          sortBy: typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined,
+          sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
+        });
+        res.json(result);
+        return;
+      }
       const invoices = listInvoices(ctx.db, businessId);
       res.json({ invoices });
     } catch (err: unknown) {

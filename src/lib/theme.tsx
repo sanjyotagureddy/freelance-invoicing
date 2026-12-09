@@ -17,6 +17,93 @@ export interface ThemeMeta {
 export type Density = 'compact' | 'comfortable' | 'spacious';
 const DENSITY_KEY = 'lekhyra_density';
 
+export type AppFont =
+  | 'manrope'
+  | 'inter'
+  | 'ibm-plex-sans'
+  | 'plus-jakarta-sans'
+  | 'dm-sans'
+  | 'nunito-sans'
+  | 'roboto'
+  | 'ubuntu';
+const FONT_KEY = 'lekhyra_font';
+
+export type AppFontSize = 'sm' | 'md' | 'lg';
+const FONT_SIZE_KEY = 'lekhyra_font_size';
+
+export type AppFontWeight = 'regular' | 'medium' | 'semibold';
+const FONT_WEIGHT_KEY = 'lekhyra_font_weight';
+
+export const FONT_SIZE_MAP: Record<AppFontSize, { label: string; rootPx: string }> = {
+  sm: { label: 'Small (14.5px)', rootPx: '14.5px' },
+  md: { label: 'Default (16px)', rootPx: '16px' },
+  lg: { label: 'Large (17.5px)', rootPx: '17.5px' },
+};
+
+export const FONT_WEIGHT_MAP: Record<AppFontWeight, { label: string; weight: string }> = {
+  regular: { label: 'Regular (400)', weight: '400' },
+  medium: { label: 'Medium (500)', weight: '500' },
+  semibold: { label: 'Semibold (600)', weight: '600' },
+};
+
+export interface FontMeta {
+  id: AppFont;
+  label: string;
+  description: string;
+  stack: string;
+}
+
+export const FONT_OPTIONS: FontMeta[] = [
+  {
+    id: 'manrope',
+    label: 'Manrope',
+    description: 'Default geometric sans — balanced for dashboards and ₹ figures',
+    stack: "'Manrope', 'Segoe UI', system-ui, sans-serif",
+  },
+  {
+    id: 'inter',
+    label: 'Inter',
+    description: 'High-legibility UI & tabular numbers for dense financial tables',
+    stack: "'Inter', 'Segoe UI', system-ui, sans-serif",
+  },
+  {
+    id: 'ibm-plex-sans',
+    label: 'IBM Plex Sans',
+    description: 'Crisp accounting & ledger typeface with clear digit distinction',
+    stack: "'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif",
+  },
+  {
+    id: 'plus-jakarta-sans',
+    label: 'Plus Jakarta Sans',
+    description: 'Modern, warm studio sans for calm workspace ergonomics',
+    stack: "'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif",
+  },
+  {
+    id: 'dm-sans',
+    label: 'DM Sans',
+    description: 'Crisp fintech geometric sans with clean spacing at small sizes',
+    stack: "'DM Sans', 'Segoe UI', system-ui, sans-serif",
+  },
+  {
+    id: 'nunito-sans',
+    label: 'Nunito Sans',
+    description: 'Balanced humanist sans for long invoices and dense tables',
+    stack: "'Nunito Sans', 'Segoe UI', system-ui, sans-serif",
+  },
+  {
+    id: 'roboto',
+    label: 'Roboto',
+    description: 'Clean, neutral Google sans built for crisp UIs and numeric clarity',
+    stack: "'Roboto', 'Segoe UI', system-ui, sans-serif",
+  },
+  {
+    id: 'ubuntu',
+    label: 'Ubuntu',
+    description: 'Distinctive humanist sans with smooth curves and readable figures',
+    stack: "'Ubuntu', 'Segoe UI', system-ui, sans-serif",
+  },
+];
+
 export const DEFAULT_THEME: Theme = 'forest';
 
 export const THEME_OPTIONS: ThemeMeta[] = [
@@ -100,14 +187,26 @@ const ThemeContext = createContext<{
   theme: Theme;
   themeMeta: ThemeMeta;
   density: Density;
+  font: AppFont;
+  fontSize: AppFontSize;
+  fontWeight: AppFontWeight;
   setTheme: (theme: Theme) => void;
   setDensity: (density: Density) => void;
+  setFont: (font: AppFont) => void;
+  setFontSize: (size: AppFontSize) => void;
+  setFontWeight: (weight: AppFontWeight) => void;
 }>({
   theme: DEFAULT_THEME,
   themeMeta: THEME_OPTIONS[0],
   density: 'compact',
+  font: 'manrope',
+  fontSize: 'md',
+  fontWeight: 'regular',
   setTheme: () => {},
   setDensity: () => {},
+  setFont: () => {},
+  setFontSize: () => {},
+  setFontWeight: () => {},
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
@@ -119,6 +218,51 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
     return 'compact';
+  });
+
+  const [font, setFontState] = useState<AppFont>(() => {
+    try {
+      const saved = localStorage.getItem(FONT_KEY);
+      if (
+        saved === 'manrope' ||
+        saved === 'inter' ||
+        saved === 'ibm-plex-sans' ||
+        saved === 'plus-jakarta-sans' ||
+        saved === 'dm-sans' ||
+        saved === 'nunito-sans' ||
+        saved === 'roboto' ||
+        saved === 'ubuntu'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'manrope';
+  });
+
+  const setFont = (nextFont: AppFont) => {
+    setFontState(nextFont);
+  };
+
+  const [fontSize, setFontSize] = useState<AppFontSize>(() => {
+    try {
+      const saved = localStorage.getItem(FONT_SIZE_KEY);
+      if (saved === 'sm' || saved === 'md' || saved === 'lg') return saved;
+    } catch {
+      // ignore
+    }
+    return 'md';
+  });
+
+  const [fontWeight, setFontWeight] = useState<AppFontWeight>(() => {
+    try {
+      const saved = localStorage.getItem(FONT_WEIGHT_KEY);
+      if (saved === 'regular' || saved === 'medium' || saved === 'semibold') return saved;
+    } catch {
+      // ignore
+    }
+    return 'regular';
   });
 
   const [theme, setThemeState] = useState<Theme>(() => {
@@ -160,8 +304,56 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [density]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.font = font;
+    const fontMeta = FONT_OPTIONS.find((f) => f.id === font) || FONT_OPTIONS[0];
+    root.style.setProperty('--font-sans', fontMeta.stack);
+    try {
+      localStorage.setItem(FONT_KEY, font);
+    } catch {
+      // ignore
+    }
+  }, [font]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.fontSize = fontSize;
+    root.style.fontSize = FONT_SIZE_MAP[fontSize].rootPx;
+    try {
+      localStorage.setItem(FONT_SIZE_KEY, fontSize);
+    } catch {
+      // ignore
+    }
+  }, [fontSize]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.fontWeight = fontWeight;
+    root.style.setProperty('--font-weight-body', FONT_WEIGHT_MAP[fontWeight].weight);
+    try {
+      localStorage.setItem(FONT_WEIGHT_KEY, fontWeight);
+    } catch {
+      // ignore
+    }
+  }, [fontWeight]);
+
   return (
-    <ThemeContext.Provider value={{ theme, themeMeta, density, setTheme, setDensity }}>
+    <ThemeContext.Provider
+      value={{
+        theme,
+        themeMeta,
+        density,
+        font,
+        fontSize,
+        fontWeight,
+        setTheme,
+        setDensity,
+        setFont,
+        setFontSize,
+        setFontWeight,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );

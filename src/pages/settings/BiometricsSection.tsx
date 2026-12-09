@@ -215,7 +215,7 @@ export const BiometricsSection: React.FC<BiometricsSectionProps> = ({
   };
 
   return (
-    <div className="space-y-4 max-w-2xl">
+    <div className="space-y-4">
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">

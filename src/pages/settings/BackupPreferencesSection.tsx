@@ -76,7 +76,7 @@ export const BackupPreferencesSection: React.FC<BackupPreferencesSectionProps> =
   };
 
   return (
-    <Card className="max-w-2xl">
+    <Card>
       <CardHeader>
         <CardTitle>Automatic Backup Configuration</CardTitle>
         <CardDescription>

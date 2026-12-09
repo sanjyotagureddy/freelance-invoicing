@@ -285,65 +285,67 @@ export const SettingsPage: React.FC<Props> = ({
         </nav>
 
         <div id={tabsId} className="lg:col-span-9 min-w-0">
-          {subTab === 'profile' && (
-            <ProfileSection
-              currentUser={currentUser}
-              onUserUpdated={(next) => onUserUpdated?.(next)}
-            />
-          )}
+          <div key={subTab} className="animate-tab-in">
+            {subTab === 'profile' && (
+              <ProfileSection
+                currentUser={currentUser}
+                onUserUpdated={(next) => onUserUpdated?.(next)}
+              />
+            )}
 
-          {subTab === 'display' && <DisplayPreferencesSection />}
+            {subTab === 'display' && <DisplayPreferencesSection />}
 
-          {subTab === 'backup' && (
-            <BackupPreferencesSection
-              isAdmin={isAdmin}
-              settings={settings}
-              onSettingsUpdated={onSettingsUpdated}
-            />
-          )}
+            {subTab === 'backup' && (
+              <BackupPreferencesSection
+                isAdmin={isAdmin}
+                settings={settings}
+                onSettingsUpdated={onSettingsUpdated}
+              />
+            )}
 
-          {subTab === 'biometrics' && (
-            <BiometricsSection
-              currentUser={currentUser}
-              hwSupported={hwSupported}
-              passkeys={passkeys}
-              onReload={loadBiometrics}
-              settings={settings}
-              onUserUpdated={onUserUpdated}
-              onSettingsUpdated={onSettingsUpdated}
-            />
-          )}
+            {subTab === 'biometrics' && (
+              <BiometricsSection
+                currentUser={currentUser}
+                hwSupported={hwSupported}
+                passkeys={passkeys}
+                onReload={loadBiometrics}
+                settings={settings}
+                onUserUpdated={onUserUpdated}
+                onSettingsUpdated={onSettingsUpdated}
+              />
+            )}
 
-          {subTab === 'about' && <AboutLegalSection onOpenLegalDoc={setLegalDoc} />}
+            {subTab === 'about' && <AboutLegalSection onOpenLegalDoc={setLegalDoc} />}
 
-          {subTab === 'users' && isAdmin && (
-            <UsersManagementSection
-              currentUser={currentUser}
-              users={users}
-              onReload={loadAdminData}
-            />
-          )}
+            {subTab === 'users' && isAdmin && (
+              <UsersManagementSection
+                currentUser={currentUser}
+                users={users}
+                onReload={loadAdminData}
+              />
+            )}
 
-          {subTab === 'audit' && isAdmin && (
-            <AuditTrailSection
-              logs={auditLogs}
-              total={auditTotal}
-              page={auditPage}
-              pageSize={auditPageSize}
-              search={auditSearch}
-              chainStatus={auditChainStatus}
-              onSearchChange={(nextQ) => {
-                setAuditSearch(nextQ);
-                void loadAuditLogs(1, auditPageSize, nextQ);
-              }}
-              onPageChange={(next) => void loadAuditLogs(next, auditPageSize, auditSearch)}
-              onPageSizeChange={(nextSize) => {
-                setAuditPageSize(nextSize);
-                void loadAuditLogs(1, nextSize, auditSearch);
-              }}
-              onRefresh={() => void loadAuditLogs()}
-            />
-          )}
+            {subTab === 'audit' && isAdmin && (
+              <AuditTrailSection
+                logs={auditLogs}
+                total={auditTotal}
+                page={auditPage}
+                pageSize={auditPageSize}
+                search={auditSearch}
+                chainStatus={auditChainStatus}
+                onSearchChange={(nextQ) => {
+                  setAuditSearch(nextQ);
+                  void loadAuditLogs(1, auditPageSize, nextQ);
+                }}
+                onPageChange={(next) => void loadAuditLogs(next, auditPageSize, auditSearch)}
+                onPageSizeChange={(nextSize) => {
+                  setAuditPageSize(nextSize);
+                  void loadAuditLogs(1, nextSize, auditSearch);
+                }}
+                onRefresh={() => void loadAuditLogs()}
+              />
+            )}
+          </div>
         </div>
       </div>
 

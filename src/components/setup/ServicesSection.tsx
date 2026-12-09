@@ -18,8 +18,10 @@ import { paiseToInput, parseRupeesToPaise } from '../../utils/format';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
 import { EmptyState } from '../ui/empty-state';
 import { Input, Label, Select } from '../ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
 
 interface ServicesSectionProps {
   businessId: number;
@@ -36,6 +38,7 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
   onRefresh,
   onMessage,
 }) => {
+  const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingService, setEditingService] = useState<ServiceItem | null>(null);
   const [sName, setSName] = useState('');
   const [sDesc, setSDesc] = useState('');
@@ -51,6 +54,7 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'ARCHIVED'>('ALL');
 
   useEffect(() => {
+    setIsFormOpen(false);
     setEditingService(null);
   }, [businessId]);
 
@@ -62,6 +66,12 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
     setPriceDrafts(next);
   }, [services]);
 
+  const openCreateModal = () => {
+    resetServiceForm();
+    onMessage(null);
+    setIsFormOpen(true);
+  };
+
   const startEditService = (s: ServiceItem) => {
     setEditingService(s);
     setSName(s.name);
@@ -72,9 +82,11 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
     setSGstRateId(s.gst_rate_id ? String(s.gst_rate_id) : '');
     setSTaxability(s.gst_taxability);
     onMessage(null);
+    setIsFormOpen(true);
   };
 
   const resetServiceForm = () => {
+    setIsFormOpen(false);
     setEditingService(null);
     setSName('');
     setSDesc('');
@@ -177,21 +189,204 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
   });
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-      <Card className="xl:col-span-5">
-        <CardHeader>
-          <CardTitle>
-            {editingService
-              ? `Configure Item: ${editingService.name}`
-              : 'Add Service, Charge or Expense'}
-          </CardTitle>
-          <CardDescription>
-            Pre-configured Consultant Charges, Special Charges, Food &amp; Travel items can be
-            edited here or new presets added.
-          </CardDescription>
+    <>
+      <Card className="max-w-6xl">
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <CardTitle>Services, Charges &amp; Expenses ({services.length})</CardTitle>
+            <CardDescription>
+              Edit any tenant default rate inline in ₹ below, or click Edit for full SAC &amp; tax
+              rules
+            </CardDescription>
+          </div>
+          <Button variant="primary" onClick={openCreateModal}>
+            <PlusCircle className="h-4 w-4" aria-hidden="true" />
+            <span>Add Service</span>
+          </Button>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={saveService} className="space-y-4">
+        <CardContent className="pt-0 space-y-4">
+          {services.length > 0 && (
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <MagnifyingGlass
+                  className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <Input
+                  id="service-directory-search"
+                  aria-label="Search services"
+                  className="pl-9"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search by item name, description, or SAC code..."
+                />
+              </div>
+              <Select
+                aria-label="Filter by item kind"
+                className="sm:w-36"
+                value={kindFilter}
+                onChange={(e) => setKindFilter(e.target.value as 'ALL' | 'SERVICE' | 'EXPENSE')}
+              >
+                <option value="ALL">All Types</option>
+                <option value="SERVICE">Services</option>
+                <option value="EXPENSE">Expenses</option>
+              </Select>
+              <Select
+                aria-label="Filter by item status"
+                className="sm:w-36"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'ARCHIVED')}
+              >
+                <option value="ALL">All Status</option>
+                <option value="ACTIVE">Active</option>
+                <option value="ARCHIVED">Archived</option>
+              </Select>
+            </div>
+          )}
+
+          {services.length === 0 ? (
+            <EmptyState
+              icon={<GearSix className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+              title="No services configured"
+              description="Add recurring services or expense items with SAC codes and default pricing."
+              action={
+                <Button variant="primary" onClick={openCreateModal}>
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                  <span>Add Service</span>
+                </Button>
+              }
+            />
+          ) : filteredServices.length === 0 ? (
+            <EmptyState
+              icon={<GearSix className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+              title="No matching items"
+              description="Try clearing your search query or filters."
+            />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Service / Item</TableHead>
+                  <TableHead>Type</TableHead>
+                  <TableHead>SAC</TableHead>
+                  <TableHead>Taxability</TableHead>
+                  <TableHead align="right">Default Rate (₹)</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredServices.map((s) => {
+                  const draft = priceDrafts[s.id] ?? paiseToInput(s.default_unit_price_paise);
+                  const cleaned = draft.replace(/,/g, '').trim();
+                  const isDirty =
+                    /^\d+(?:\.\d{1,2})?$/.test(cleaned) &&
+                    parseRupeesToPaise(cleaned) !== s.default_unit_price_paise;
+                  return (
+                    <TableRow key={s.id}>
+                      <TableCell className="max-w-xs">
+                        <div className="font-semibold text-[var(--text-primary)]">{s.name}</div>
+                        {s.description && (
+                          <div className="text-xs text-[var(--text-secondary)] truncate">
+                            {s.description}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={s.item_kind === 'EXPENSE' ? 'amber' : 'info'}>
+                          {s.item_kind === 'EXPENSE' ? 'Expense' : 'Service'}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs text-[var(--text-secondary)]">
+                        {s.sac_code || '—'}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="neutral">{s.gst_taxability}</Badge>
+                      </TableCell>
+                      <TableCell align="right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <span className="text-xs text-[var(--text-muted)]">₹</span>
+                          <Input
+                            aria-label={`Default rate for ${s.name}`}
+                            className="w-24 h-8 text-right font-mono text-xs"
+                            value={draft}
+                            onChange={(e) =>
+                              setPriceDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && isDirty) {
+                                e.preventDefault();
+                                void saveQuickServicePrice(s);
+                              }
+                            }}
+                          />
+                          {isDirty && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={savingServiceId === s.id}
+                              onClick={() => void saveQuickServicePrice(s)}
+                            >
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{savingServiceId === s.id ? 'Saving...' : 'Save'}</span>
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={s.is_active === 1 ? 'success' : 'neutral'}>
+                          {s.is_active === 1 ? 'Active' : 'Archived'}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                          <Button
+                            size="sm"
+                            variant={editingService?.id === s.id ? 'primary' : 'outline'}
+                            onClick={() => startEditService(s)}
+                          >
+                            <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void toggleServiceActive(s)}
+                          >
+                            <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{s.is_active === 1 ? 'Archive' : 'Restore'}</span>
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog
+        open={isFormOpen}
+        onOpenChange={(open) => {
+          if (!open) resetServiceForm();
+        }}
+        labelledBy="service-form-dialog-title"
+        maxWidthClassName="max-w-xl"
+      >
+        <DialogHeader
+          titleId="service-form-dialog-title"
+          title={
+            editingService
+              ? `Configure Item: ${editingService.name}`
+              : 'Add Service, Charge or Expense'
+          }
+          subtitle="Pre-configured Consultant Charges, Special Charges, Food & Travel items can be edited here or new presets added."
+          onClose={resetServiceForm}
+        />
+        <form onSubmit={saveService}>
+          <DialogBody className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <Label htmlFor="s-name">Item Name *</Label>
@@ -277,167 +472,22 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
                 </Select>
               </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="primary" type="submit">
-                {editingService ? (
-                  <Check className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                )}
-                <span>{editingService ? 'Save Changes' : 'Add Service'}</span>
-              </Button>
-              {editingService && (
-                <Button type="button" variant="outline" onClick={resetServiceForm}>
-                  Cancel Edit
-                </Button>
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={resetServiceForm}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit">
+              {editingService ? (
+                <Check className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <PlusCircle className="h-4 w-4" aria-hidden="true" />
               )}
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-
-      <Card className="xl:col-span-7">
-        <CardHeader>
-          <CardTitle>Services, Charges &amp; Expenses ({services.length})</CardTitle>
-          <CardDescription>
-            Edit any tenant default rate inline in ₹ below, or click Edit for full SAC &amp; tax
-            rules
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-0 space-y-4">
-          {services.length > 0 && (
-            <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
-                <MagnifyingGlass
-                  className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <Input
-                  id="service-directory-search"
-                  aria-label="Search services"
-                  className="pl-9"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search by item name, description, or SAC code..."
-                />
-              </div>
-              <Select
-                aria-label="Filter by item kind"
-                className="sm:w-36"
-                value={kindFilter}
-                onChange={(e) => setKindFilter(e.target.value as 'ALL' | 'SERVICE' | 'EXPENSE')}
-              >
-                <option value="ALL">All Types</option>
-                <option value="SERVICE">Services</option>
-                <option value="EXPENSE">Expenses</option>
-              </Select>
-              <Select
-                aria-label="Filter by item status"
-                className="sm:w-36"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'ARCHIVED')}
-              >
-                <option value="ALL">All Status</option>
-                <option value="ACTIVE">Active</option>
-                <option value="ARCHIVED">Archived</option>
-              </Select>
-            </div>
-          )}
-
-          {services.length === 0 ? (
-            <EmptyState
-              icon={<GearSix className="h-6 w-6" weight="duotone" aria-hidden="true" />}
-              title="No services configured"
-              description="Add recurring services with SAC codes and default pricing on the left."
-            />
-          ) : filteredServices.length === 0 ? (
-            <EmptyState
-              icon={<GearSix className="h-6 w-6" weight="duotone" aria-hidden="true" />}
-              title="No matching items"
-              description="Try clearing your search query or filters."
-            />
-          ) : (
-            <div className="divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
-              {filteredServices.map((s) => {
-                const draft = priceDrafts[s.id] ?? paiseToInput(s.default_unit_price_paise);
-                const cleaned = draft.replace(/,/g, '').trim();
-                const isDirty =
-                  /^\d+(?:\.\d{1,2})?$/.test(cleaned) &&
-                  parseRupeesToPaise(cleaned) !== s.default_unit_price_paise;
-                return (
-                  <div
-                    key={s.id}
-                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <strong className="text-sm text-[var(--text-primary)]">{s.name}</strong>
-                        <Badge variant={s.is_active === 1 ? 'success' : 'neutral'}>
-                          {s.is_active === 1 ? 'Active' : 'Archived'}
-                        </Badge>
-                        <Badge variant={s.item_kind === 'EXPENSE' ? 'amber' : 'info'}>
-                          {s.item_kind === 'EXPENSE' ? 'Expense' : 'Service'}
-                        </Badge>
-                        {s.sac_code && (
-                          <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
-                            SAC {s.sac_code}
-                          </span>
-                        )}
-                        <Badge variant="neutral">{s.gst_taxability}</Badge>
-                      </div>
-                      {s.description && (
-                        <div className="text-xs text-[var(--text-secondary)] mt-0.5 truncate">
-                          {s.description}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <div className="flex items-center gap-1">
-                        <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                          ₹
-                        </span>
-                        <Input
-                          aria-label={`Default rate for ${s.name}`}
-                          className="w-24 h-8 text-right font-mono text-xs"
-                          value={draft}
-                          onChange={(e) =>
-                            setPriceDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))
-                          }
-                        />
-                      </div>
-                      <Button
-                        size="sm"
-                        variant={isDirty ? 'primary' : 'outline'}
-                        disabled={savingServiceId === s.id}
-                        onClick={() => void saveQuickServicePrice(s)}
-                      >
-                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{savingServiceId === s.id ? 'Saving...' : 'Save Rate'}</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={editingService?.id === s.id ? 'primary' : 'outline'}
-                        onClick={() => startEditService(s)}
-                      >
-                        <PencilSimple className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Edit</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void toggleServiceActive(s)}
-                      >
-                        <Power className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{s.is_active === 1 ? 'Archive' : 'Restore'}</span>
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </div>
+              <span>{editingService ? 'Save Changes' : 'Add Service'}</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+    </>
   );
 };

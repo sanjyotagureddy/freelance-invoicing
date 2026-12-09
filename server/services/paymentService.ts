@@ -52,6 +52,22 @@ export function getInvoiceAllocatedTotalPaise(
   return Number(row?.total_paid || 0);
 }
 
+export function getInvoiceCreditedTotalPaise(
+  db: DatabaseSync,
+  businessId: number,
+  invoiceId: number
+): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(net_payable_paise), 0) AS total
+       FROM invoices
+       WHERE business_id = ? AND original_invoice_id = ? AND document_type = 'CREDIT_NOTE'
+         AND status NOT IN ('CANCELLED', 'DRAFT')`
+    )
+    .get(businessId, invoiceId) as { total: number } | undefined;
+  return Number(row?.total || 0);
+}
+
 export function recalculateInvoicePaymentStatus(
   db: DatabaseSync,
   businessId: number,
@@ -63,7 +79,14 @@ export function recalculateInvoicePaymentStatus(
   if (!invoice) throw notFound('Invoice not found');
 
   const actualCash = getInvoiceAllocatedTotalPaise(db, businessId, invoiceId);
-  const remaining = Math.max(0, invoice.net_payable_paise - actualCash);
+  const creditedTotal =
+    invoice.document_type === 'CREDIT_NOTE'
+      ? 0
+      : getInvoiceCreditedTotalPaise(db, businessId, invoiceId);
+  const remaining =
+    invoice.document_type === 'CREDIT_NOTE'
+      ? 0
+      : Math.max(0, invoice.net_payable_paise - creditedTotal - actualCash);
   const newStatus =
     invoice.status === 'CANCELLED' || invoice.status === 'DRAFT'
       ? invoice.status

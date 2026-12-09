@@ -27,9 +27,11 @@ import {
   parseRupeesToPaise,
 } from '../utils/format';
 import { Alert } from './ui/alert';
+import { AnimatedNumber } from './ui/animated-number';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from './ui/dialog';
 import { EmptyState } from './ui/empty-state';
 import { Input, Label, Select, Switch } from './ui/input';
 import {
@@ -81,6 +83,9 @@ export const TdsTab: React.FC<Props> = ({
   onRefresh,
 }) => {
   const { notify } = useToast();
+  const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
+  const [isCertModalOpen, setIsCertModalOpen] = useState(false);
+  const [isRuleModalOpen, setIsRuleModalOpen] = useState(false);
   const tabsId = useId();
   const [subTab, setSubTab] = useState<'ledger' | 'rules'>('ledger');
   const [ledgerSortBy, setLedgerSortBy] = useState<
@@ -184,6 +189,7 @@ export const TdsTab: React.FC<Props> = ({
           effective_from: effectiveFrom,
         }),
       });
+      setIsConfigModalOpen(false);
       setMsg({ type: 'success', text: 'TDS configuration updated.' });
       onRefresh();
     } catch (err: any) {
@@ -207,9 +213,12 @@ export const TdsTab: React.FC<Props> = ({
     setREffectiveTo(rule.effective_to || '');
     setRBasis(rule.deduction_basis);
     setRFy(rule.financial_year);
+    setMsg(null);
+    setIsRuleModalOpen(true);
   };
 
   const resetRuleForm = () => {
+    setIsRuleModalOpen(false);
     setEditingRuleId(null);
     setRName('');
     setRSection('194J');
@@ -389,6 +398,7 @@ export const TdsTab: React.FC<Props> = ({
       setCertNumber('');
       setCertAmount('');
       setSelectedTxIds([]);
+      setIsCertModalOpen(false);
       setMsg({
         type: 'success',
         text: 'Form 16A certificate recorded and linked TDS entries reconciled.',
@@ -423,7 +433,7 @@ export const TdsTab: React.FC<Props> = ({
         <div className="stat-card">
           <div className="stat-label">TDS Credit Receivable (Asset)</div>
           <div className="stat-value text-[var(--accent-primary)] tabular-nums">
-            {formatInr(totalTdsCredit)}
+            <AnimatedNumber value={totalTdsCredit} format={formatInr} />
           </div>
           <div className="text-xs text-[var(--text-secondary)] mt-1">
             Tracked as tax credit receivable, not business expense
@@ -432,13 +442,13 @@ export const TdsTab: React.FC<Props> = ({
         <div className="stat-card">
           <div className="stat-label">Form 16A Reconciled</div>
           <div className="stat-value text-[var(--status-success)] tabular-nums">
-            {formatInr(reconciledTds)}
+            <AnimatedNumber value={reconciledTds} format={formatInr} />
           </div>
         </div>
         <div className="stat-card">
           <div className="stat-label">Pending Reconciliation</div>
           <div className="stat-value text-[var(--status-warning)] tabular-nums">
-            {formatInr(pendingTds)}
+            <AnimatedNumber value={pendingTds} format={formatInr} />
           </div>
         </div>
       </div>
@@ -614,116 +624,46 @@ export const TdsTab: React.FC<Props> = ({
 
             <div className="xl:col-span-5 space-y-5">
               <Card>
-                <CardHeader>
-                  <CardTitle>Record Form 16A Certificate &amp; Reconcile</CardTitle>
-                  <CardDescription>
-                    Selected TDS Ledger entries to link: <strong>{selectedTxIds.length}</strong>
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={createCertificate} className="space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <Label htmlFor="cert-client">Client</Label>
-                        <Select
-                          id="cert-client"
-                          value={certClientId}
-                          onChange={(e) => setCertClientId(e.target.value)}
-                          required
-                        >
-                          <option value="">-- Select Client --</option>
-                          {clients.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </Select>
-                      </div>
-                      <div>
-                        <Label htmlFor="cert-num">Form 16A Certificate #</Label>
-                        <Input
-                          id="cert-num"
-                          value={certNumber}
-                          onChange={(e) => setCertNumber(e.target.value)}
-                          placeholder="F16A-Q2-2026-014"
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <Label htmlFor="cert-fy">Financial Year</Label>
-                        <Input
-                          id="cert-fy"
-                          value={certFy}
-                          onChange={(e) => setCertFy(e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="cert-qtr">Quarter</Label>
-                        <Select
-                          id="cert-qtr"
-                          value={certQuarter}
-                          onChange={(e) =>
-                            setCertQuarter(e.target.value as 'Q1' | 'Q2' | 'Q3' | 'Q4')
-                          }
-                        >
-                          <option value="Q1">Q1</option>
-                          <option value="Q2">Q2</option>
-                          <option value="Q3">Q3</option>
-                          <option value="Q4">Q4</option>
-                        </Select>
-                      </div>
-                      <div>
-                        <Label htmlFor="cert-date">Issue Date</Label>
-                        <Input
-                          id="cert-date"
-                          type="date"
-                          value={certIssueDate}
-                          onChange={(e) => setCertIssueDate(e.target.value)}
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <Label htmlFor="cert-amt">Certificate TDS Amount (INR)</Label>
-                        <Input
-                          id="cert-amt"
-                          value={certAmount}
-                          onChange={(e) => setCertAmount(e.target.value)}
-                          placeholder="10000.00"
-                          required
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="cert-tan">Deductor TAN</Label>
-                        <Input
-                          id="cert-tan"
-                          value={certTan}
-                          onChange={(e) => setCertTan(e.target.value.toUpperCase())}
-                          className="font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    <Button variant="primary" type="submit" className="w-full sm:w-auto">
-                      <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                      <span>Save Certificate &amp; Reconcile</span>
-                    </Button>
-                  </form>
-                </CardContent>
-              </Card>
-
-              {certs.length > 0 && (
-                <Card>
-                  <CardHeader className="pb-2">
+                <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-2">
+                  <div>
                     <CardTitle>Recorded Form 16A Certificates ({certs.length})</CardTitle>
-                  </CardHeader>
-                  <CardContent className="pt-0">
+                    <CardDescription>
+                      Selected TDS Ledger entries to link: <strong>{selectedTxIds.length}</strong>
+                    </CardDescription>
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setMsg(null);
+                      setIsCertModalOpen(true);
+                    }}
+                  >
+                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                    <span>Record Form 16A</span>
+                  </Button>
+                </CardHeader>
+                <CardContent className="pt-0">
+                  {certs.length === 0 ? (
+                    <EmptyState
+                      icon={<ShieldCheck className="h-6 w-6" weight="duotone" aria-hidden="true" />}
+                      title="No Form 16A certificates recorded"
+                      description="Select pending TDS entries on the left and record a Form 16A certificate to reconcile."
+                      action={
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            setMsg(null);
+                            setIsCertModalOpen(true);
+                          }}
+                        >
+                          <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                          <span>Record Form 16A</span>
+                        </Button>
+                      }
+                    />
+                  ) : (
                     <Table>
                       <TableHeader>
                         <tr>
@@ -754,9 +694,9 @@ export const TdsTab: React.FC<Props> = ({
                         ))}
                       </TableBody>
                     </Table>
-                  </CardContent>
-                </Card>
-              )}
+                  )}
+                </CardContent>
+              </Card>
 
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)] px-3.5 py-2.5 space-y-2">
                 <div className="text-xs font-semibold text-[var(--text-primary)]">
@@ -787,218 +727,84 @@ export const TdsTab: React.FC<Props> = ({
       ) : (
         <TabsPanel baseId={tabsId} id="rules">
           <div className="space-y-5">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Business TDS Configuration</CardTitle>
+            <Card>
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle>Business TDS Configuration</CardTitle>
+                    <Badge variant={tdsEnabled ? 'success' : 'neutral'}>
+                      {tdsEnabled ? 'TDS Enabled' : 'TDS Disabled'}
+                    </Badge>
+                  </div>
                   <CardDescription>
                     Default section, TAN &amp; base calculation mode
                   </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={saveTdsConfig} className="space-y-4">
-                    <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
-                      <label
-                        htmlFor="tds-enabled"
-                        className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
-                      >
-                        Enable TDS tracking for this business
-                      </label>
-                      <Switch
-                        id="tds-enabled"
-                        checked={tdsEnabled}
-                        onCheckedChange={setTdsEnabled}
-                      />
+                </div>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setMsg(null);
+                    setIsConfigModalOpen(true);
+                  }}
+                >
+                  <PencilSimple className="h-4 w-4" aria-hidden="true" />
+                  <span>Edit Configuration</span>
+                </Button>
+              </CardHeader>
+              <CardContent className="pt-0">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 px-3 py-2.5">
+                    <div className="text-[var(--text-muted)]">Default TDS Rule</div>
+                    <div className="mt-0.5 font-medium text-[var(--text-primary)] truncate">
+                      {(() => {
+                        const found = tdsRules.find((r) => String(r.id) === defaultRuleId);
+                        return found
+                          ? `${found.section} - ${found.name} (${formatBps(found.rate_bps)})`
+                          : 'None selected';
+                      })()}
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      <div>
-                        <Label htmlFor="tds-def-rule">Default TDS Rule</Label>
-                        <Select
-                          id="tds-def-rule"
-                          value={defaultRuleId}
-                          onChange={(e) => setDefaultRuleId(e.target.value)}
-                        >
-                          <option value="">None</option>
-                          {tdsRules
-                            .filter((r) => r.is_active === 1)
-                            .map((r) => (
-                              <option key={r.id} value={r.id}>
-                                {r.section} - {r.name} ({formatBps(r.rate_bps)})
-                              </option>
-                            ))}
-                        </Select>
-                      </div>
-                      <div>
-                        <Label htmlFor="tds-def-mode">Default Deduction Mode</Label>
-                        <Select
-                          id="tds-def-mode"
-                          value={defaultMode}
-                          onChange={(e) => setDefaultMode(e.target.value as TdsDeductionMode)}
-                        >
-                          <option value="EXCLUSIVE_OF_GST">Exclusive of GST</option>
-                          <option value="INCLUSIVE_OF_GST">Inclusive of GST</option>
-                          <option value="CUSTOM_BASE">Custom Taxable Base</option>
-                          <option value="NO_TDS">No TDS</option>
-                        </Select>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      <div>
-                        <Label htmlFor="tds-tan">Business TAN (Optional)</Label>
-                        <Input
-                          id="tds-tan"
-                          value={tanNumber}
-                          onChange={(e) => setTanNumber(e.target.value.toUpperCase())}
-                          className="font-mono"
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="tds-eff">Effective From</Label>
-                        <Input
-                          id="tds-eff"
-                          type="date"
-                          value={effectiveFrom}
-                          onChange={(e) => setEffectiveFrom(e.target.value)}
-                        />
-                      </div>
-                    </div>
-
-                    <Button variant="primary" type="submit">
-                      <Check className="h-4 w-4" aria-hidden="true" />
-                      <span>Save TDS Config</span>
-                    </Button>
-                  </form>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="flex-row items-center justify-between gap-2">
-                  <div>
-                    <CardTitle>{editingRuleId ? 'Edit TDS Rule' : 'Add Custom TDS Rule'}</CardTitle>
-                    <CardDescription>
-                      Stored in database &amp; immediately available in Invoice Builder
-                    </CardDescription>
                   </div>
-                  {editingRuleId && (
-                    <Button size="sm" variant="outline" onClick={resetRuleForm}>
-                      Cancel Edit
-                    </Button>
-                  )}
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={saveRule} className="space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      <div>
-                        <Label htmlFor="r-name">TDS Name</Label>
-                        <Input
-                          id="r-name"
-                          value={rName}
-                          onChange={(e) => setRName(e.target.value)}
-                          placeholder="e.g. Section 194J - Consulting"
-                          required
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="r-sec">Section</Label>
-                        <Input
-                          id="r-sec"
-                          value={rSection}
-                          onChange={(e) => setRSection(e.target.value.toUpperCase())}
-                          placeholder="194C / 194J / 194H / 194I"
-                          className="font-mono"
-                          required
-                        />
-                      </div>
+                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 px-3 py-2.5">
+                    <div className="text-[var(--text-muted)]">Default Deduction Mode</div>
+                    <div className="mt-0.5 font-medium text-[var(--text-primary)]">
+                      {defaultMode.replace(/_/g, ' ')}
                     </div>
-
-                    <div>
-                      <Label htmlFor="r-desc">Description</Label>
-                      <Input id="r-desc" value={rDesc} onChange={(e) => setRDesc(e.target.value)} />
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 px-3 py-2.5">
+                    <div className="text-[var(--text-muted)]">Business TAN</div>
+                    <div className="mt-0.5 font-mono font-medium text-[var(--text-primary)]">
+                      {tanNumber || 'Not set'}
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <Label htmlFor="r-rate">Rate (%)</Label>
-                        <Input
-                          id="r-rate"
-                          value={rRatePct}
-                          onChange={(e) => setRRatePct(e.target.value)}
-                          placeholder="10 or 0.1"
-                          required
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="r-thresh">Annual Threshold (INR)</Label>
-                        <Input
-                          id="r-thresh"
-                          value={rThreshold}
-                          onChange={(e) => setRThreshold(e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="r-single">Single Txn Threshold</Label>
-                        <Input
-                          id="r-single"
-                          value={rSingleThreshold}
-                          onChange={(e) => setRSingleThreshold(e.target.value)}
-                          placeholder="Optional"
-                        />
-                      </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/35 px-3 py-2.5">
+                    <div className="text-[var(--text-muted)]">Effective From</div>
+                    <div className="mt-0.5 font-mono font-medium text-[var(--text-primary)]">
+                      {effectiveFrom || '—'}
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <Label htmlFor="r-basis">Deduction Basis</Label>
-                        <Select
-                          id="r-basis"
-                          value={rBasis}
-                          onChange={(e) => setRBasis(e.target.value as TdsDeductionMode)}
-                        >
-                          <option value="EXCLUSIVE_OF_GST">Exclusive of GST</option>
-                          <option value="INCLUSIVE_OF_GST">Inclusive of GST</option>
-                          <option value="CUSTOM_BASE">Custom Base</option>
-                          <option value="NO_TDS">No TDS</option>
-                        </Select>
-                      </div>
-                      <div>
-                        <Label htmlFor="r-fy">Financial Year</Label>
-                        <Input
-                          id="r-fy"
-                          value={rFy}
-                          onChange={(e) => setRFy(e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="r-eff">Effective From</Label>
-                        <Input
-                          id="r-eff"
-                          type="date"
-                          value={rEffectiveFrom}
-                          onChange={(e) => setREffectiveFrom(e.target.value)}
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    <Button variant="primary" type="submit">
-                      <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                      <span>{editingRuleId ? 'Update TDS Rule' : 'Create TDS Rule'}</span>
-                    </Button>
-                  </form>
-                </CardContent>
-              </Card>
-            </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
 
             <Card>
-              <CardHeader>
-                <CardTitle>Configured TDS Rules ({tdsRules.length})</CardTitle>
-                <CardDescription>
-                  Database-driven &amp; editable statutory TDS sections
-                </CardDescription>
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <CardTitle>Configured TDS Rules ({tdsRules.length})</CardTitle>
+                  <CardDescription>
+                    Database-driven &amp; editable statutory TDS sections
+                  </CardDescription>
+                </div>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    resetRuleForm();
+                    setMsg(null);
+                    setIsRuleModalOpen(true);
+                  }}
+                >
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                  <span>Add TDS Rule</span>
+                </Button>
               </CardHeader>
               <CardContent className="pt-0">
                 <Table>
@@ -1094,6 +900,330 @@ export const TdsTab: React.FC<Props> = ({
           </div>
         </TabsPanel>
       )}
+
+      <Dialog
+        open={isConfigModalOpen}
+        onOpenChange={(open) => {
+          if (!open) setIsConfigModalOpen(false);
+        }}
+        labelledBy="tds-config-dialog-title"
+        maxWidthClassName="max-w-xl"
+      >
+        <DialogHeader
+          titleId="tds-config-dialog-title"
+          title="Business TDS Configuration"
+          subtitle="Default section, TAN & base calculation mode"
+          onClose={() => setIsConfigModalOpen(false)}
+        />
+        <form onSubmit={saveTdsConfig}>
+          <DialogBody className="space-y-4">
+            <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 px-3.5 py-2.5">
+              <label
+                htmlFor="tds-enabled"
+                className="text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+              >
+                Enable TDS tracking for this business
+              </label>
+              <Switch id="tds-enabled" checked={tdsEnabled} onCheckedChange={setTdsEnabled} />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <Label htmlFor="tds-def-rule">Default TDS Rule</Label>
+                <Select
+                  id="tds-def-rule"
+                  value={defaultRuleId}
+                  onChange={(e) => setDefaultRuleId(e.target.value)}
+                >
+                  <option value="">None</option>
+                  {tdsRules
+                    .filter((r) => r.is_active === 1)
+                    .map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.section} - {r.name} ({formatBps(r.rate_bps)})
+                      </option>
+                    ))}
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="tds-def-mode">Default Deduction Mode</Label>
+                <Select
+                  id="tds-def-mode"
+                  value={defaultMode}
+                  onChange={(e) => setDefaultMode(e.target.value as TdsDeductionMode)}
+                >
+                  <option value="EXCLUSIVE_OF_GST">Exclusive of GST</option>
+                  <option value="INCLUSIVE_OF_GST">Inclusive of GST</option>
+                  <option value="CUSTOM_BASE">Custom Taxable Base</option>
+                  <option value="NO_TDS">No TDS</option>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <Label htmlFor="tds-tan">Business TAN (Optional)</Label>
+                <Input
+                  id="tds-tan"
+                  value={tanNumber}
+                  onChange={(e) => setTanNumber(e.target.value.toUpperCase())}
+                  className="font-mono"
+                />
+              </div>
+              <div>
+                <Label htmlFor="tds-eff">Effective From</Label>
+                <Input
+                  id="tds-eff"
+                  type="date"
+                  value={effectiveFrom}
+                  onChange={(e) => setEffectiveFrom(e.target.value)}
+                />
+              </div>
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setIsConfigModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit">
+              <Check className="h-4 w-4" aria-hidden="true" />
+              <span>Save TDS Config</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={isCertModalOpen}
+        onOpenChange={(open) => {
+          if (!open) setIsCertModalOpen(false);
+        }}
+        labelledBy="tds-cert-dialog-title"
+        maxWidthClassName="max-w-xl"
+      >
+        <DialogHeader
+          titleId="tds-cert-dialog-title"
+          title="Record Form 16A Certificate &amp; Reconcile"
+          subtitle={`Selected TDS Ledger entries to link: ${selectedTxIds.length}`}
+          onClose={() => setIsCertModalOpen(false)}
+        />
+        <form onSubmit={createCertificate}>
+          <DialogBody className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="cert-client">Client</Label>
+                <Select
+                  id="cert-client"
+                  value={certClientId}
+                  onChange={(e) => setCertClientId(e.target.value)}
+                  required
+                >
+                  <option value="">-- Select Client --</option>
+                  {clients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="cert-num">Form 16A Certificate #</Label>
+                <Input
+                  id="cert-num"
+                  value={certNumber}
+                  onChange={(e) => setCertNumber(e.target.value)}
+                  placeholder="F16A-Q2-2026-014"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <Label htmlFor="cert-fy">Financial Year</Label>
+                <Input
+                  id="cert-fy"
+                  value={certFy}
+                  onChange={(e) => setCertFy(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="cert-qtr">Quarter</Label>
+                <Select
+                  id="cert-qtr"
+                  value={certQuarter}
+                  onChange={(e) => setCertQuarter(e.target.value as 'Q1' | 'Q2' | 'Q3' | 'Q4')}
+                >
+                  <option value="Q1">Q1</option>
+                  <option value="Q2">Q2</option>
+                  <option value="Q3">Q3</option>
+                  <option value="Q4">Q4</option>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="cert-date">Issue Date</Label>
+                <Input
+                  id="cert-date"
+                  type="date"
+                  value={certIssueDate}
+                  onChange={(e) => setCertIssueDate(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="cert-amt">Certificate TDS Amount (INR)</Label>
+                <Input
+                  id="cert-amt"
+                  value={certAmount}
+                  onChange={(e) => setCertAmount(e.target.value)}
+                  placeholder="10000.00"
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="cert-tan">Deductor TAN</Label>
+                <Input
+                  id="cert-tan"
+                  value={certTan}
+                  onChange={(e) => setCertTan(e.target.value.toUpperCase())}
+                  className="font-mono"
+                />
+              </div>
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setIsCertModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit">
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              <span>Save Certificate &amp; Reconcile</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={isRuleModalOpen}
+        onOpenChange={(open) => {
+          if (!open) resetRuleForm();
+        }}
+        labelledBy="tds-rule-dialog-title"
+        maxWidthClassName="max-w-2xl"
+      >
+        <DialogHeader
+          titleId="tds-rule-dialog-title"
+          title={editingRuleId ? 'Edit TDS Rule' : 'Add Custom TDS Rule'}
+          subtitle="Stored in database & immediately available in Invoice Builder"
+          onClose={resetRuleForm}
+        />
+        <form onSubmit={saveRule}>
+          <DialogBody className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <Label htmlFor="r-name">TDS Name</Label>
+                <Input
+                  id="r-name"
+                  value={rName}
+                  onChange={(e) => setRName(e.target.value)}
+                  placeholder="e.g. Section 194J - Consulting"
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="r-sec">Section</Label>
+                <Input
+                  id="r-sec"
+                  value={rSection}
+                  onChange={(e) => setRSection(e.target.value.toUpperCase())}
+                  placeholder="194C / 194J / 194H / 194I"
+                  className="font-mono"
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
+              <Label htmlFor="r-desc">Description</Label>
+              <Input id="r-desc" value={rDesc} onChange={(e) => setRDesc(e.target.value)} />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <Label htmlFor="r-rate">Rate (%)</Label>
+                <Input
+                  id="r-rate"
+                  value={rRatePct}
+                  onChange={(e) => setRRatePct(e.target.value)}
+                  placeholder="10 or 0.1"
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="r-thresh">Annual Threshold (INR)</Label>
+                <Input
+                  id="r-thresh"
+                  value={rThreshold}
+                  onChange={(e) => setRThreshold(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="r-single">Single Txn Threshold</Label>
+                <Input
+                  id="r-single"
+                  value={rSingleThreshold}
+                  onChange={(e) => setRSingleThreshold(e.target.value)}
+                  placeholder="Optional"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <Label htmlFor="r-basis">Deduction Basis</Label>
+                <Select
+                  id="r-basis"
+                  value={rBasis}
+                  onChange={(e) => setRBasis(e.target.value as TdsDeductionMode)}
+                >
+                  <option value="EXCLUSIVE_OF_GST">Exclusive of GST</option>
+                  <option value="INCLUSIVE_OF_GST">Inclusive of GST</option>
+                  <option value="CUSTOM_BASE">Custom Base</option>
+                  <option value="NO_TDS">No TDS</option>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="r-fy">Financial Year</Label>
+                <Input id="r-fy" value={rFy} onChange={(e) => setRFy(e.target.value)} required />
+              </div>
+              <div>
+                <Label htmlFor="r-eff">Effective From</Label>
+                <Input
+                  id="r-eff"
+                  type="date"
+                  value={rEffectiveFrom}
+                  onChange={(e) => setREffectiveFrom(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={resetRuleForm}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit">
+              <PlusCircle className="h-4 w-4" aria-hidden="true" />
+              <span>{editingRuleId ? 'Update TDS Rule' : 'Create TDS Rule'}</span>
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
     </div>
   );
 };

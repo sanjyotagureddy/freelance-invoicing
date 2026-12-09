@@ -736,6 +736,7 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     const { container } = renderWithProviders(<DisplayPreferencesSection />);
     await assertAccessible(container);
 
+    fireEvent.click(screen.getByRole('button', { name: /browse themes/i }));
     const graphiteCard = screen.getByRole('radio', { name: /Graphite/i });
     fireEvent.click(graphiteCard);
     expect(document.documentElement.dataset.theme).toBe('graphite');
@@ -968,7 +969,8 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
     fireEvent.click(screen.getByRole('button', { name: 'All' }));
     expect(screen.getByText('Beta One-Off')).toBeInTheDocument();
 
-    // Fill client with additional contact, tag, and internal note
+    // Open Add Client modal and fill client with additional contact, tag, and internal note
+    fireEvent.click(screen.getByRole('button', { name: /add client/i }));
     fireEvent.change(screen.getByLabelText(/client name/i), { target: { value: 'Gamma Co' } });
     fireEvent.change(screen.getByLabelText(/billing address/i), {
       target: { value: 'Bengaluru' },
@@ -981,7 +983,8 @@ describe('P2 Frontend Smoke & Accessibility Suite', () => {
       target: { value: 'Always quote PO number' },
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /add client/i }));
+    const addButtons = screen.getAllByRole('button', { name: /add client/i });
+    fireEvent.click(addButtons[addButtons.length - 1]);
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const [, init] = fetchMock.mock.calls[0];
