@@ -77,7 +77,7 @@ export function DisplayPreferencesSection() {
           </CardTitle>
           <CardDescription>
             Choose a 60–30–10 color theme and layout density. Preferences apply immediately and are
-            saved on this workstation.
+            saved for your account on this workstation.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-3">
@@ -185,7 +185,7 @@ export function DisplayPreferencesSection() {
                   Display density
                 </div>
                 <div className="text-xs text-[var(--text-secondary)]">
-                  Changes apply immediately across the application and are saved on this computer.
+                  Changes apply immediately across the application and are saved for your account.
                 </div>
               </div>
             </div>

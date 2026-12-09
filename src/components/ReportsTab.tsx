@@ -3,7 +3,6 @@ import { ChartBar, FileCsv, FilePdf } from '@phosphor-icons/react';
 import type { Client } from '../../shared/types';
 import { apiRequest, downloadAuthenticatedFile } from '../api';
 import { Alert } from './ui/alert';
-import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { EmptyState } from './ui/empty-state';
@@ -27,16 +26,6 @@ interface ReportResult {
   rows: Record<string, string | number>[];
   totals: Record<string, string | number>;
   disclaimer: string;
-}
-
-interface AuditLog {
-  id: number;
-  entity_type: string;
-  entity_id: number;
-  action: string;
-  changed_by: string;
-  reason: string | null;
-  created_at: string;
 }
 
 const REPORT_CATEGORIES: Array<{
@@ -119,6 +108,60 @@ const REPORT_CATEGORIES: Array<{
 
 const REPORTS = REPORT_CATEGORIES.flatMap((c) => c.items);
 
+const COMPACT_GST_COLS = new Set(['invoice_number', 'client_name', 'cgst']);
+
+function compactReportColumns(report: ReportResult) {
+  if (report.reportType !== 'gst-collected') return report.columns;
+  return report.columns.filter(
+    (column) =>
+      COMPACT_GST_COLS.has(column.key) ||
+      !['doc_type', 'client_gstin', 'place_of_supply', 'sgst'].includes(column.key)
+  );
+}
+
+function compactReportCell(
+  report: ReportResult,
+  row: Record<string, string | number>,
+  key: string
+) {
+  if (report.reportType !== 'gst-collected') return row[key];
+
+  if (key === 'invoice_number') {
+    return (
+      <div className="min-w-28 leading-tight">
+        <div className="font-medium text-[var(--text-primary)]">{row.invoice_number}</div>
+        <div className="mt-1 text-[11px] text-[var(--accent-primary)]">
+          {String(row.doc_type).replace(/_/g, ' ')}
+        </div>
+      </div>
+    );
+  }
+
+  if (key === 'client_name') {
+    return (
+      <div className="min-w-44 leading-tight">
+        <div className="font-medium text-[var(--text-primary)]">{row.client_name}</div>
+        <div className="mt-1 text-[11px] text-[var(--accent-primary)]">
+          GSTIN: {row.client_gstin}
+        </div>
+      </div>
+    );
+  }
+
+  if (key === 'cgst') {
+    return (
+      <div className="ml-auto grid w-fit grid-cols-[auto_minmax(4.5rem,auto)] gap-x-1.5 gap-y-0.5 text-right leading-tight tabular-nums">
+        <span className="text-[10px] text-[var(--text-muted)]">CGST</span>
+        <span>{row.cgst}</span>
+        <span className="text-[10px] text-[var(--text-muted)]">SGST</span>
+        <span>{row.sgst}</span>
+      </div>
+    );
+  }
+
+  return row[key];
+}
+
 interface Props {
   businessId: number;
   clients: Client[];
@@ -132,7 +175,6 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
   const [toDate, setToDate] = useState('');
   const [clientId, setClientId] = useState('');
   const [report, setReport] = useState<ReportResult | null>(null);
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const buildQuery = (extra?: Record<string, string>) => {
@@ -150,25 +192,13 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
 
   const loadReport = async () => {
     setError(null);
-    const [rRes, aRes] = await Promise.allSettled([
-      apiRequest<{ report: ReportResult }>(
+    try {
+      const res = await apiRequest<{ report: ReportResult }>(
         `/businesses/${businessId}/reports/${reportType}${buildQuery()}`
-      ),
-      apiRequest<{ logs: AuditLog[] }>(`/businesses/${businessId}/audit-logs`),
-    ]);
-    const failures: string[] = [];
-    if (rRes.status === 'fulfilled') {
-      setReport(rRes.value.report);
-    } else {
-      failures.push(`Report (${rRes.reason?.message || 'failed'})`);
-    }
-    if (aRes.status === 'fulfilled') {
-      setAuditLogs(aRes.value.logs);
-    } else {
-      failures.push(`Audit Logs (${aRes.reason?.message || 'failed'})`);
-    }
-    if (failures.length > 0) {
-      setError(`Some data failed to load: ${failures.join('; ')}`);
+      );
+      setReport(res.report);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load report.');
     }
   };
 
@@ -340,12 +370,16 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
                 <Table>
                   <TableHeader>
                     <tr>
-                      {report.columns.map((c) => (
+                      {compactReportColumns(report).map((c) => (
                         <TableHead
                           key={c.key}
                           className={c.align === 'right' ? 'text-right' : undefined}
                         >
-                          {c.label}
+                          {report.reportType === 'gst-collected' && c.key === 'invoice_number'
+                            ? 'Document'
+                            : report.reportType === 'gst-collected' && c.key === 'cgst'
+                              ? 'CGST / SGST (INR)'
+                              : c.label}
                         </TableHead>
                       ))}
                     </tr>
@@ -353,12 +387,12 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
                   <TableBody>
                     {report.rows.map((row, idx) => (
                       <TableRow key={idx}>
-                        {report.columns.map((c) => (
+                        {compactReportColumns(report).map((c) => (
                           <TableCell
                             key={c.key}
                             className={c.align === 'right' ? 'text-right tabular-nums' : undefined}
                           >
-                            {row[c.key]}
+                            {compactReportCell(report, row, c.key)}
                           </TableCell>
                         ))}
                       </TableRow>
@@ -384,47 +418,6 @@ export const ReportsTab: React.FC<Props> = ({ businessId, clients }) => {
               )}
             </>
           )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Recent Audit History</CardTitle>
-          <CardDescription>
-            Overrides, tax configuration edits &amp; audited bank reveal events
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-0">
-          <Table>
-            <TableHeader>
-              <tr>
-                <TableHead>Timestamp</TableHead>
-                <TableHead>Entity</TableHead>
-                <TableHead>Action</TableHead>
-                <TableHead>Actor</TableHead>
-                <TableHead>Reason</TableHead>
-              </tr>
-            </TableHeader>
-            <TableBody>
-              {auditLogs.slice(0, 20).map((log) => (
-                <TableRow key={log.id}>
-                  <TableCell className="text-xs tabular-nums text-[var(--text-secondary)]">
-                    {log.created_at}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {log.entity_type} #{log.entity_id}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="info">{log.action}</Badge>
-                  </TableCell>
-                  <TableCell className="text-xs font-semibold">{log.changed_by}</TableCell>
-                  <TableCell className="text-xs text-[var(--text-secondary)]">
-                    {log.reason || '-'}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
         </CardContent>
       </Card>
     </div>

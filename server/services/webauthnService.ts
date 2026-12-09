@@ -14,7 +14,7 @@ import type { UserDTO } from '../../shared/types.js';
 import { logAudit } from '../db/database.js';
 import { badRequest, conflict, unauthorized } from '../utils/errors.js';
 import type { UserRow } from '../db/rowTypes.js';
-import { issueUserSession } from './authService.js';
+import { issueUserSession, toUserDTO } from './authService.js';
 
 export interface PasskeySummaryDTO {
   id: string;
@@ -353,11 +353,73 @@ export async function beginPasskeyAuthentication(
   return { challengeId, options };
 }
 
+export async function beginPasskeyUnlock(
+  db: DatabaseSync,
+  user: UserDTO,
+  req: Request,
+  config?: WebAuthnServerConfig
+) {
+  pruneExpiredChallenges(db);
+  const { rpID, origin } = resolveWebAuthnOrigin(req, config);
+  const creds = db
+    .prepare('SELECT id, transports_json FROM webauthn_credentials WHERE user_id = ?')
+    .all(user.id) as Array<{ id: string; transports_json: string | null }>;
+  if (creds.length === 0) {
+    throw badRequest('No biometric passkey is enrolled for this account.');
+  }
+
+  const options = await generateAuthenticationOptions({
+    rpID,
+    userVerification: 'required',
+    allowCredentials: creds.map((c) => ({
+      id: c.id,
+      transports: parseTransports(c.transports_json),
+    })),
+  });
+
+  const challengeId = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+  db.prepare(
+    `INSERT INTO webauthn_challenges (id, user_id, kind, challenge, rp_id, origin, expires_at)
+     VALUES (?, ?, 'authenticate', ?, ?, ?, ?)`
+  ).run(challengeId, user.id, options.challenge, rpID, origin, expiresAt);
+
+  return { challengeId, options };
+}
+
+export async function finishPasskeyUnlock(
+  db: DatabaseSync,
+  userId: number,
+  challengeId: string,
+  response: AuthenticationResponseJSON
+): Promise<UserDTO> {
+  const userRow = await verifyPasskeyAssertion(db, challengeId, response, userId);
+  logAudit(db, {
+    businessId: null,
+    entityType: 'user',
+    entityId: userId,
+    action: 'SCREEN_UNLOCKED',
+    changedBy: userRow.username,
+    newValues: { method: 'biometric' },
+  });
+  return toUserDTO(userRow);
+}
+
 export async function finishPasskeyAuthentication(
   db: DatabaseSync,
   challengeId: string,
   response: AuthenticationResponseJSON
 ): Promise<{ user: UserDTO; token: string }> {
+  const userRow = await verifyPasskeyAssertion(db, challengeId, response);
+  return issueUserSession(db, userRow, 'AUTH_LOGIN_WEBAUTHN');
+}
+
+async function verifyPasskeyAssertion(
+  db: DatabaseSync,
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  requiredUserId?: number
+): Promise<UserRow> {
   pruneExpiredChallenges(db);
   const chRow = db
     .prepare("SELECT * FROM webauthn_challenges WHERE id = ? AND kind = 'authenticate'")
@@ -375,6 +437,12 @@ export async function finishPasskeyAuthentication(
   }
   if (chRow.user_id !== null && chRow.user_id !== credRow.user_id) {
     throw unauthorized('Biometric credential does not belong to the requested user.');
+  }
+  if (
+    requiredUserId !== undefined &&
+    (chRow.user_id !== requiredUserId || credRow.user_id !== requiredUserId)
+  ) {
+    throw unauthorized('Biometric credential does not belong to the signed-in user.');
   }
 
   const userRow = db
@@ -413,5 +481,5 @@ export async function finishPasskeyAuthentication(
     credRow.id
   );
 
-  return issueUserSession(db, userRow, 'AUTH_LOGIN_WEBAUTHN');
+  return userRow;
 }

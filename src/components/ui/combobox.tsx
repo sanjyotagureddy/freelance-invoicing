@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretDown, Check, MagnifyingGlass } from '@phosphor-icons/react';
 import { cn } from '../../lib/utils';
@@ -7,6 +7,34 @@ export interface ComboboxOption {
   value: string;
   label: string;
   description?: string;
+}
+
+function TruncatedText({ text, className }: { text: string; className?: string }) {
+  const textRef = useRef<HTMLSpanElement>(null);
+  const [truncated, setTruncated] = useState(false);
+
+  useLayoutEffect(() => {
+    const element = textRef.current;
+    if (!element) return;
+
+    const measure = () => setTruncated(element.scrollWidth > element.clientWidth);
+    measure();
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [text]);
+
+  return (
+    <span
+      ref={textRef}
+      className={cn('block truncate', className)}
+      title={truncated ? text : undefined}
+    >
+      {text}
+    </span>
+  );
 }
 
 export function Combobox({
@@ -123,9 +151,10 @@ export function Combobox({
           if (event.key === 'Escape') setOpen(false);
         }}
       >
-        <span className={selected ? 'truncate' : 'truncate text-[var(--text-muted)]'}>
-          {selected?.label || placeholder}
-        </span>
+        <TruncatedText
+          text={selected?.label || placeholder}
+          className={cn('min-w-0 flex-1', !selected && 'text-[var(--text-muted)]')}
+        />
         <CaretDown
           className={cn(
             'h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform',
@@ -209,11 +238,12 @@ export function Combobox({
                       }}
                     >
                       <span className="min-w-0">
-                        <span className="block truncate font-medium">{option.label}</span>
+                        <TruncatedText text={option.label} className="font-medium" />
                         {option.description && (
-                          <span className="block truncate text-[11px] text-[var(--text-muted)]">
-                            {option.description}
-                          </span>
+                          <TruncatedText
+                            text={option.description}
+                            className="text-[11px] text-[var(--text-muted)]"
+                          />
                         )}
                       </span>
                       {active && <Check className="h-4 w-4 shrink-0" aria-hidden="true" />}

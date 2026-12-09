@@ -34,6 +34,7 @@ export interface AuditRow {
 }
 
 interface AuditTrailSectionProps {
+  isAdmin: boolean;
   logs: AuditRow[];
   total: number;
   page: number;
@@ -47,6 +48,7 @@ interface AuditTrailSectionProps {
 }
 
 export const AuditTrailSection: React.FC<AuditTrailSectionProps> = ({
+  isAdmin,
   logs,
   total,
   page,
@@ -68,7 +70,9 @@ export const AuditTrailSection: React.FC<AuditTrailSectionProps> = ({
               weight="duotone"
               aria-hidden="true"
             />
-            <span>System &amp; Tax Audit Trail ({total})</span>
+            <span>
+              {isAdmin ? 'System & Tax Audit Trail' : 'My Audit History'} ({total})
+            </span>
             {chainStatus && (
               <Badge variant={chainStatus.valid ? 'success' : 'danger'}>
                 {chainStatus.valid
@@ -78,7 +82,9 @@ export const AuditTrailSection: React.FC<AuditTrailSectionProps> = ({
             )}
           </CardTitle>
           <CardDescription>
-            Append-only hash-chained log of authentication, backups, bank reveals, and overrides
+            {isAdmin
+              ? 'Append-only hash-chained log of authentication, backups, bank reveals, and overrides'
+              : 'Append-only history of actions recorded under your account'}
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -90,7 +96,9 @@ export const AuditTrailSection: React.FC<AuditTrailSectionProps> = ({
             <Input
               aria-label="Search audit trail"
               className="pl-8 h-8 w-52 text-xs"
-              placeholder="Filter user, action, or details..."
+              placeholder={
+                isAdmin ? 'Filter user, action, or details...' : 'Filter action or details...'
+              }
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
             />

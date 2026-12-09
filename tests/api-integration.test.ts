@@ -932,6 +932,29 @@ test('User management, RBAC, and fail-closed per-tenant access control', async (
     );
     assert.equal(accCreate.status, 201);
     const accToken = await loginAs(srv.baseUrl, 'staffacc', 'StaffPassword123!');
+
+    const ownAudit = await jsonReq(
+      srv.baseUrl,
+      '/audit-logs?pageSize=100&search=AUTH_LOGIN_SUCCESS',
+      'GET',
+      undefined,
+      accToken
+    );
+    assert.equal(ownAudit.status, 200);
+    assert.ok(ownAudit.data.logs.length > 0);
+    assert.ok(ownAudit.data.logs.every((log: any) => log.changed_by === 'staffacc'));
+    assert.equal(ownAudit.data.chainStatus, undefined);
+
+    const ownAuditSearchByOtherUser = await jsonReq(
+      srv.baseUrl,
+      '/audit-logs?pageSize=100&search=USER_CREATED',
+      'GET',
+      undefined,
+      accToken
+    );
+    assert.equal(ownAuditSearchByOtherUser.status, 200);
+    assert.equal(ownAuditSearchByOtherUser.data.total, 0);
+
     const accUserCreate = await jsonReq(
       srv.baseUrl,
       '/users',
