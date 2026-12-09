@@ -183,6 +183,205 @@ export function getBrandPdfPalette(): StylePalette {
   return getPalette('EXECUTIVE_BAND');
 }
 
+export type PdfTone = 'primary' | 'success' | 'warning' | 'danger' | 'neutral';
+
+export function getInitials(name: string): string {
+  const words = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return 'LK';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
+}
+
+export function drawBrandTopChrome(
+  doc: PDFKit.PDFDocument,
+  palette: StylePalette,
+  left = 36,
+  rightEdge = doc.page.width - 36
+): void {
+  if (palette.inkSaver) {
+    doc
+      .moveTo(left, 14)
+      .lineTo(rightEdge, 14)
+      .strokeColor(palette.ruleSubtle)
+      .lineWidth(0.75)
+      .stroke();
+    return;
+  }
+  doc.rect(0, 0, doc.page.width, 3.5).fill(palette.topStripPrimary);
+  if (palette.topStripSecondary !== '#ffffff') {
+    doc.rect(0, 3.5, doc.page.width, 1.3).fill(palette.topStripSecondary);
+  }
+}
+
+export function drawBusinessMonogram(
+  doc: PDFKit.PDFDocument,
+  name: string,
+  x: number,
+  y: number,
+  size: number,
+  palette: StylePalette
+): void {
+  if (palette.inkSaver) {
+    doc.roundedRect(x, y, size, size, 5).fillAndStroke('#ffffff', palette.border);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(Math.round(size * 0.42))
+      .fillColor(palette.inkPrimary)
+      .text(getInitials(name), x, y + size * 0.28, { width: size, align: 'center' });
+    return;
+  }
+  doc.roundedRect(x, y, size, size, 5).fill(palette.secondary);
+  doc.rect(x + size - 5, y, 5, 5).fill(palette.accent);
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(Math.round(size * 0.4))
+    .fillColor('#ffffff')
+    .text(getInitials(name), x, y + size * 0.29, { width: size, align: 'center' });
+}
+
+export function drawStatusPill(
+  doc: PDFKit.PDFDocument,
+  label: string,
+  rightX: number,
+  y: number,
+  palette: StylePalette,
+  tone: PdfTone = 'primary'
+): void {
+  const cleanLabel = label.toUpperCase();
+  doc.font('Helvetica-Bold').fontSize(6.8);
+  const textW = doc.widthOfString(cleanLabel);
+  const pillW = Math.max(46, textW + 14);
+  const pillH = 14;
+  const x = rightX - pillW;
+
+  let fill = palette.headerBg;
+  let border = palette.softBorder;
+  let textColor = palette.headerText;
+
+  if (palette.inkSaver) {
+    fill = '#ffffff';
+    border = palette.border;
+    textColor = palette.inkPrimary;
+  } else if (tone === 'success') {
+    fill = palette.successSoft;
+    border = palette.successBorder;
+    textColor = palette.success;
+  } else if (tone === 'warning') {
+    fill = '#fef5e4';
+    border = '#efd6a7';
+    textColor = palette.warning;
+  } else if (tone === 'danger') {
+    fill = '#feecee';
+    border = '#f5c0c6';
+    textColor = palette.danger;
+  } else if (tone === 'neutral') {
+    fill = palette.softFill;
+    border = palette.ruleDefault;
+    textColor = palette.inkSecondary;
+  }
+
+  doc.roundedRect(x, y, pillW, pillH, 7).fillAndStroke(fill, border);
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(6.8)
+    .fillColor(textColor)
+    .text(cleanLabel, x, y + 3.8, { width: pillW, align: 'center', lineBreak: false });
+}
+
+export function drawKpiCard(
+  doc: PDFKit.PDFDocument,
+  opts: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    label: string;
+    value: string;
+    sub?: string;
+    palette: StylePalette;
+    tone?: PdfTone;
+  }
+): void {
+  const { x, y, w, h, label, value, sub, palette, tone = 'primary' } = opts;
+  const stripeColor = palette.inkSaver
+    ? palette.border
+    : tone === 'danger'
+      ? palette.danger
+      : tone === 'warning'
+        ? palette.warning
+        : tone === 'success'
+          ? palette.success
+          : tone === 'neutral'
+            ? palette.ruleDefault
+            : palette.primary;
+  const valueColor =
+    !palette.inkSaver && tone === 'danger'
+      ? palette.danger
+      : !palette.inkSaver && tone === 'success'
+        ? palette.success
+        : palette.inkPrimary;
+
+  doc
+    .roundedRect(x, y, w, h, 4)
+    .fillAndStroke(palette.inkSaver ? '#ffffff' : palette.softFill, palette.ruleDefault);
+  doc.rect(x, y + 3, 3, h - 6).fill(stripeColor);
+
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(6.8)
+    .fillColor(palette.inkSubtle)
+    .text(label.toUpperCase(), x + 10, y + 8, { width: w - 16, ellipsis: true });
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(11.5)
+    .fillColor(valueColor)
+    .text(value, x + 10, y + 20, { width: w - 16, ellipsis: true });
+  if (sub) {
+    doc
+      .font('Helvetica')
+      .fontSize(7)
+      .fillColor(palette.inkMuted)
+      .text(sub, x + 10, y + 35, { width: w - 16, ellipsis: true });
+  }
+}
+
+export function drawPageFooters(
+  doc: PDFKit.PDFDocument,
+  palette: StylePalette,
+  marginX: number,
+  leftText: string
+): void {
+  const range = doc.bufferedPageRange();
+  for (let i = range.start; i < range.start + range.count; i += 1) {
+    doc.switchToPage(i);
+    const pageW = doc.page.width - marginX * 2;
+    const footerY = doc.page.height - 28;
+    doc
+      .moveTo(marginX, footerY - 5)
+      .lineTo(marginX + pageW, footerY - 5)
+      .strokeColor(palette.ruleSubtle)
+      .lineWidth(0.5)
+      .stroke();
+    doc
+      .font('Helvetica')
+      .fontSize(7)
+      .fillColor(palette.inkSubtle)
+      .text(leftText, marginX, footerY, { width: pageW * 0.78, ellipsis: true, lineBreak: false });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7)
+      .fillColor(palette.inkMuted)
+      .text(`Page ${i - range.start + 1} of ${range.count}`, marginX + pageW * 0.78, footerY, {
+        width: pageW * 0.22,
+        align: 'right',
+        lineBreak: false,
+      });
+  }
+}
+
 export function drawVectorQr(
   doc: PDFKit.PDFDocument,
   payload: string,

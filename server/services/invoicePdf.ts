@@ -13,7 +13,14 @@ import {
   type PreviewInvoicePdfParams,
 } from './invoicePdfData.js';
 import { renderPdfTermsAndFooter } from './invoicePdfFooter.js';
-import { drawVectorQr, getPalette } from './invoicePdfStyles.js';
+import {
+  drawBrandTopChrome,
+  drawBusinessMonogram,
+  drawStatusPill,
+  drawVectorQr,
+  getPalette,
+  type PdfTone,
+} from './invoicePdfStyles.js';
 import { PDF_SEAL_MARKER } from '../utils/sealVerifier.js';
 
 export type { InvoicePdfOptions, PreviewInvoicePdfParams };
@@ -148,19 +155,7 @@ function renderInvoicePdfFromRecords(
                 : 'INVOICE');
 
     const drawPageChrome = () => {
-      if (palette.inkSaver) {
-        doc
-          .moveTo(left, 14)
-          .lineTo(rightEdge, 14)
-          .strokeColor(palette.ruleSubtle)
-          .lineWidth(0.75)
-          .stroke();
-      } else {
-        doc.rect(0, 0, doc.page.width, 3).fill(palette.topStripPrimary);
-        if (palette.topStripSecondary !== '#ffffff') {
-          doc.rect(0, 3, doc.page.width, 1.2).fill(palette.topStripSecondary);
-        }
-      }
+      drawBrandTopChrome(doc, palette, left, rightEdge);
     };
 
     drawPageChrome();
@@ -532,12 +527,16 @@ function renderInvoicePdfFromRecords(
       const headerY = 24;
       const metaW = 224;
       const leftHeaderW = pageWidth - metaW - 12;
+      const monoSize = 28;
+      const bizX = left + monoSize + 9;
+      const bizW = leftHeaderW - monoSize - 9;
+      drawBusinessMonogram(doc, bizDisplay, left, headerY + 1, monoSize, palette);
       doc
         .font('Helvetica-Bold')
-        .fontSize(16.5)
+        .fontSize(16)
         .fillColor(palette.inkPrimary)
-        .text(bizDisplay, left, headerY, {
-          width: leftHeaderW,
+        .text(bizDisplay, bizX, headerY, {
+          width: bizW,
         });
 
       let hy = doc.y + 3;
@@ -545,16 +544,16 @@ function renderInvoicePdfFromRecords(
         .font('Helvetica')
         .fontSize(8.5)
         .fillColor(palette.inkMuted)
-        .text(String(invoice.biz_address || ''), left, hy, {
-          width: leftHeaderW,
+        .text(String(invoice.biz_address || ''), bizX, hy, {
+          width: bizW,
         });
       hy = doc.y + 4;
       doc
         .font('Helvetica-Bold')
-        .fontSize(8.3)
+        .fontSize(8.2)
         .fillColor(palette.inkSecondary)
-        .text(bizTaxLineParts.join('   |   '), left, hy, {
-          width: leftHeaderW,
+        .text(bizTaxLineParts.join('   |   '), bizX, hy, {
+          width: bizW,
         });
       hy = doc.y + 2;
       if (invoice.biz_email || invoice.biz_phone) {
@@ -562,8 +561,8 @@ function renderInvoicePdfFromRecords(
           .font('Helvetica')
           .fontSize(8)
           .fillColor(palette.inkSubtle)
-          .text([invoice.biz_email, invoice.biz_phone].filter(Boolean).join('   •   '), left, hy, {
-            width: leftHeaderW,
+          .text([invoice.biz_email, invoice.biz_phone].filter(Boolean).join('   •   '), bizX, hy, {
+            width: bizW,
           });
         hy = doc.y + 2;
       }
@@ -588,9 +587,22 @@ function renderInvoicePdfFromRecords(
         .stroke();
       doc
         .font('Helvetica-Bold')
-        .fontSize(12)
+        .fontSize(11.5)
         .fillColor(palette.headerText)
-        .text(invoiceHeading, metaX + 10, headerY + 6.5, { width: metaW - 20, align: 'right' });
+        .text(invoiceHeading, metaX + 10, headerY + 7, { width: metaW - 20, align: 'right' });
+
+      if (showStatus) {
+        const rawStatus = String(invoice.status || '').toUpperCase();
+        const statusTone: PdfTone =
+          rawStatus === 'PAID'
+            ? 'success'
+            : rawStatus === 'PARTIALLY_PAID'
+              ? 'warning'
+              : rawStatus === 'CANCELLED'
+                ? 'danger'
+                : 'neutral';
+        drawStatusPill(doc, statusText, metaX + 8 + 70, headerY + 5.5, palette, statusTone);
+      }
 
       let my = headerY + 32;
       for (const { k, v, h } of measuredMetaRows) {
@@ -746,9 +758,10 @@ function renderInvoicePdfFromRecords(
           ];
 
     const drawTableHeader = (y: number) => {
+      const headerH = 23;
       if (palette.minimalOpen) {
         if (!palette.inkSaver) {
-          doc.rect(left, y, pageWidth, 21).fill(palette.tableHeaderBg);
+          doc.rect(left, y, pageWidth, headerH).fill(palette.tableHeaderBg);
         }
         doc
           .moveTo(left, y)
@@ -757,21 +770,23 @@ function renderInvoicePdfFromRecords(
           .lineWidth(1.25)
           .stroke();
         doc
-          .moveTo(left, y + 21)
-          .lineTo(rightEdge, y + 21)
+          .moveTo(left, y + headerH)
+          .lineTo(rightEdge, y + headerH)
           .strokeColor(palette.border)
           .lineWidth(0.75)
           .stroke();
       } else if (palette.fullFrame) {
-        doc.rect(left, y, pageWidth, 21).fillAndStroke(palette.tableHeaderBg, palette.border);
+        doc.rect(left, y, pageWidth, headerH).fillAndStroke(palette.tableHeaderBg, palette.border);
       } else {
-        doc.rect(left, y, pageWidth, 21).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
+        doc
+          .rect(left, y, pageWidth, headerH)
+          .fillAndStroke(palette.tableHeaderBg, palette.softBorder);
       }
-      doc.font('Helvetica-Bold').fontSize(7.8).fillColor(palette.tableHeaderText);
+      doc.font('Helvetica-Bold').fontSize(7.6).fillColor(palette.tableHeaderText);
       for (const col of cols) {
-        doc.text(col.label, col.x + 3, y + 6.5, { width: col.w - 6, align: col.align });
+        doc.text(col.label, col.x + 3, y + 7.5, { width: col.w - 6, align: col.align });
       }
-      return y + 21;
+      return y + headerH;
     };
 
     let tableY = drawTableHeader(afterPartnerY);
@@ -1368,6 +1383,7 @@ function renderInvoicePdfFromRecords(
     for (const row of totalsRows) {
       if (row.highlight && !palette.inkSaver) {
         doc.rect(totalsBoxX + 1, sy - 3, totalsBoxW - 2, 18).fill(palette.headerBg);
+        doc.rect(totalsBoxX + 1, sy - 3, 3, 18).fill(palette.primary);
       } else if (row.highlight && palette.inkSaver) {
         doc
           .moveTo(totalsBoxX + 6, sy - 3)
@@ -1426,6 +1442,26 @@ function renderInvoicePdfFromRecords(
       invoice,
       payments,
     });
+
+    const pageRange = doc.bufferedPageRange();
+    if (pageRange.count > 1) {
+      for (
+        let pageIdx = pageRange.start;
+        pageIdx < pageRange.start + pageRange.count;
+        pageIdx += 1
+      ) {
+        doc.switchToPage(pageIdx);
+        doc
+          .font('Helvetica')
+          .fontSize(6.8)
+          .fillColor(palette.inkSubtle)
+          .text(`Page ${pageIdx - pageRange.start + 1} of ${pageRange.count}`, left, 804, {
+            width: pageWidth,
+            align: 'right',
+            lineBreak: false,
+          });
+      }
+    }
 
     if (String(invoice.status || '').toUpperCase() === 'CANCELLED') {
       const { start, count } = doc.bufferedPageRange();

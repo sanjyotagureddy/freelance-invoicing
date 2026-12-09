@@ -3,7 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { STATUTORY_DISCLAIMER } from '../../shared/types.js';
 import { bpsToPercentString, formatInrPaise, paiseToDecimalString } from '../engine/money.js';
 import { notFound } from '../utils/errors.js';
-import { getBrandPdfPalette } from './invoicePdfStyles.js';
+import {
+  drawBrandTopChrome,
+  drawKpiCard,
+  drawPageFooters,
+  getBrandPdfPalette,
+} from './invoicePdfStyles.js';
 
 export type ReportType =
   | 'revenue-summary'
@@ -1002,45 +1007,137 @@ export function reportToCsv(report: ReportTableResult): string {
   return lines.join('\r\n');
 }
 
+function formatTotalLabel(rawKey: string): string {
+  return rawKey
+    .replace(/_/g, ' ')
+    .replace(/\bpaise\b/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeReportColumnWidths(report: ReportTableResult, pageWidth: number): number[] {
+  const weights = report.columns.map((c) => {
+    const key = `${c.key} ${c.label}`.toLowerCase();
+    if (
+      key.includes('client') ||
+      key.includes('party') ||
+      key.includes('description') ||
+      key.includes('notes')
+    ) {
+      return 2.2;
+    }
+    if (
+      key.includes('invoice') ||
+      key.includes('number') ||
+      key.includes('reference') ||
+      key.includes('account')
+    ) {
+      return 1.35;
+    }
+    if (c.align === 'right') return 1.05;
+    if (
+      key.includes('date') ||
+      key.includes('month') ||
+      key.includes('fy') ||
+      key.includes('year')
+    ) {
+      return 0.95;
+    }
+    if (
+      key.includes('count') ||
+      key.includes('rate') ||
+      key.includes('pct') ||
+      key.includes('percent') ||
+      key.includes('type')
+    ) {
+      return 0.8;
+    }
+    return 1.15;
+  });
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0) || 1;
+  return weights.map((w) => (w / totalWeight) * pageWidth);
+}
+
 export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 32 });
+    const marginX = 34;
+    const doc = new PDFDocument({
+      size: 'A4',
+      layout: 'landscape',
+      margin: marginX,
+      bufferPages: true,
+    });
     const chunks: Buffer[] = [];
     doc.on('data', (c) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
     const palette = getBrandPdfPalette();
+    const pageWidth = doc.page.width - marginX * 2;
     const drawBrandStrip = () => {
-      doc.rect(0, 0, doc.page.width, 3).fill(palette.topStripPrimary);
-      doc.rect(0, 3, doc.page.width, 1.2).fill(palette.topStripSecondary);
+      drawBrandTopChrome(doc, palette, marginX, marginX + pageWidth);
     };
     drawBrandStrip();
 
-    const pageWidth = doc.page.width - 64;
+    const headerY = 22;
+    const filterParts = [
+      `Business: ${report.businessName}`,
+      report.filters.financialYear ? `FY: ${report.filters.financialYear}` : null,
+      report.filters.fromDate || report.filters.toDate
+        ? `Period: ${report.filters.fromDate || '...'} to ${report.filters.toDate || '...'}`
+        : null,
+      `Generated: ${report.generatedAt.slice(0, 10)}`,
+    ].filter(Boolean) as string[];
+
     doc
       .font('Helvetica-Bold')
-      .fontSize(15)
+      .fontSize(7)
+      .fillColor(palette.primary)
+      .text('FINANCIAL & COMPLIANCE REPORT', marginX, headerY);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(15.5)
       .fillColor(palette.inkPrimary)
-      .text(report.title, 32, 32);
+      .text(report.title, marginX, headerY + 11, { width: pageWidth * 0.72 });
     doc
       .font('Helvetica')
-      .fontSize(9)
+      .fontSize(8.3)
       .fillColor(palette.inkMuted)
-      .text(
-        `Business: ${report.businessName} | Generated: ${report.generatedAt.slice(0, 10)}${report.filters.financialYear ? ` | FY: ${report.filters.financialYear}` : ''}`,
-        32,
-        52
-      );
+      .text(filterParts.join('   •   '), marginX, headerY + 31, { width: pageWidth });
 
-    let y = 76;
-    const colWidth = pageWidth / Math.max(report.columns.length, 1);
+    let y = headerY + 48;
+
+    if (report.calculationBasis) {
+      doc.font('Helvetica').fontSize(7.5);
+      const basisH = Math.max(
+        20,
+        doc.heightOfString(report.calculationBasis, { width: pageWidth - 20 }) + 10
+      );
+      doc
+        .roundedRect(marginX, y, pageWidth, basisH, 4)
+        .fillAndStroke(palette.softFill, palette.ruleDefault);
+      doc.rect(marginX, y + 3, 3, basisH - 6).fill(palette.primary);
+      doc
+        .font('Helvetica')
+        .fontSize(7.5)
+        .fillColor(palette.inkSecondary)
+        .text(report.calculationBasis, marginX + 10, y + 5, { width: pageWidth - 20 });
+      y += basisH + 10;
+    }
+
+    const colWidths = computeReportColumnWidths(report, pageWidth);
+    const colXs: number[] = [];
+    let runningX = marginX;
+    for (const w of colWidths) {
+      colXs.push(runningX);
+      runningX += w;
+    }
 
     const drawHeader = () => {
-      doc.rect(32, y, pageWidth, 20).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
-      doc.font('Helvetica-Bold').fontSize(7.5).fillColor(palette.tableHeaderText);
+      doc.rect(marginX, y, pageWidth, 22).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
+      doc.font('Helvetica-Bold').fontSize(7.4).fillColor(palette.tableHeaderText);
       report.columns.forEach((c, idx) => {
-        doc.text(c.label, 32 + idx * colWidth + 2, y + 6, {
-          width: colWidth - 4,
+        doc.text(c.label.toUpperCase(), colXs[idx] + 4, y + 7, {
+          width: colWidths[idx] - 8,
           align: c.align || 'left',
           ellipsis: true,
         });
@@ -1049,75 +1146,111 @@ export function reportToPdfBuffer(report: ReportTableResult): Promise<Buffer> {
     };
 
     drawHeader();
-    doc.font('Helvetica').fontSize(7.5).fillColor(palette.inkPrimary);
 
     let rowIdx = 0;
     for (const row of report.rows) {
-      if (y > doc.page.height - 80) {
+      doc.font('Helvetica').fontSize(7.6);
+      let maxCellH = 11;
+      report.columns.forEach((c, idx) => {
+        const val = String(row[c.key] ?? '');
+        const h = doc.heightOfString(val, { width: Math.max(20, colWidths[idx] - 8) });
+        if (h > maxCellH) maxCellH = h;
+      });
+      const rowH = Math.max(18, Math.min(44, maxCellH + 7));
+
+      if (y + rowH > doc.page.height - 52) {
         doc.addPage();
         drawBrandStrip();
-        y = 32;
+        y = 26;
         drawHeader();
-        doc.font('Helvetica').fontSize(7.5).fillColor(palette.inkPrimary);
       }
       if (rowIdx % 2 === 1) {
-        doc.rect(32, y - 2, pageWidth, 15).fill(palette.zebraBg);
+        doc.rect(marginX, y, pageWidth, rowH).fill(palette.zebraBg);
       }
-      doc.fillColor(palette.inkPrimary);
+      doc.font('Helvetica').fontSize(7.6).fillColor(palette.inkPrimary);
       report.columns.forEach((c, idx) => {
-        doc.text(String(row[c.key] ?? ''), 32 + idx * colWidth + 2, y, {
-          width: colWidth - 4,
-          align: c.align || 'left',
-          ellipsis: true,
-        });
+        const isLastCol = idx === report.columns.length - 1;
+        doc
+          .font(c.align === 'right' && isLastCol ? 'Helvetica-Bold' : 'Helvetica')
+          .fillColor(palette.inkPrimary)
+          .text(String(row[c.key] ?? ''), colXs[idx] + 4, y + 4.5, {
+            width: Math.max(20, colWidths[idx] - 8),
+            align: c.align || 'left',
+            ellipsis: true,
+          });
       });
-      y += 16;
+      y += rowH;
       doc
-        .moveTo(32, y - 3)
-        .lineTo(32 + pageWidth, y - 3)
+        .moveTo(marginX, y)
+        .lineTo(marginX + pageWidth, y)
         .strokeColor(palette.ruleSubtle)
+        .lineWidth(0.5)
         .stroke();
       rowIdx += 1;
     }
 
     if (report.rows.length === 0) {
       doc
+        .roundedRect(marginX, y + 6, pageWidth, 34, 4)
+        .fillAndStroke(palette.softFill, palette.ruleDefault);
+      doc
         .font('Helvetica-Oblique')
-        .fontSize(9)
+        .fontSize(8.5)
         .fillColor(palette.inkSubtle)
-        .text('No matching records for the selected filters.', 32, y + 6);
-      y += 24;
+        .text('No matching records found for the selected filters.', marginX, y + 18, {
+          width: pageWidth,
+          align: 'center',
+        });
+      y += 46;
     }
 
-    // Totals summary box
-    y += 10;
-    if (y > doc.page.height - 90) {
-      doc.addPage();
-      drawBrandStrip();
-      y = 32;
-    }
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(8.5)
-      .fillColor(palette.inkPrimary)
-      .text('Summary Totals:', 32, y);
-    y += 13;
-    doc.font('Helvetica').fontSize(8).fillColor(palette.inkSecondary);
-    const summaryText = Object.entries(report.totals)
-      .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`)
-      .join('   |   ');
-    doc.text(summaryText, 32, y, { width: pageWidth });
+    const summaryEntries = Object.entries(report.totals);
+    if (summaryEntries.length > 0) {
+      y += 14;
+      const colsPerRow = Math.min(4, Math.max(1, summaryEntries.length));
+      const rowsNeeded = Math.ceil(summaryEntries.length / colsPerRow);
+      const cardH = 44;
+      const gap = 10;
+      const neededHeight = 18 + rowsNeeded * (cardH + gap);
 
-    doc
-      .font('Helvetica-Oblique')
-      .fontSize(7)
-      .fillColor(palette.inkSubtle)
-      .text(
-        'Generated by Lekhyra — Internal reconciliation and ledger summary.',
-        32,
-        doc.page.height - 40,
-        { width: pageWidth }
-      );
+      if (y + neededHeight > doc.page.height - 46) {
+        doc.addPage();
+        drawBrandStrip();
+        y = 28;
+      }
+
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(8)
+        .fillColor(palette.inkSecondary)
+        .text('SUMMARY TOTALS', marginX, y);
+      y += 14;
+
+      const cardW = (pageWidth - gap * (colsPerRow - 1)) / colsPerRow;
+      summaryEntries.forEach(([k, v], idx) => {
+        const colIdx = idx % colsPerRow;
+        const rowGroup = Math.floor(idx / colsPerRow);
+        const cx = marginX + colIdx * (cardW + gap);
+        const cy = y + rowGroup * (cardH + gap);
+        drawKpiCard(doc, {
+          x: cx,
+          y: cy,
+          w: cardW,
+          h: cardH,
+          label: formatTotalLabel(k),
+          value: String(v),
+          palette,
+          tone: colIdx === 0 ? 'primary' : 'neutral',
+        });
+      });
+    }
+
+    drawPageFooters(
+      doc,
+      palette,
+      marginX,
+      'Generated by Lekhyra — Internal reconciliation and ledger summary.'
+    );
 
     doc.end();
   });

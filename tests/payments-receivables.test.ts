@@ -382,6 +382,36 @@ test('Phase 8: multi-invoice allocation (D-007), unapplied credit, idempotency, 
     );
     assert.equal(receiptRes.status, 200);
     assert.equal(receiptRes.headers.get('content-type'), 'application/pdf');
+    const receiptBuf = Buffer.from(await receiptRes.arrayBuffer());
+    assert.equal(receiptBuf.subarray(0, 5).toString('utf8'), '%PDF-');
+
+    const recPdfRes = await fetch(
+      `${srv.baseUrl}/businesses/${businessId}/receivables?format=pdf`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    assert.equal(recPdfRes.status, 200);
+    assert.equal(recPdfRes.headers.get('content-type'), 'application/pdf');
+    assert.equal(
+      Buffer.from(await recPdfRes.arrayBuffer())
+        .subarray(0, 5)
+        .toString('utf8'),
+      '%PDF-'
+    );
+
+    const stmtPdfRes = await fetch(
+      `${srv.baseUrl}/businesses/${businessId}/clients/${clientId}/statement?format=pdf`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(stmtPdfRes.status, 200);
+    assert.equal(stmtPdfRes.headers.get('content-type'), 'application/pdf');
+    assert.equal(
+      Buffer.from(await stmtPdfRes.arrayBuffer())
+        .subarray(0, 5)
+        .toString('utf8'),
+      '%PDF-'
+    );
   } finally {
     await srv.close();
   }

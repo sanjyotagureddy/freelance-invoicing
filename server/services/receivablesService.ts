@@ -12,7 +12,12 @@ import type {
 import { logAudit } from '../db/database.js';
 import { formatInrPaise, paiseToDecimalString } from '../engine/money.js';
 import { badRequest, notFound } from '../utils/errors.js';
-import { getBrandPdfPalette } from './invoicePdfStyles.js';
+import {
+  drawBrandTopChrome,
+  drawKpiCard,
+  drawPageFooters,
+  getBrandPdfPalette,
+} from './invoicePdfStyles.js';
 
 export interface ReceivablesFilter {
   clientId?: number;
@@ -575,69 +580,127 @@ export function clientStatementToCsv(statement: ClientStatementDTO): string {
 
 export function receivablesToPdfBuffer(summary: ReceivablesSummaryDTO): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 36 });
+    const marginX = 36;
+    const doc = new PDFDocument({
+      size: 'A4',
+      layout: 'landscape',
+      margin: marginX,
+      bufferPages: true,
+    });
     const chunks: Buffer[] = [];
     doc.on('data', (c) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
     const palette = getBrandPdfPalette();
+    const pageWidth = doc.page.width - marginX * 2;
     const drawBrandStrip = () => {
-      doc.rect(0, 0, doc.page.width, 3).fill(palette.topStripPrimary);
-      doc.rect(0, 3, doc.page.width, 1.2).fill(palette.topStripSecondary);
+      drawBrandTopChrome(doc, palette, marginX, marginX + pageWidth);
     };
     drawBrandStrip();
 
     doc
       .font('Helvetica-Bold')
-      .fontSize(14)
+      .fontSize(7)
+      .fillColor(palette.primary)
+      .text('PAYMENTS & RECEIVABLES', marginX, 22);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(15.5)
       .fillColor(palette.inkPrimary)
-      .text('Receivables Aging Report');
+      .text('Receivables Aging Report', marginX, 33);
     doc
       .font('Helvetica')
-      .fontSize(9)
+      .fontSize(8.5)
       .fillColor(palette.inkMuted)
-      .text(
-        `As of ${summary.asOfDate}   |   Total Outstanding: ${formatInrPaise(summary.totalOutstandingPaise)}   |   Overdue: ${formatInrPaise(summary.overduePaise)}   |   Due Soon: ${formatInrPaise(summary.dueSoonPaise)}`
-      );
-    doc.moveDown(0.8);
+      .text(`As of ${summary.asOfDate}`, marginX, 37, { width: pageWidth, align: 'right' });
 
-    const cols = [
-      { label: 'Invoice #', width: 95 },
-      { label: 'Client', width: 150 },
-      { label: 'Due Date', width: 75 },
-      { label: 'Overdue', width: 60 },
-      { label: 'Net Payable', width: 90 },
-      { label: 'Outstanding', width: 90 },
-      { label: 'Follow-up', width: 85 },
+    const kpiY = 58;
+    const kpiGap = 10;
+    const kpiW = (pageWidth - kpiGap * 3) / 4;
+    const kpiH = 48;
+    drawKpiCard(doc, {
+      x: marginX,
+      y: kpiY,
+      w: kpiW,
+      h: kpiH,
+      label: 'Total Outstanding',
+      value: formatInrPaise(summary.totalOutstandingPaise),
+      sub: `${summary.openInvoiceCount} open invoice(s)`,
+      palette,
+      tone: 'primary',
+    });
+    drawKpiCard(doc, {
+      x: marginX + (kpiW + kpiGap),
+      y: kpiY,
+      w: kpiW,
+      h: kpiH,
+      label: 'Overdue',
+      value: formatInrPaise(summary.overduePaise),
+      sub: `${summary.overdueInvoiceCount} overdue invoice(s)`,
+      palette,
+      tone: summary.overduePaise > 0 ? 'danger' : 'neutral',
+    });
+    drawKpiCard(doc, {
+      x: marginX + (kpiW + kpiGap) * 2,
+      y: kpiY,
+      w: kpiW,
+      h: kpiH,
+      label: 'Due Within 7 Days',
+      value: formatInrPaise(summary.dueSoonPaise),
+      sub: `${summary.dueSoonInvoiceCount} invoice(s) due soon`,
+      palette,
+      tone: summary.dueSoonPaise > 0 ? 'warning' : 'neutral',
+    });
+    drawKpiCard(doc, {
+      x: marginX + (kpiW + kpiGap) * 3,
+      y: kpiY,
+      w: kpiW,
+      h: kpiH,
+      label: 'Unapplied Credits',
+      value: formatInrPaise(summary.unappliedCreditPaise),
+      sub: 'Available for invoice allocation',
+      palette,
+      tone: summary.unappliedCreditPaise > 0 ? 'success' : 'neutral',
+    });
+
+    const cols: Array<{ label: string; width: number; align: 'left' | 'right' }> = [
+      { label: 'Invoice #', width: 112, align: 'left' },
+      { label: 'Client', width: pageWidth - 542, align: 'left' },
+      { label: 'Due Date', width: 82, align: 'left' },
+      { label: 'Overdue', width: 70, align: 'right' },
+      { label: 'Net Payable', width: 96, align: 'right' },
+      { label: 'Outstanding', width: 102, align: 'right' },
+      { label: 'Follow-up', width: 80, align: 'left' },
     ];
 
-    let y = doc.y;
+    let y = kpiY + kpiH + 14;
     const drawHeader = () => {
-      let x = 36;
-      doc.rect(36, y, 770, 20).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(palette.tableHeaderText);
+      let x = marginX;
+      doc.rect(marginX, y, pageWidth, 22).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
+      doc.font('Helvetica-Bold').fontSize(7.5).fillColor(palette.tableHeaderText);
       for (const c of cols) {
-        doc.text(c.label, x + 4, y + 5, { width: c.width - 8 });
+        doc.text(c.label.toUpperCase(), x + 5, y + 7, { width: c.width - 10, align: c.align });
         x += c.width;
       }
-      y += 22;
+      y += 23;
     };
     drawHeader();
 
-    doc.font('Helvetica').fontSize(8).fillColor(palette.inkSecondary);
     let rowIdx = 0;
     for (const inv of summary.invoices) {
-      if (y > 530) {
+      doc.font('Helvetica').fontSize(8);
+      const clientH = doc.heightOfString(inv.client_name, { width: cols[1].width - 10 });
+      const rowH = Math.max(19, clientH + 7);
+      if (y + rowH > doc.page.height - 46) {
         doc.addPage();
         drawBrandStrip();
-        y = 36;
+        y = 26;
         drawHeader();
-        doc.font('Helvetica').fontSize(8).fillColor(palette.inkSecondary);
       }
       if (rowIdx % 2 === 1) {
-        doc.rect(36, y, 770, 18).fill(palette.zebraBg);
+        doc.rect(marginX, y, pageWidth, rowH).fill(palette.zebraBg);
       }
-      let x = 36;
+      let x = marginX;
       const vals = [
         inv.invoice_number,
         inv.client_name,
@@ -645,16 +708,50 @@ export function receivablesToPdfBuffer(summary: ReceivablesSummaryDTO): Promise<
         inv.days_overdue > 0 ? `${inv.days_overdue}d` : '-',
         formatInrPaise(inv.net_payable_paise),
         formatInrPaise(inv.remaining_balance_paise),
-        inv.follow_up_status,
+        inv.follow_up_status.replace(/_/g, ' '),
       ];
-      doc.fillColor(palette.inkSecondary);
       vals.forEach((v, idx) => {
-        doc.text(v, x + 4, y + 3, { width: cols[idx].width - 8 });
+        const isOverdueCell = idx === 3 && inv.days_overdue > 0;
+        const isOutCell = idx === 5;
+        doc
+          .font(idx === 0 || isOutCell || isOverdueCell ? 'Helvetica-Bold' : 'Helvetica')
+          .fontSize(8)
+          .fillColor(
+            isOverdueCell ? palette.danger : isOutCell ? palette.inkPrimary : palette.inkSecondary
+          )
+          .text(v, x + 5, y + 5, { width: cols[idx].width - 10, align: cols[idx].align });
         x += cols[idx].width;
       });
-      y += 18;
+      y += rowH;
+      doc
+        .moveTo(marginX, y)
+        .lineTo(marginX + pageWidth, y)
+        .strokeColor(palette.ruleSubtle)
+        .lineWidth(0.5)
+        .stroke();
       rowIdx += 1;
     }
+
+    if (summary.invoices.length === 0) {
+      doc
+        .roundedRect(marginX, y + 8, pageWidth, 34, 4)
+        .fillAndStroke(palette.softFill, palette.ruleDefault);
+      doc
+        .font('Helvetica-Oblique')
+        .fontSize(8.5)
+        .fillColor(palette.inkSubtle)
+        .text('No open receivables matching the current filter criteria.', marginX, y + 20, {
+          width: pageWidth,
+          align: 'center',
+        });
+    }
+
+    drawPageFooters(
+      doc,
+      palette,
+      marginX,
+      `Generated by Lekhyra — Receivables Aging Report (${summary.asOfDate}).`
+    );
 
     doc.end();
   });
@@ -662,72 +759,152 @@ export function receivablesToPdfBuffer(summary: ReceivablesSummaryDTO): Promise<
 
 export function clientStatementToPdfBuffer(statement: ClientStatementDTO): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 40 });
+    const marginX = 36;
+    const doc = new PDFDocument({ size: 'A4', margin: marginX, bufferPages: true });
     const chunks: Buffer[] = [];
     doc.on('data', (c) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
     const palette = getBrandPdfPalette();
+    const pageWidth = doc.page.width - marginX * 2;
     const drawBrandStrip = () => {
-      doc.rect(0, 0, doc.page.width, 3).fill(palette.topStripPrimary);
-      doc.rect(0, 3, doc.page.width, 1.2).fill(palette.topStripSecondary);
+      drawBrandTopChrome(doc, palette, marginX, marginX + pageWidth);
     };
     drawBrandStrip();
 
     doc
       .font('Helvetica-Bold')
-      .fontSize(15)
+      .fontSize(7)
+      .fillColor(palette.primary)
+      .text('CLIENT LEDGER & RECONCILIATION', marginX, 22);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(15.5)
       .fillColor(palette.inkPrimary)
-      .text('CLIENT ACCOUNT STATEMENT');
+      .text('CLIENT ACCOUNT STATEMENT', marginX, 33);
     doc
       .font('Helvetica')
-      .fontSize(9)
+      .fontSize(8.5)
       .fillColor(palette.inkMuted)
-      .text(`${statement.businessName}  •  Client: ${statement.clientName}`);
-    if (statement.clientGstin) {
-      doc.text(`GSTIN: ${statement.clientGstin}`);
-    }
-    doc.text(
-      `Period: ${statement.fromDate || 'Beginning'} to ${statement.toDate || 'Present'}   |   Closing Balance: ${formatInrPaise(statement.closingBalancePaise)}`
-    );
-    doc.moveDown(0.8);
+      .text(
+        `Period: ${statement.fromDate || 'Beginning'} to ${statement.toDate || 'Present'}`,
+        marginX,
+        37,
+        { width: pageWidth, align: 'right' }
+      );
 
-    const cols = [
-      { label: 'Date', width: 68 },
-      { label: 'Reference', width: 95 },
-      { label: 'Description', width: 155 },
-      { label: 'Debit', width: 68 },
-      { label: 'Credit', width: 68 },
-      { label: 'Balance', width: 70 },
+    const cardY = 58;
+    const cardW = (pageWidth - 12) / 2;
+    doc
+      .roundedRect(marginX, cardY, cardW, 56, 4)
+      .fillAndStroke(palette.softFill, palette.ruleDefault);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7)
+      .fillColor(palette.inkSubtle)
+      .text('ISSUED BY', marginX + 10, cardY + 8);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(10)
+      .fillColor(palette.inkPrimary)
+      .text(statement.businessName, marginX + 10, cardY + 21, { width: cardW - 20 });
+
+    const rightCardX = marginX + cardW + 12;
+    doc
+      .roundedRect(rightCardX, cardY, cardW, 56, 4)
+      .fillAndStroke(palette.softFill, palette.ruleDefault);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7)
+      .fillColor(palette.inkSubtle)
+      .text('ACCOUNT HOLDER', rightCardX + 10, cardY + 8);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(10)
+      .fillColor(palette.inkPrimary)
+      .text(statement.clientName, rightCardX + 10, cardY + 20, { width: cardW - 20 });
+    if (statement.clientGstin) {
+      doc
+        .font('Helvetica')
+        .fontSize(7.8)
+        .fillColor(palette.inkMuted)
+        .text(`GSTIN: ${statement.clientGstin}`, rightCardX + 10, cardY + 35, {
+          width: cardW - 20,
+        });
+    }
+
+    const kpiY = cardY + 66;
+    const kpiGap = 10;
+    const kpiW = (pageWidth - kpiGap * 2) / 3;
+    const kpiH = 44;
+    drawKpiCard(doc, {
+      x: marginX,
+      y: kpiY,
+      w: kpiW,
+      h: kpiH,
+      label: 'Opening Balance',
+      value: formatInrPaise(statement.openingBalancePaise),
+      palette,
+      tone: 'neutral',
+    });
+    drawKpiCard(doc, {
+      x: marginX + kpiW + kpiGap,
+      y: kpiY,
+      w: kpiW,
+      h: kpiH,
+      label: 'Unapplied Credit',
+      value: formatInrPaise(statement.totalUnappliedPaise),
+      palette,
+      tone: statement.totalUnappliedPaise > 0 ? 'success' : 'neutral',
+    });
+    drawKpiCard(doc, {
+      x: marginX + (kpiW + kpiGap) * 2,
+      y: kpiY,
+      w: kpiW,
+      h: kpiH,
+      label: 'Closing Balance Due',
+      value: formatInrPaise(statement.closingBalancePaise),
+      palette,
+      tone: 'primary',
+    });
+
+    const cols: Array<{ label: string; width: number; align: 'left' | 'right' }> = [
+      { label: 'Date', width: 66, align: 'left' },
+      { label: 'Reference', width: 92, align: 'left' },
+      { label: 'Description', width: pageWidth - 368, align: 'left' },
+      { label: 'Debit', width: 68, align: 'right' },
+      { label: 'Credit', width: 68, align: 'right' },
+      { label: 'Balance', width: 74, align: 'right' },
     ];
 
-    let y = doc.y;
+    let y = kpiY + kpiH + 14;
     const drawHeader = () => {
-      let x = 40;
-      doc.rect(40, y, 524, 20).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
-      doc.font('Helvetica-Bold').fontSize(8).fillColor(palette.tableHeaderText);
+      let x = marginX;
+      doc.rect(marginX, y, pageWidth, 21).fillAndStroke(palette.tableHeaderBg, palette.softBorder);
+      doc.font('Helvetica-Bold').fontSize(7.4).fillColor(palette.tableHeaderText);
       for (const c of cols) {
-        doc.text(c.label, x + 3, y + 5, { width: c.width - 6 });
+        doc.text(c.label.toUpperCase(), x + 4, y + 6.5, { width: c.width - 8, align: c.align });
         x += c.width;
       }
       y += 22;
     };
     drawHeader();
 
-    doc.font('Helvetica').fontSize(7.8).fillColor(palette.inkSecondary);
     let rowIdx = 0;
     for (const e of statement.entries) {
-      if (y > 760) {
+      doc.font('Helvetica').fontSize(7.7);
+      const descH = doc.heightOfString(e.description, { width: cols[2].width - 8 });
+      const rowH = Math.max(19, descH + 7);
+      if (y + rowH > doc.page.height - 46) {
         doc.addPage();
         drawBrandStrip();
-        y = 40;
+        y = 26;
         drawHeader();
-        doc.font('Helvetica').fontSize(7.8).fillColor(palette.inkSecondary);
       }
       if (rowIdx % 2 === 1) {
-        doc.rect(40, y, 524, 18).fill(palette.zebraBg);
+        doc.rect(marginX, y, pageWidth, rowH).fill(palette.zebraBg);
       }
-      let x = 40;
+      let x = marginX;
       const vals = [
         e.date,
         e.reference,
@@ -736,14 +913,31 @@ export function clientStatementToPdfBuffer(statement: ClientStatementDTO): Promi
         e.creditPaise > 0 ? formatInrPaise(e.creditPaise) : '-',
         formatInrPaise(e.balancePaise),
       ];
-      doc.fillColor(palette.inkSecondary);
       vals.forEach((v, idx) => {
-        doc.text(v, x + 3, y + 3, { width: cols[idx].width - 6 });
+        const isBal = idx === 5;
+        doc
+          .font(isBal ? 'Helvetica-Bold' : 'Helvetica')
+          .fontSize(7.7)
+          .fillColor(isBal ? palette.inkPrimary : palette.inkSecondary)
+          .text(v, x + 4, y + 4.5, { width: cols[idx].width - 8, align: cols[idx].align });
         x += cols[idx].width;
       });
-      y += 18;
+      y += rowH;
+      doc
+        .moveTo(marginX, y)
+        .lineTo(marginX + pageWidth, y)
+        .strokeColor(palette.ruleSubtle)
+        .lineWidth(0.5)
+        .stroke();
       rowIdx += 1;
     }
+
+    drawPageFooters(
+      doc,
+      palette,
+      marginX,
+      `Generated by Lekhyra — Client Account Statement for ${statement.clientName}.`
+    );
 
     doc.end();
   });

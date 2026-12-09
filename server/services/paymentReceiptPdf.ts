@@ -4,7 +4,13 @@ import { paiseToIndianWords } from '../../shared/amountInWords.js';
 import { STATUTORY_DISCLAIMER } from '../../shared/types.js';
 import { formatInrPaise } from '../engine/money.js';
 import { notFound } from '../utils/errors.js';
-import { getBrandPdfPalette } from './invoicePdfStyles.js';
+import {
+  drawBrandTopChrome,
+  drawBusinessMonogram,
+  drawPageFooters,
+  drawStatusPill,
+  getBrandPdfPalette,
+} from './invoicePdfStyles.js';
 
 export function generatePaymentReceiptPdfBuffer(
   db: DatabaseSync,
@@ -108,6 +114,7 @@ function renderReceiptPdf(
     const doc = new PDFDocument({
       size: 'A4',
       margin: 42,
+      bufferPages: true,
       info: {
         Title: `Payment Receipt ${receiptNumber}`,
       },
@@ -126,26 +133,34 @@ function renderReceiptPdf(
     const palette = getBrandPdfPalette();
 
     // Top 60-30-10 brand stripe
-    doc.rect(0, 0, doc.page.width, 3).fill(palette.topStripPrimary);
-    doc.rect(0, 3, doc.page.width, 1.2).fill(palette.topStripSecondary);
+    drawBrandTopChrome(doc, palette, left, left + pageWidth);
 
     // Header
+    drawBusinessMonogram(doc, bizDisplay, left, 28, 28, palette);
     doc
       .font('Helvetica-Bold')
-      .fontSize(16)
+      .fontSize(15.5)
       .fillColor(palette.inkPrimary)
-      .text('PAYMENT RECEIPT', left, 32, { align: 'left' });
+      .text('PAYMENT RECEIPT', left + 36, 29, { align: 'left' });
     doc
       .font('Helvetica-Bold')
-      .fontSize(11)
+      .fontSize(10.5)
       .fillColor(palette.primary)
-      .text(receiptNumber, left, 35, { width: pageWidth, align: 'right' });
+      .text(receiptNumber, left, 28, { width: pageWidth, align: 'right' });
+    drawStatusPill(
+      doc,
+      row.is_reversed === 1 ? 'REVERSED' : 'CONFIRMED',
+      left + pageWidth,
+      44,
+      palette,
+      row.is_reversed === 1 ? 'danger' : 'success'
+    );
 
     doc
       .font('Helvetica-Bold')
       .fontSize(11)
       .fillColor(palette.inkSecondary)
-      .text(bizDisplay, left, 60);
+      .text(bizDisplay, left, 64);
     doc
       .font('Helvetica')
       .fontSize(8.5)
@@ -258,6 +273,7 @@ function renderReceiptPdf(
     doc
       .roundedRect(left, amtBoxY, pageWidth, 68, 6)
       .fillAndStroke(palette.headerBg, palette.softBorder);
+    doc.rect(left, amtBoxY + 5, 4, 58).fill(palette.primary);
     doc
       .font('Helvetica-Bold')
       .fontSize(8.5)
@@ -316,8 +332,11 @@ function renderReceiptPdf(
     );
 
     let dy = settleY + 20;
+    let detailIdx = 0;
     for (const [label, val] of detailRows) {
-      doc.rect(left, dy, pageWidth, 22).fillAndStroke('#ffffff', palette.ruleSubtle);
+      doc
+        .rect(left, dy, pageWidth, 22)
+        .fillAndStroke(detailIdx % 2 === 1 ? palette.softFill : '#ffffff', palette.ruleSubtle);
       doc
         .font('Helvetica')
         .fontSize(8.5)
@@ -331,6 +350,7 @@ function renderReceiptPdf(
         )
         .text(val, left + 180, dy + 6, { width: pageWidth - 190, align: 'right' });
       dy += 22;
+      detailIdx += 1;
     }
 
     if (row.notes) {
@@ -376,6 +396,8 @@ function renderReceiptPdf(
       .fontSize(7.2)
       .fillColor(palette.inkSubtle)
       .text(STATUTORY_DISCLAIMER, left, footerY + 20, { width: pageWidth });
+
+    drawPageFooters(doc, palette, left, 'Computer-generated official payment acknowledgement.');
 
     doc.end();
   });
